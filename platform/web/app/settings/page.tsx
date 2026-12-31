@@ -1,12 +1,12 @@
 'use client';
 import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react';
-import { api, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
-import { pairOf, pausesOf } from '@/lib/bots';
+import { api, noSignals, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
+import { decisionsLink, pairOf, pausesOf } from '@/lib/bots';
 import { LABELS, loadSettings, operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
-import { activeProvider, llmPatch, withFlatModel, type StoredModel } from '@/lib/llm-patch';
+import { activeProvider, DEFAULT_MODEL, llmPatch, withFlatModel, type StoredModel } from '@/lib/llm-patch';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
-import { AlertsCard, CardSave, DesignCard, FilterCard, FilterModelCard, GRANS, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
+import { AlertsCard, CardSave, DesignCard, FilterCard, FilterModelCard, GRANS, ModelPrice, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
 import { AlpacaKey } from '@/components/AlpacaKey';
 import { AlpacaPrices } from '@/components/AlpacaPrices';
 import { OandaPrices } from '@/components/OandaPrices';
@@ -109,6 +109,7 @@ function LlmCard({ s, run, busy }: { s: LlmSettings; run: Run; busy: boolean }) 
   const [akey, setAkey] = useState('');
   const [tokens, setTokens] = useState(String(s.maxCompletionTokens ?? ''));
   const needsBase = provider === 'openai-compatible';
+  const priced = provider === 'openai' ? model.trim() || DEFAULT_MODEL : needsBase ? model.trim() : '';
   const noBackend = (p: string) => NO_GO_BACKEND.includes(p);
   // baseline: what this card last loaded or saved, advanced by run() after each successful save
   const bl = useRef<Record<string, unknown>>({ provider: active, model: flat, models: s.models ?? {}, OPENAI_BASE_URL: s.OPENAI_BASE_URL ?? '', maxCompletionTokens: s.maxCompletionTokens });
@@ -141,9 +142,10 @@ function LlmCard({ s, run, busy }: { s: LlmSettings; run: Run; busy: boolean }) 
         {provider !== 'none' && provider !== 'pi' && (
           <label>{LABELS.models}
             <input value={model} onChange={(e) => setModel(e.target.value)} autoCapitalize="off" spellCheck={false}
-              placeholder={provider === 'openai' ? 'gpt-5.4-mini' : undefined} required={needsBase} pattern={needsBase ? '.*\\S.*' : undefined} title={needsBase ? 'a model name' : undefined} />
+              placeholder={provider === 'openai' ? DEFAULT_MODEL : undefined} required={needsBase} pattern={needsBase ? '.*\\S.*' : undefined} title={needsBase ? 'a model name' : undefined} />
           </label>
         )}
+        {priced && <ModelPrice model={priced} />}
         {needsBase && <label>{LABELS.OPENAI_BASE_URL}<input value={base} onChange={(e) => setBase(e.target.value)} inputMode="url" autoCapitalize="off" spellCheck={false}
           required pattern="\s*https?://\S+\s*" title="an address that starts with http:// or https://" /></label>}
         {(provider === 'openai' || provider === 'openai-compatible') && (
@@ -295,7 +297,7 @@ function PaidDecisions({ health, opened, changed }: { health?: Health; opened: (
 
 function AddBot({ loading, add }: { loading: boolean; add: (pair: string) => void }) {
   const [symbols, setSymbols] = useState<string[] | null>(); // undefined before the answer and null after a failed read
-  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol).sort())).catch(() => setSymbols(null)); }, []);
+  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol).filter((s) => !noSignals(s)).sort())).catch(() => setSymbols(null)); }, []);
   if (symbols === null) return <p className="msg err" role="alert">The instruments could not be read. Reload the page to try again.</p>;
   const submit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -405,7 +407,11 @@ function BotTable({ bots, count, control, fields, children }: { bots: Rows; coun
             return (
               <Fragment key={combo}>
                 <tr role="row" className={more ? 'bot-head' : undefined}>
-                  <td role="cell"><Link href={`/instruments/${slugOf(inst)}?granularity=${encodeURIComponent(gran)}`}>{inst} {gran}</Link></td>
+                  <td role="cell"><Link href={`/instruments/${slugOf(inst)}?granularity=${encodeURIComponent(gran)}`}>{inst} {gran}</Link>
+                    <div className="bot-links small">
+                      <Link href={decisionsLink(pairOf(combo))} aria-label={`Decisions of ${inst} ${gran}`}>Decisions</Link>
+                      {b?.strategyName && <Link href={`/strategies?name=${encodeURIComponent(b.strategyName)}`} aria-label={`Read and edit the strategy of ${inst} ${gran}`}>Read and edit</Link>}
+                    </div></td>
                   <td role="cell">{control(combo, `${inst} ${gran}`, b)}</td>
                 </tr>
                 {more && <tr role="row"><td role="cell" colSpan={2}>{more}</td></tr>}

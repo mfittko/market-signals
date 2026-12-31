@@ -885,6 +885,115 @@ await scenario('the alert filter offers the connection only with a stored key', 
   assert.doesNotMatch(await own.innerText(), /sk-marked/);
 }, { provider: 'none' });
 
+const priceIn = (card) => card.getByText(/ per million tokens \(|^The price could not be read\.$/);
+const saysPrice = (card, text) => card.getByText(text, { exact: true }).waitFor();
+// longer than the delay of the line, so a late line is found
+const noPrice = async (card) => { await delay(600); assert.equal(await priceIn(card).count(), 0, 'the card shows a price'); };
+const LISTED = '0.30 USD input, 1.2345 USD output per million tokens (LiteLLM, highest of its providers)';
+const ASSUMED = '1.00 USD input, 4.50 USD output per million tokens (assumed, because no price is known for this name)';
+// Fixed answers for some names, because the list changes each day. The api answers the others.
+const answerPrices = async (page, answers) => {
+  const asked = [];
+  const nameOf = (request) => new URL(request.url()).searchParams.get('model');
+  page.on('request', (r) => { if (r.url().includes('/api/v1/model-price?')) asked.push({ name: nameOf(r), at: Date.now() }); });
+  await page.route('**/api/v1/model-price?*', async (route) => {
+    const answer = await answers[nameOf(route.request())];
+    return answer ? route.fulfill(answer) : route.fallback();
+  });
+  return asked;
+};
+const listed = { json: { inputPerMTok: 0.3, outputPerMTok: 1.2345, source: 'litellm' } };
+
+for (const width of [1280, 390]) {
+  await scenario('both model cards show the price of the name and its source', width, async ({ open }) => {
+    const page = await open('/settings#models');
+    const [llm, own] = [cardNamed(page, 'Chat and model'), cardNamed(page, 'Model of the alert filter')];
+    await saysPrice(llm, ASSUMED); // the stored old-model
+    await noPrice(own);
+    const asked = await answerPrices(page, { 'listed-model': listed, 'gpt-5.4-mini': listed });
+    await own.getByLabel('Provider').selectOption('openai');
+    await noPrice(own);
+    for (const [card, field] of [[llm, 'Model'], [own, 'Model name']]) {
+      for (const [name, line] of [['listed-model', LISTED], [' own/Model+1 &x ', '0.25 USD input, 0.00 USD output per million tokens (your own price)'], ['unknown-model', ASSUMED]]) {
+        await card.getByLabel(field).fill(name);
+        await saysPrice(card, line);
+        assert.equal(await priceIn(card).count(), 1);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the page scrolls sideways');
+      }
+    }
+
+    await own.getByLabel('Provider').selectOption('claude-code');
+    await own.getByLabel('Model name').fill('listed-model');
+    await noPrice(own);
+    await own.getByLabel('Provider').selectOption(SHARED);
+    await noPrice(own);
+
+    const [provider, model] = [llm.getByLabel('Provider'), llm.getByLabel('Model')];
+    await model.fill('');
+    await noPrice(llm);
+    await provider.selectOption('claude-code');
+    await model.fill('listed-model');
+    await noPrice(llm);
+    await provider.selectOption('none');
+    await noPrice(llm);
+    const before = asked.length;
+    await provider.selectOption('openai');
+    assert.equal(await model.inputValue(), '');
+    await saysPrice(llm, LISTED);
+    assert.deepEqual(asked.slice(before).map((a) => a.name), ['gpt-5.4-mini']);
+  }, { ...GO_SETTINGS, llmModelPrices: { 'own/Model+1 &x': { inputPerMTok: 0.25, outputPerMTok: 0 } } });
+}
+
+await scenario('an unsupported provider shows no price', 1280, async ({ open }) => {
+  const page = await open('/settings#models');
+  const llm = cardNamed(page, 'Chat and model');
+  assert.equal(await llm.getByLabel('Provider').inputValue(), 'anthropic');
+  await llm.getByLabel('Model').fill('listed-model');
+  await noPrice(llm);
+}, { ANTHROPIC_API_KEY: 'sk-a' });
+
+await scenario('the price follows the name, and an older answer never replaces a newer one', 1280, async ({ open }) => {
+  const page = await open('/settings#models');
+  const llm = cardNamed(page, 'Chat and model');
+  const model = llm.getByLabel('Model');
+  await saysPrice(llm, ASSUMED);
+  let release;
+  const held = new Promise((done) => { release = () => done({ json: { inputPerMTok: 9, outputPerMTok: 9, source: 'own' } }); });
+  const asked = await answerPrices(page, { first: held, second: listed });
+  const start = Date.now();
+  const older = page.waitForRequest((r) => r.url().endsWith('model=first'));
+  await model.fill('first');
+  await older;
+  assert.ok(asked[0].at - start >= 290, `the price was read ${asked[0].at - start} ms after the change`);
+  assert.equal(await priceIn(llm).isVisible(), false, 'the price of the old name stands beside the new one');
+  await model.fill('second');
+  await saysPrice(llm, LISTED);
+  const answered = page.waitForResponse((r) => r.url().endsWith('model=first'));
+  release();
+  await (await answered).finished();
+  await delay(200);
+  assert.equal(await priceIn(llm).innerText(), LISTED);
+  assert.deepEqual(asked.map((a) => a.name), ['first', 'second']);
+}, GO_SETTINGS);
+
+await scenario('a failed read of the price shows its text, and both cards can be saved', 1280, async ({ stack, open, context }) => {
+  await context.route('**/api/v1/model-price?*', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  const page = await open('/settings#models');
+  const [llm, own] = [cardNamed(page, 'Chat and model'), cardNamed(page, 'Model of the alert filter')];
+  await saysPrice(llm, 'The price could not be read.');
+  await llm.getByLabel('Model').fill('new-model');
+  await saveIn(llm).click();
+  await says(llm, 'status', 'Saved. The next calls use these settings.');
+  await saysPrice(llm, 'The price could not be read.');
+  await own.getByLabel('Provider').selectOption('openai');
+  await own.getByLabel('Model name').fill('own-model');
+  await saysPrice(own, 'The price could not be read.');
+  await saveIn(own).click();
+  await says(own, 'status', 'Saved. The next flip uses this setting.');
+  const { settings } = await stack.stored();
+  assert.deepEqual([settings.models, settings.filterModel], [{ 'openai-compatible': 'new-model' }, { provider: 'openai', model: 'own-model' }]);
+}, GO_SETTINGS);
+
 await scenario('a failed first read offers Reload and shows no card', 1280, async ({ open, context }) => {
   let answer = { status: 500, json: { error: 'store down' } };
   await context.route('**/api/v1/settings', (route) => (answer ? route.fulfill(answer) : route.fallback()));
@@ -1987,6 +2096,20 @@ for (const width of [1440, 390]) {
   }, TUNE_SETTINGS);
 }
 
+await scenario('each bot links to its own decisions, and a bot with a strategy also to that strategy', 390, async ({ open }) => {
+  const page = await open();
+  await cardOf(page).locator('.bot-links').nth(1).waitFor();
+  const links = await cardOf(page).locator('.bot-links a').evaluateAll((all) => all.map((a) => [a.ariaLabel, a.textContent, a.getAttribute('href')]));
+  assert.deepEqual(links, [
+    ['Decisions of SMOKE/TEST M5', 'Decisions', '/evaluation?instrument=SMOKE%2FTEST&granularity=M5#bot-decisions'],
+    ['Read and edit the strategy of SMOKE/TEST M5', 'Read and edit', '/strategies?name=Oil%20breakout%20M5'],
+    ['Decisions of XAU/USD H1', 'Decisions', '/evaluation?instrument=XAU%2FUSD&granularity=H1#bot-decisions'],
+  ]);
+  const low = await cardOf(page).locator('.bot-links a').evaluateAll((all) => all.map((a) => a.getBoundingClientRect().height).filter((h) => h < 44));
+  assert.deepEqual(low, [], 'a link is lower than 44 px');
+  await fits(page);
+}, { ...BOTS_OFF, bot: { bots: { 'SMOKE/TEST | M5': { enabled: false, strategyName: 'Oil breakout M5' }, 'XAU/USD|H1': { enabled: false } } } });
+
 await scenario('openai needs a key and no model', 1280, async ({ stack, open }) => {
   const page = await open('/settings#models');
   const llm = cardNamed(page, 'Chat and model');
@@ -2920,10 +3043,22 @@ await scenario('the Settings page refuses signals and a bot of a fund with the r
   await box.click();
   await says(watchersOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
   await ticked(box, false);
-  await tabNamed(page, 'Bots').click();
-  await addBot(page, 'ALP/SPY', 'M5');
-  await says(cardOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
   assert.deepEqual((await stack.stored()).settings, before);
+
+  // "Add bot" does not offer the fund, and a bot of an older store can only be switched off
+  stack.enableBot('ALP/SPY|M5');
+  await page.goto(BASE + '/settings#bots');
+  await page.reload();
+  await ready(fieldOf(page, 'Instrument'));
+  assert.deepEqual(await fieldOf(page, 'Instrument').locator('option').evaluateAll((all) => all.map((o) => o.value).filter((v) => v.startsWith('ALP/') || v === 'SMOKE/TEST')), ['SMOKE/TEST']);
+  const bot = botBox(page, 'ALP/SPY M5');
+  await ticked(bot, true);
+  await bot.click();
+  await says(cardOf(page), 'status', 'Saved. The ALP/SPY M5 paper bot is off.');
+  await bot.click();
+  await says(cardOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
+  await ticked(bot, false);
+  assert.equal((await stack.stored()).settings.bot.bots['ALP/SPY|M5'].enabled, false);
   await fits(page);
 }, BOTS_OFF);
 
@@ -2932,7 +3067,7 @@ const FUND_BARS = Array.from({ length: 60 }, (_, i) => {
   const open = 500 + Math.sin(i / 6) * 4;
   return { time: new Date(Date.UTC(2026, 11, 29, 16, 5 * i)).toISOString(), open, high: open + 1, low: open - 1, close: open + (i % 3 ? 0.6 : -0.5), volume: 100, complete: true };
 });
-const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', time: '2026-12-30T16:00:00Z', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
+const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
 const FUND_FRAMES = ['M1', 'M5', 'M15', 'M30'];
 // The routes of a fund at the address of the seeded instrument, because the console server knows only that address.
 const prepareFund = async (context, fund) => {
@@ -2958,7 +3093,7 @@ const prepareCandles = async (context, slug, fund) => {
     if (granularity === 'H1') return refuses(400, 'no_timeframe', 'the kind etf has no timeframe H1; choose M1, M5, M15 or M30')(route);
     return route.fulfill({ json: { source: 'provider', symbol: 'ALP/SPY', granularity, fetchedAt: '2026-12-30T01:00:00Z', candles: FUND_BARS, supertrend: [], signals: [], quote: { last: FUND_BARS.at(-1).close } } });
   });
-  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: FUND_PRICE } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
+  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: { ...FUND_PRICE, time: new Date().toISOString() } } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
 };
 const prepareDesk = async (context, funds) => {
   await context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: {

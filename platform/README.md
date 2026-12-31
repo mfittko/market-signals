@@ -398,8 +398,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   [Balance reset](../docs/job-owners.md#balance-reset).
 - `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the Settings page always switches
   each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
-  button "Add bot" stores a new bot that is off. A stored key without a schema entry, such as a `jobOwner.*` flag of an
-  older store, is not returned and changes nothing.
+  button "Add bot" stores a new bot that is off, and offers no instrument without signals, such as an Alpaca fund. Each
+  bot links to its decisions on the Evaluation page and to its strategy. A stored key without a schema entry, such as a
+  `jobOwner.*` flag of an older store, is not returned and changes nothing.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill, news triage and the suggested questions goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, from the keys `OPENAI_*`, `provider`, `models` and
   `model`), so a store change applies on the next call. The OpenAI calls of the alert filter also use this kind of
@@ -481,6 +482,13 @@ The first source that knows the model gives its price, in USD per million tokens
   Without internet, the copy counts. After a restart, the copy counts until the first good read.
 - Store an own price for a dear model without a known price, else the daily limit stops it too late. Store one also when the
   highest price of the list is too high for your provider. `PATCH /api/v1/settings` replaces the whole table.
+- `GET /api/v1/model-price?model=<name>` answers the price that the ledger uses for this name now, for example
+  `{"inputPerMTok": 0.3, "outputPerMTok": 1.2, "source": "litellm"}`. `source` is `own`, `litellm` or `careful`. A blank name or
+  a name with more than 200 characters gets HTTP 400.
+- Under **Settings → Models**, the cards "Chat and model" and "Model of the alert filter" show this price and its source in one
+  line below the name of the model. The line follows the name in the field before the save. The text "assumed" beside a new name
+  means that no list knows it, for example after a typing error. "Chat and model" shows the line for `openai` and
+  `openai-compatible`. The other card shows it when the filter has its own model through that connection.
 
 LiteLLM publishes the list under the MIT license, see [`LICENSE.litellm`](internal/spend/LICENSE.litellm). Write a new copy before
 a release, because the bound compares with it. Run this from the root of the repository, then run the Go tests of
@@ -888,6 +896,29 @@ route stores no message. Its model call has the call site `suggestions` in the s
 - The fixed questions show until the first reply. An error is not shown, and the present questions stay. A reply that arrives
   while the keyboard focus is on a question is dropped.
 
+### Tool calls of an answer
+
+The model can make tool calls in seven of the at most eight rounds of an answer (`internal/chat/rounds.go`,
+`internal/chat/tools.go`). The system text asks it to request all the sources that it needs in one reply.
+
+- Calls that only read run at the same time when they directly follow each other: `market_prediction`, `fxempire_articles`,
+  `sentinel_news`, `truthsocial_posts`, `live_rates` and `price_distance`. Every other call waits for the calls before it, and
+  the calls after it wait for it. So a read after `open_page` uses the opened chart. A new tool keeps its order until its name
+  is in `readTools`.
+- The model gets the results in the order of its calls.
+- The first 4 calls of a reply run. Each further one gets a refusal that asks for it in the next reply.
+- A call has 45 seconds, and `live_rates` has 30. When only this limit ends, or when a read panics, the model reads "tool
+  unavailable" for this call and keeps the other results. A panic also writes one line `chat tool panic` with its stack. A
+  panic in the shared run of `market_prediction` writes the line `prediction panic` with its stack in place of it. A change
+  that reached its limit still counts as the one change of the answer, because it can be stored.
+- After a stop, a typed answer ends at once, also while reads run. In a voice answer, the calls that run end first, and no later
+  call starts.
+- In `sentinel_news.mjs`, GDELT, NewsAPI.ai and GNews start with the other sources and have 3.5 seconds each. The other sources
+  have 15 seconds. The sentinel briefing uses the same limits.
+- The log has one line `chat step` for each round and each call that ran: `kind` (`round` or `call`), `name` (the tool, or `chat` or
+  `voice` for a round), `ms`, `size` (the bytes of the text) and, for a round, `calls`. It holds no question, argument, result
+  or error text. After a stop of a typed answer, the calls that still run write no line.
+
 ### Map of the pages
 
 `internal/chat/pages.json` is the only list of the pages that the copilot can open. The copilot also knows the page
@@ -1094,7 +1125,7 @@ Messages of the api:
   `stop` ends an answer.
 - With `voiceInterrupt` on, speech ends an answer as `stop` does. Both end the present answer and the questions that wait.
   The text so far is stored with `(interrupted)` at its end, and a card that was already made appears. Each waiting question still
-  gets its event `question`, and its stored answer is only `(interrupted)`. A tool that runs ends first, and the later tool calls
+  gets its event `question`, and its stored answer is only `(interrupted)`. The tools that run end first, and the later tool calls
   of that round do nothing. The next question waits for this end.
 - The api finds the language of a question by umlauts and two short lists of words, and it uses the voice Johanna for German and
   Dennis for English. A question without a clear language keeps the language of the answer before. The first one is English.
@@ -1342,12 +1373,12 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - A source can deliver a bar late. When the newest bar that has ended is missing in a good answer, the page and the tile
   show the other bars and ask once more after 2 minutes, or when the next bar is due if that is earlier. An interval
   without a trade therefore costs at most one extra read.
-- In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and `mid` is then the last trade. The
-  page then shows no spread. A quote without a time is refused. A price, also a failed one, is asked again only after
-  `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. On the Desk, only
-  an instrument whose price is on the screen or at most 200 px above or below it asks for its price. While the market
-  is closed, no request leaves, and the price route answers 502 with the code `market_closed`. The page then shows "market
-  closed" with the time of the last candle, and the Desk tile shows "Market closed" in the place of the price.
+- In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and the page then shows no spread. A
+  price without a time is refused. A price, also a failed one, is asked again only after `SourceInfo.QuoteEvery`, at least
+  3 s. The console polls every 2 s, so the next poll gets a slow answer. On the Desk, only an instrument whose price is on
+  the screen or at most 200 px above or below it asks for its price. While the market is closed, no request leaves, and the
+  price route answers 502 with the code `market_closed`. The page then shows "market closed" with the time of the last
+  candle, and the Desk tile shows "Market closed" in the place of the price.
 - The live and price routes wait at most 0.9 s for a source. After this wait, the price route answers 502 with `timeout`,
   and the live route shows the last good window, if any. The read goes on, and the next poll gets its result. At most 4
   window reads of all new sources run at the same time, apart from the 4 places for the tiles of `oanda`.
@@ -1468,6 +1499,13 @@ To see the first funds:
 A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5. The buttons above the chart
 choose another timeframe, and the address keeps it, for example `/instruments/alp-spy?granularity=M15`. The program stores no
 bar of a fund.
+
+The price `mid` of an Alpaca instrument is always the last trade, and `time` is the time of this trade. `bid`, `ask` and
+`spread` come from the newest quote, so the page shows a wide spread beside the price. They are `null` when a side is missing
+or the bid is above the ask. An answer without a trade is a `bad_answer`. When the last trade is older than 15 minutes during
+the session, the Desk shows the price in grey with the weekday and time of the trade, and the page says for example
+"last trade Wed 21:58" in place of "live · updated". For each other price, the tooltip on the Desk says "Live price" with
+the time of the price.
 
 | Route | Answer |
 |---|---|
@@ -1865,8 +1903,10 @@ The scoreboard counts recorded paper trades across the whole account, one row pe
 It counts from the newest balance reset, so a trade that closed before or in that reset is left out. A
 trade belongs to the version in the snapshot of the bot decision that opened it. A manual, imported or otherwise
 unlinked trade stays unattributed. The select `Instrument and timeframe` picks the instrument and timeframe of the
-cards below it, and the page address keeps the choice. These cards are `Baselines`, `Bot decisions`,
-`Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
+cards below it, and the page address keeps the choice. The page shows the pair of its address also when that pair has no
+bot. The link "Last decision" or "Decisions" in the header of an instrument page, and "Decisions" below the name of a
+bot on the Settings page, open the card `Bot decisions` of that pair. It lists no bar without a decision. The cards of
+a pair are `Baselines`, `Bot decisions`, `Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
 show Go proposals alongside halts and resets. When the ledger refused a decision, its entry shows the stored reason
 after `Not carried out:`, for example `max 3 concurrent positions`.
 

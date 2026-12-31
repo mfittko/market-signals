@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { held, inTradingHours, timeMs, when } from './time.ts';
+import { held, inTradingHours, oldTrade, timeMs, when } from './time.ts';
 
 test('the trading hours are 9:30 to 16:00 in New York from Monday to Friday, in winter and in summer', () => {
   for (const [at, want] of [
@@ -21,6 +21,15 @@ test('timeMs trims nanoseconds to milliseconds', () => {
 
 test('when reads a text and a number as the same moment', () => {
   assert.equal(when('2026-12-24T12:08:01.123456789Z'), when(Date.UTC(2026, 11, 24, 12, 8, 1)));
+});
+
+test('oldTrade names the weekday and time only of an Alpaca trade that is older than 15 minutes', () => {
+  const now = Date.UTC(2026, 11, 30, 21, 0), text = (at) => when(at, { month: undefined, day: undefined, weekday: 'short' });
+  for (const [symbol, at, old] of [
+    ['ALP/GLD', '2026-12-30T20:45:00Z', false], ['ALP/GLD', '2026-12-30T20:44:59.999999999Z', true],
+    ['ALP/GLD', '2026-12-30T20:45:00.000000001Z', false], ['ALP/GLD', null, false], ['ALP/GLD', undefined, false],
+    ['MAS/GLD', '2026-12-29T20:00:00Z', false], ['ALA/GLD', '2026-12-29T20:00:00Z', false], ['XAU/USD', '2026-12-29T20:00:00Z', false],
+  ]) assert.equal(oldTrade(symbol, at, now), old ? text(at) : undefined, `${symbol} ${at}`);
 });
 
 // Node reads the language and the zone when it starts, so an en-US browser needs its own process

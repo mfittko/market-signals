@@ -49,7 +49,7 @@ func TestAlpacaSourceAnswersAsASource(t *testing.T) {
 			t.Errorf("delay %v %v, info %+v", d, known, s.Info())
 		}
 		p, err := s.Quote(t.Context(), spyFund)
-		if err != nil || p.Time != "2026-12-29T15:00:00.5Z" || p.Mid != 500.5 || *p.Bid != 500 || *p.Ask != 501 || *p.Spread != 1 {
+		if err != nil || p.Time != "2026-12-29T14:59:00Z" || p.Mid != 499 || *p.Bid != 500 || *p.Ask != 501 || *p.Spread != 1 {
 			t.Errorf("price %+v, %v", p, err)
 		}
 		f.answer = func(int, *http.Request) (*http.Response, error) {
