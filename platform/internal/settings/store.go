@@ -27,7 +27,7 @@ var ErrNoSignals = errors.New("Signals for this instrument are not available yet
 // noSignals is each symbol prefix that a price source other than oanda reserves.
 var noSignals = regexp.MustCompile(`^(ALP|ALA|MAS)/`)
 
-// NoSignals reports whether the program stores no bars of the symbol or pair, in any case and spacing.
+// NoSignals reports whether the symbol or pair, in any case and spacing, is a market without signals and bots.
 func NoSignals(pair string) bool {
 	return noSignals.MatchString(strings.ToUpper(strings.Join(strings.Fields(pair), "")))
 }

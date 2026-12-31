@@ -252,8 +252,10 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | Without a key, no request asks Alpaca for prices, and health shows no new fault | `api/sources_test.go` `TestAnInstallationWithoutAKeySendsNothing` |
 | Only an active US stock or fund that Alpaca confirmed is stored, and at most 16 beside the first funds, which keeps the request limit | `api/tickers_test.go` `TestOnlyAnActiveStockOrFundIsStored`, `TestTheLimitOfAddedMarketsHoldsForTwoRequestsAtOnce`, `TestTwentyAlpacaMarketsKeepTheRequestLimit` |
 | A symbol that is used again after a removal shows no bar and no price of the old instrument | `api/tickers_test.go` `TestASymbolThatIsUsedAgainShowsNothingOfTheOldMarket` |
+| A slow new source never delays the next sweep of `oanda`, and each of its pairs gets its turn | `marketdata/keeper_session_test.go` `TestSlowNewSourcesNeverHoldUpOanda` |
+| A split stores no bar on the new price basis and closes no position, also after a restart; a real jump reaches the stop after its session | `cmd/api/main_test.go` `TestOnlyARealJumpReachesTheStopOfAPosition`, `marketdata/keeper_session_test.go` `TestASplitStoresNoBarOnTheNewBasis` |
 | The removal of an instrument closes its open position once, deletes its bars and signals together or not at all, and a running sweep brings nothing back | `api/remove_test.go`, `marketdata/candles_test.go` `TestABarOfANewSourceNeedsItsInstrument` |
-| No bot, prediction, agent run, flip message or filter call starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot` |
+| No bot, prediction, agent run, flip message or filter call starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundCausesNothingBesideItsBars`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot` |
 | A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
 | A stored Alpaca order is placed once, also after a crash at any point, a late arrival or a restore | `alpaca/send_test.go` `TestACrashNeverDoublesOrLosesTheOrder`, `TestAnOrderThatArrivesLateIsNotDoubled`, `TestOneAccountGetsOneTestOrder` |
 | No Alpaca order leaves during a stop or a difference, after an incomplete round, for another or a blocked account, after a disconnect or after its last time | `alpaca/send_test.go` `TestAnOrderWaitsForEachCondition`, `TestAChangeDirectlyBeforeTheOrderStopsIt`, `TestNoOrderLeavesWhileTheDifferenceChanges`, `TestNoOrderLeavesForAnotherAccount`, `TestAnOrderDoesNotLeaveAfterItsLastTime` |
@@ -406,8 +408,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled `bot.bots` entry whose
   pair is not in the watcher list, and a write that removes the watched pair of an open Go paper position or of an
   enabled flat bot (`bot.enabled` without `bot.bots`).
-  The program stores no bars for an instrument of a [price source](#price-sources) other than `oanda`. A new watched pair, a
-  new default instrument or a bot on such an instrument is refused with `409` and `market_without_signals`.
+  For an instrument of a [price source](#price-sources) other than `oanda`, the program stores bars only for a pair that is
+  already watched. A new watched pair, a new default instrument or a bot on such an instrument is refused with `409` and
+  `market_without_signals`.
   [Write preconditions](docs/write-preconditions.md) holds the exact rule.
   Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
@@ -1344,9 +1347,13 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
   remove the pair from the watched pairs. The keeper log and the 502 answer say so. The pair also stays failing while it
   has a `bot.bots` entry, stored bars or an open shadow position, so remove the entry and the bars and close the position
   as well.
-- The keeper serves the pairs of `oanda` first and then the others. Its switch for new sources, `Keeper.NewSources`, is off
-  in the program: the keeper sends no request for a watched pair of a new source, stores nothing and lists it neither as
-  failing nor as stale. So no prediction, flip message or filter call starts on it.
+- The keeper serves the pairs of `oanda` first and then the watched pairs of the new sources. A pair of a new source that
+  nobody watches gets no request, also when it has stored bars. When it is watched again, the keeper loads the bars since then.
+  No prediction, flip message or filter call starts on such a pair.
+- All new sources together get at most 30 s per sweep. After a slow part of `oanda` they get less, so their time ends 5 s
+  before the next sweep is due. A request starts only while 10 s of this time are left. The other pairs wait for the next
+  sweep, which starts with the pair that has waited longest. A pair that waits keeps its last
+  fault in health, and each sweep judges by its newest stored bar whether it is stale.
 - `settings.NoSignals` names the instruments of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
   new default pair and a bot on them with `settings.ErrNoSignals`. This covers the settings routes and the cards of the
   copilot, and the Settings page shows the text. The instrument page offers no signal alerts, no agent and no prediction there,
@@ -1373,18 +1380,33 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - From 60 days before the end of the last listed year on, `/api/v1/health` lists `calendar_ends` in `degraded` when the store
   has an instrument of the kind `etf` or `stock`. The text names the last day. To recover, install a version with the next
   dates. After the last day, a holiday looks like a day without prices.
-- While its switch is on, the keeper follows the calendar for each pair of a new source. It asks in the first round after a bar
+- The keeper follows the calendar for each watched pair of a new source. It asks in the first round after a bar
   is due, so 5 s after the end of the bar plus the delay. It asks once more 15 minutes after the close plus the delay, and
-  then not until the first bar of the next session is due. After a start of the api it asks once at any time, which also
-  loads the bars that are missing.
-- A pair without a stored bar gets its newest 500 session bars. Each later request starts two bars before the newest stored
-  bar and brings all bars since then. So it loads an outage of any length that the source answers, and a late correction
-  replaces the last stored bars. A stored flip and a booked trade stay. The keeper does not look for older corrections or gaps.
+  then not until the first bar of the next session is due. After a start of the api, when a pair comes back into the
+  sweep, and when a removal deleted the bars of a pair that is watched again, it asks once at any time, which also loads the
+  bars that are missing.
+- The first load of a pair without a stored bar covers the newest 1,500 session intervals. An interval without a trade has no
+  bar, so a pair with a trade in every third interval has the 500 bars of a flip at once. Each later request starts two bars
+  before the newest stored bar and brings all bars since then. So it loads an outage of any length that the source answers, and
+  a late correction replaces the last stored bars. A stored flip and a booked trade stay. The keeper does not look for older
+  corrections or gaps.
+- Alpaca adjusts its bars for splits, also the old ones. So the keeper compares the closes of the stored bars of an `etf` or a
+  `stock` with the same bars in each answer, before it stores the answer. The price basis has changed when at least two bars
+  differ by the same factor within 0.5%, and this factor is more than 1% away from 1. It has also changed when the factor of each
+  common bar is 1.4 or more, or when each one is 1/1.4 or less. These factors can differ, because a source rounds the prices of
+  a split to cents. This second rule also holds for one common bar. The keeper then stores nothing of this pair, and
+  `feed_unreachable` names it. To recover, remove the instrument in Settings and add it again.
+  ["Remove"](#add-a-stock-or-fund-by-its-ticker) deletes the stored bars and also takes the pairs of the instrument out of
+  the watched list.
+- When the running session opens at 1.4 times the close before it or more, or at 1/1.4 of it or less, a split can be missing in
+  the older bars of the source. The keeper then stores nothing before the end of this session, and the pair becomes stale. After
+  the end, it stores all bars unless the source has changed its older bars. A correction of one bar, a dividend and a smaller
+  gap are stored at once.
 - When the newest bar is missing in a good answer, the keeper asks once more in the next round, because a source can deliver a
   bar late. It also goes on in the next round when a source cuts a long answer. After an error it asks again in each round,
   also at night, and the pair is failing until the next good answer. The pair is stale while more than 3 of the newest
-  session bars are missing. Closed time does not count, but a session that ends with more than 3 empty intervals stays stale
-  until the next bar.
+  bars of the running session are missing. While the market is closed, no pair becomes stale. Each round judges
+  this also for a pair that still waits for its turn. Such a pair keeps its last fault until then.
 - `Feeds` calculates the start of the wanted number of session bars, and the source returns all bars from there on.
   `Feeds` drops the bars outside the session, off the time grid or without a price above 0, and the bars that are not
   complete. After that, it keeps the newest wanted bars. A bar is complete when its end plus the delay of the source is not
@@ -1648,7 +1670,7 @@ store read fails) gets the stale-store error
 
 - Combos are the `watchers` pairs (or `instrument` and `granularity`, by default BCO/USD M5, when no entry has an
   instrument), the `bot.bots` keys, every stored pair, and the M1 and own pair of every open
-  shadow position. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
+  shadow position. Of another source than `oanda`, only the watched pairs count, and a `bot.bots` key alone does not. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
   `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers`, `instrument`, `granularity`
   and `bot.bots` from the Go settings store on each sweep, so a console change reaches it at the next sweep.
   A pair whose prices are off gets no request, see [Prices that are off](#prices-that-are-off).
@@ -1668,7 +1690,8 @@ store read fails) gets the stale-store error
   newest stored bar per combo.
 - `/api/v1/health` lists `feed_unreachable` in `degraded` when a combo's fetch or store failed or the combo is in
   backoff in the last sweep, when a combo has no usable price source ([Price sources](#price-sources)), when an idle
-  combo's last probe failed (until a probe succeeds), or when the last finished sweep is more than 5 minutes old. It lists
+  combo's last probe failed (until a probe succeeds), when the price basis of a pair has changed
+  ([Price sources](#price-sources)), or when the last finished sweep is more than 5 minutes old. It lists
   `feed_age` when a combo that is not idle has a newest bar, stored or fetched, that opened more than 3 bars before the
   tick. A failed gap repair counts for neither. After a restart, health reports neither until the first sweep finishes.
   The watchdog pushes and clears both like its other conditions.

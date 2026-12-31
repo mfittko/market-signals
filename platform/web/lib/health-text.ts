@@ -9,7 +9,16 @@ type Named = Pick<DeskRow, 'symbol' | 'name' | 'dataThrough'>;
 // The instruments that a feed fault names. Its detail holds pairs like "XAU/USD|M5".
 const symbolsIn = (detail: string) => [...new Set([...detail.matchAll(/([^\s,|]+)\|\w+/g)].map((m) => m[1]))];
 
+// The api joins the causes of a feed fault with "; ". A changed price basis is no stopped feed, and its sentence names the recovery.
+const isBasis = (cause: string) => cause.includes('have changed their basis');
+const withoutBasis = (detail: string) => detail.split('; ').filter((c) => !isBasis(c)).join('; ');
+
 function feedText(detail: string, rows: Named[], now: number): string {
+  const stopped = withoutBasis(detail);
+  return [...(stopped ? [stoppedText(stopped, rows, now)] : []), ...detail.split('; ').filter(isBasis)].join(' ');
+}
+
+function stoppedText(detail: string, rows: Named[], now: number): string {
   const symbols = symbolsIn(detail);
   if (!symbols.length || detail.includes('has not finished a sweep')) return 'The price feed has stopped for all instruments.';
   return symbols.map((symbol, i) => {
@@ -49,4 +58,4 @@ export function systemStatus(lost: boolean, health: Pick<Health, 'degraded' | 'h
 
 // The api also marks a row as stale while its market is closed, so stale alone is no fault.
 export const priceStopped = (row: Pick<DeskRow, 'symbol' | 'stale'>, degraded?: Fault[] | null) => !!degraded?.some(({ name, detail }) =>
-  (name === 'feed_unreachable' && !!row.stale) || ((name === 'feed_unreachable' || name === 'feed_age') && symbolsIn(detail).includes(row.symbol)));
+  (name === 'feed_unreachable' && !!row.stale && withoutBasis(detail) !== '') || ((name === 'feed_unreachable' || name === 'feed_age') && symbolsIn(detail).includes(row.symbol)));

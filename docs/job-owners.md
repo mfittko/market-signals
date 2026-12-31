@@ -66,8 +66,8 @@ differs: the live route of an instrument page reads the price provider when the 
 Verify: wait two minutes after the api start, so the keeper finishes one sweep. It ticks 5 s after each whole
 minute. Before that sweep the health route ignores the keeper. Then read `GET http://<api-host>/api/v1/health`.
 The `degraded` list shows `feed_unreachable` when the keeper cannot fetch or store a combo, when a combo has no
-usable [price source](../platform/README.md#price-sources), or when the keeper has not finished a sweep for over
-5 minutes. It shows `feed_age` when stored candles are more than 3 bars behind. A list
+usable [price source](../platform/README.md#price-sources), when the price basis of a pair has changed,
+or when the keeper has not finished a sweep for over 5 minutes. It shows `feed_age` when stored candles are more than 3 bars behind. A list
 without these two entries, read after that wait, means the keeper keeps the store fresh.
 
 ## alerts

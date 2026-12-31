@@ -599,6 +599,10 @@ func degradedConditions(workers []queue.WorkerInfo, agents []queue.Agent, spentU
 		if feedAge > oandaSweepAge {
 			why = append(why, "the candle keeper has not finished a sweep for over 5 minutes")
 		}
+		if len(feed.Changed) > 0 {
+			why = append(why, "The prices of "+strings.ReplaceAll(strings.Join(feed.Changed, ", "), "|", " ")+
+				" have changed their basis, for example after a split. Remove the instrument in Settings and add it again.")
+		}
 		if len(why) > 0 {
 			out = append(out, degradedCondition{"feed_unreachable", strings.Join(why, "; ")})
 		}
