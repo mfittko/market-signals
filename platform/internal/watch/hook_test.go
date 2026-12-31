@@ -16,7 +16,9 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/rules"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -324,6 +326,96 @@ func TestLateDecisionIsStoredAndNotSent(t *testing.T) {
 		check(t, err)
 		if len(rows) != 1 || rows[0].Status != tc.status || rows[0].LastError != tc.err || !slices.Equal(push.sent, tc.sent) {
 			t.Fatalf("cycle %s: %+v, sent %q", tc.start, rows, push.sent)
+		}
+	}
+}
+
+// The bars of a pause of two hours arrive together after it. The fixture ends within the pause, so flat bars follow it, and a
+// fall in the first minute after the pause gives a current flip.
+func TestAfterAPauseOnlyMessagesOfTheLastThreeBarsAreSent(t *testing.T) {
+	d, log := testutil.DB(t), slog.New(slog.DiscardHandler)
+	liveWTI(t, d)
+	back := clock(7, 41)
+	_, err := marketdata.Upsert(t.Context(), d, wti, "M1", barsAfterTheFixture(t, back))
+	check(t, err)
+	store := rules.Store{DB: d, Now: func() time.Time { return windowStart }}
+	_, err = store.Create(t.Context(), domain.Rule{Version: 1, Instrument: wti, Timeframe: "M1", Mode: "repeat", ExpiresAt: windowStart.Add(24 * time.Hour),
+		Conditions: []domain.Condition{{Kind: "close_beyond", Dir: "above", Level: 1}}}) // true on each bar
+	check(t, err)
+	runHooks(t, d, windowStart, clock(5, 41))
+
+	runHook(t, d, back) // the follow-through still reads the stored flips of the fixture
+	// The program stores no flip during a pause. A stored one would stop the flip hook before its check of the age.
+	_, err = d.Exec(`DELETE FROM signals WHERE kind = 'supertrend-flip' AND time > ?`, db.TS(clock(5, 41)))
+	check(t, err)
+	judge := func(_ context.Context, inst, gran string, closed []marketdata.Candle) (alert.FlipDecision, error) {
+		flips, _, err := alert.WindowFlips(closed, 1)
+		if err != nil {
+			return alert.FlipDecision{}, err
+		}
+		flip := flips[len(flips)-1]
+		at := closed[flip.Index].Time
+		return alert.FlipDecision{Row: alert.Signal{Time: at, Signal: flip.Signal}, Event: &alert.Event{Kind: "supertrend-flip", Instrument: inst, Timeframe: gran, BarTime: at}}, nil
+	}
+	start := back.Add(time.Minute)
+	for _, at := range []time.Time{back, start} {
+		for _, h := range []scheduler.Hook{alert.FlipHook(d, log, &alert.Notify{Judge: judge, Location: time.UTC}), rules.Hook(d), Hook(d)} {
+			check(t, h.Run(t.Context(), m1Cycle(at)))
+		}
+	}
+	_, err = d.Exec(`UPDATE alert_deliveries SET next_attempt_at = ?`, db.TS(start)) // the insert took the wall clock
+	check(t, err)
+	push, now := &fakePushover{}, start.Add(52*time.Second)
+	check(t, (&alert.Dispatcher{DB: d, Adapters: []alert.Adapter{push}, Log: log, Now: func() time.Time { return now }}).Tick(t.Context()))
+	late, ruled := false, false
+	var flips []string
+	for id, ev := range queued(t, d) {
+		old := now.Sub(ev.BarTime) > 3*time.Minute
+		late, ruled = late || id == reversalID && old, ruled || strings.Contains(id, "|rule-") && !old
+		if ev.Kind == "supertrend-flip" {
+			flips = append(flips, id)
+		}
+		if slices.Contains(push.sent, id) == old {
+			t.Errorf("the message %s: sent %v, want %v", id, old, !old)
+		}
+	}
+	if !late || !ruled {
+		t.Errorf("the pause proves nothing: %v", queued(t, d))
+	}
+	if want := []string{wti + "|M1|2026-10-01T07:41:00Z|supertrend-flip"}; !slices.Equal(flips, want) {
+		t.Errorf("messages of flips %q, want %q", flips, want)
+	}
+}
+
+// barsAfterTheFixture are flat bars from the end of the fixture up to back, and then one bar that falls.
+func barsAfterTheFixture(t *testing.T, back time.Time) (out []marketdata.Candle) {
+	t.Helper()
+	all := wtiBars(t)
+	last := all[len(all)-1]
+	for at := barTime(t, last.Time).Add(time.Minute); at.Before(back); at = at.Add(time.Minute) {
+		out = append(out, marketdata.Candle{Time: at, Open: last.Close, High: last.Close, Low: last.Close, Close: last.Close, Volume: last.Volume, Complete: true})
+	}
+	return append(out, marketdata.Candle{Time: back, Open: last.Close, High: last.Close, Low: 90, Close: 90, Volume: last.Volume, Complete: true})
+}
+
+// The pause has a flip that is old after it, and the first bar after it is a new one.
+func TestThePauseHasAnOldAndACurrentFlip(t *testing.T) {
+	back := clock(7, 41)
+	var cs []marketdata.Candle
+	for _, b := range wtiBars(t) {
+		cs = append(cs, marketdata.Candle{Time: barTime(t, b.Time), Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume, Complete: true})
+	}
+	cs = append(cs, barsAfterTheFixture(t, back)...)
+	for name, tc := range map[string]struct {
+		closed []marketdata.Candle
+		fresh  bool
+	}{"back": {cs[:len(cs)-1], false}, "a minute later": {cs, true}} {
+		window := tc.closed[len(tc.closed)-marketdata.SignalWindow:]
+		flips, fresh, err := alert.WindowFlips(window, 1)
+		check(t, err)
+		at := window[flips[len(flips)-1].Index].Time
+		if fresh != tc.fresh || !at.After(clock(5, 41)) || fresh != at.Equal(back) {
+			t.Errorf("%s: the newest flip is at %s, fresh %v", name, at, fresh)
 		}
 	}
 }
