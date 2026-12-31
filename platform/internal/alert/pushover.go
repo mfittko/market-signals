@@ -81,7 +81,7 @@ func payload(msg, link string) map[string]string {
 	if link != "" && !loopback(link) {
 		p["url"] = truncate(link, 512)
 		p["url_title"] = "open chart"
-		if strings.HasSuffix(link, "/settings#bots") || strings.HasSuffix(link, "/portfolio") {
+		if strings.HasSuffix(link, "/settings#bots") || strings.HasSuffix(link, "/portfolio") || strings.HasSuffix(link, "/portfolio/alpaca") {
 			p["url_title"] = "open console"
 		}
 	}

@@ -37,9 +37,10 @@ func TestPushoverLinkTitle(t *testing.T) {
 	const base = "https://desk.example/console"
 	chart := DeepLink(base, "WTICO/USD", "M5", time.Unix(0, 0), "volume-impulse")
 	for link, want := range map[string]string{
-		PageLink(base, "/settings#bots"): "open console",
-		PageLink(base, "/portfolio"):     "open console",
-		chart:                            "open chart",
+		PageLink(base, "/settings#bots"):    "open console",
+		PageLink(base, "/portfolio"):        "open console",
+		PageLink(base, "/portfolio/alpaca"): "open console",
+		chart:                               "open chart",
 	} {
 		if got := payload("m", link); got["url"] != link || got["url_title"] != want {
 			t.Errorf("%s: got %v, want the title %q", link, got, want)
