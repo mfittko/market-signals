@@ -2,7 +2,7 @@
   {
     "name": "desk",
     "title": "Desk",
-    "shows": "The state of the system and a tile for each instrument with its live price, last signal, bots, agents and open paper positions.",
+    "shows": "The system state and a tile or a row for each instrument with its live price, last signal, bots, agents and open paper positions.",
     "values": { "Only with a bot or agent": ["on", "off"] },
     "filters": ["Market", "Only with a bot or agent"]
   },
