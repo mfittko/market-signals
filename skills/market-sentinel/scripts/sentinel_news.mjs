@@ -872,5 +872,9 @@ if (invokedDirectly) {
   main().catch((e) => {
     process.stderr.write(`sentinel_news error: ${e.message}\n`);
     process.exitCode = 1;
+  }).finally(() => {
+    // An aborted request can hold its pending connection, and with it this process, for seconds.
+    // The callback of the empty write runs after all earlier output has left.
+    process.stdout.write('', (err) => process.exit(err ? 1 : process.exitCode));
   });
 }

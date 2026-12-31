@@ -813,14 +813,44 @@ test('buildGnewsQuery: a term containing "and" stays one quoted phrase, not an i
   assert.equal(buildGnewsQuery('(oil OR supply and demand OR crude)'), '(oil OR "supply and demand" OR crude)');
 });
 
+// Replaces fetch in the started script, so that it sends no real request. GDELT
+// ends only by its signal and leaves a timer that keeps the process alive, as the
+// pending connection of an aborted request does. Every other source answers at
+// once with 10 items that have long titles.
+const STUB_FETCH = `data:text/javascript,${encodeURIComponent(`
+  globalThis.fetch = async (url, { signal }) => {
+    const { hostname } = new URL(url);
+    if (hostname === 'api.gdeltproject.org') {
+      return new Promise((_, reject) => {
+        setTimeout(() => {}, 20000);
+        signal.addEventListener('abort', () => reject(signal.reason));
+      });
+    }
+    const item = (i) => '<item><title>' + hostname + ' ' + i + ' ' + 'x'.repeat(10000) + '</title><link>https://' + hostname + '/' + i + '</link></item>';
+    return new Response('<rss><channel>' + Array.from({ length: 10 }, (_, i) => item(i)).join('') + '</channel></rss>');
+  };
+`)}`;
+const runWithStubFetch = () => spawnSync(process.execPath, [
+  '--import', STUB_FETCH, SCRIPT, '--query', '(oil)', '--hours', '6', '--json',
+], { encoding: 'utf8', env: { ...process.env, SENTINEL_NEWS_OFFLINE: '', GNEWS_KEY: '', NEWSAPI_AI_KEY: '' }, timeout: 30000 });
+
+test('sentinel_news --json: the process ends with its whole output although an aborted GDELT request still holds it', () => {
+  const start = performance.now();
+  const res = runWithStubFetch();
+  const ms = performance.now() - start;
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stderr, /gdelt failed/);
+  const { items } = JSON.parse(res.stdout);
+  assert.equal(items.length, 30, 'all items of the three other sources');
+  assert.ok(items.every((it) => it.title.length > 10000), 'each title is whole');
+  assert.ok(ms < 6500, `ended after ${Math.round(ms)} ms`);
+});
+
 // Shadow mode's promise is that nothing it fetched reaches a reader. The CLI's
 // --json payload is returned verbatim by the sentinel_news chat tool, so the
 // shadow items and the raw provenance list must not ride along in it.
 test('sentinel_news --json: shadow items and the provenance list never appear in the CLI payload', () => {
-  const res = spawnSync(process.execPath, [
-    fileURLToPath(new URL('../skills/market-sentinel/scripts/sentinel_news.mjs', import.meta.url)),
-    '--query', '(oil)', '--hours', '6', '--json',
-  ], { encoding: 'utf8', env: { ...process.env, GNEWS_KEY: '', NEWSAPI_AI_KEY: '' }, timeout: 30000 });
+  const res = runWithStubFetch();
   const payload = JSON.parse(res.stdout);
   assert.equal('gnewsShadowItems' in payload, false, 'no gnews shadow items in the tool payload');
   assert.equal('shadowItems' in payload, false, 'no paid-provider shadow items in the tool payload');
