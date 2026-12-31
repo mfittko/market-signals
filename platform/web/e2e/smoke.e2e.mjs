@@ -1559,7 +1559,7 @@ const alertChart = (page) => page.locator('.chart-card svg[role="img"]');
 const alertLine = (page) => page.getByRole('note', { name: 'Alert', exact: true });
 const alertMark = (page) => alertChart(page).getByText('alert', { exact: true });
 const barsShown = async (page) => Number(/of (\d+) bars/.exec(await alertChart(page).getAttribute('aria-label'))[1]);
-const localTime = (page, i) => page.evaluate((t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), bar(i).replace('000000000', '000'));
+const localTime = (page, i) => page.evaluate((t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), bar(i).replace('000000000', '000'));
 const linkTo = (i) => encodeURIComponent(bar(i).replace('.000000000', ''));
 // each page with a full chart; the chart of the page is the svg image directly in the box of the chart
 const pageChart = (page) => page.locator('.card div > svg[role="img"]');
@@ -3249,7 +3249,7 @@ Object.assign(PAGE_CHECKS, {
     expect(await page.evaluate(() => document.activeElement === window.kept), `${slug} loses the focus with its answer`);
   },
   'a trade of an Alpaca instrument that is older than 15 minutes is grey with its weekday and time, and an old OANDA price is not': async (page) => {
-    const local = (at, format) => page.evaluate(([t, f]) => new Date(t).toLocaleString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...f }), [at, format]);
+    const local = (at, format) => page.evaluate(([t, f]) => new Date(t).toLocaleString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...f }), [at, format]);
     let at;
     const priceAt = (time) => { at = new Date(time).toISOString(); };
     const priced = () => page.route(/\/api\/v1\/instruments\/[^/]+\/price$/, (route) => route.fulfill({ json: { mid: 1328.21, prevMid: 1300, spread: 4.79, time: at } }));
@@ -3340,7 +3340,7 @@ const oldData = (page) => page.getByRole('alert').filter({ hasText: 'This page s
 // the line names the first read and not the failed one, which is minutes later
 const expectOldData = async (page) => {
   await oldData(page).waitFor({ timeout: SETTLE_CAP_MS });
-  const at = await page.evaluate((t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), FIRST_READ);
+  const at = await page.evaluate((t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), FIRST_READ);
   const text = await oldData(page).innerText();
   expect(text === `This page shows data from ${at}, because the last read failed: ${READ_ERROR}`, `the line reads ${text}`);
 };

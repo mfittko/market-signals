@@ -94,7 +94,8 @@ function check(files, untranslated = []) {
         used.add(node.text);
         if (!entries.has(node.text)) faults.push(`${file}: "${node.text}" has no translation`);
         if (isCount && !node.text.includes('{n}')) faults.push(`${file}: "${node.text}" has no {n} for count`);
-        if (!hasValues && names(node.text)) faults.push(`${file}: "${node.text}" gets no values`);
+        // count fills in {n} itself
+        if (!hasValues && names(isCount ? node.text.replaceAll('{n}', '') : node.text)) faults.push(`${file}: "${node.text}" gets no values`);
       } else if (ts.isConditionalExpression(node)) [node.whenTrue, node.whenFalse].forEach((side) => keys(side, isCount, hasValues));
       else if (ts.isParenthesizedExpression(node)) keys(node.expression, isCount, hasValues);
       else visit(node);
@@ -113,7 +114,7 @@ function check(files, untranslated = []) {
       if (ts.isCaseClause(node)) return node.statements.forEach(visit);
       if (ts.isCallExpression(node)) {
         const call = (node.expression.name ?? node.expression).text, from = call === 'count' ? 1 : 0, to = call === 'count' ? 3 : 1;
-        if (speaks && ts.isIdentifier(node.expression) && ['t', 'rich', 'count'].includes(call)) return node.arguments.forEach((arg, i) => (i >= from && i < to ? keys(arg, call === 'count', node.arguments.length > 1) : visit(arg)));
+        if (speaks && ts.isIdentifier(node.expression) && ['t', 'rich', 'count'].includes(call)) return node.arguments.forEach((arg, i) => (i >= from && i < to ? keys(arg, call === 'count', node.arguments.length > to) : visit(arg)));
         visit(node.expression);
         // the second argument of replace is a text that a person can see
         return node.arguments.forEach((arg, i) => (CODE_CALLS.test(call) && !(i && call.startsWith('replace')) && ts.isStringLiteralLike(arg)) || visit(arg));
@@ -151,6 +152,9 @@ test('the check names the text and the file of each kind of fault', () => {
     [{ 'lib/texts/a.ts': good, 'a.tsx': `${IMPORT}t(('Log in'))` }, []],
     [{ 'lib/texts/a.ts': good, 'a.tsx': `${IMPORT}count(n, 'Log in', 'Log in')` }, Array(2).fill('a.tsx: "Log in" has no {n} for count')],
     [{ 'lib/texts/a.ts': entry('Run {run}', '{run}', '{run}', '{run}'), 'a.tsx': `${IMPORT}t('Run {run}'); rich('Run {run}')` }, Array(2).fill('a.tsx: "Run {run}" gets no values')],
+    [{ 'lib/texts/a.ts': entry('{n} of {name}', '{n} {name}', '{n} {name}', '{n} {name}'), 'a.tsx': `${IMPORT}count(n, '{n} of {name}', '{n} of {name}')` }, Array(2).fill('a.tsx: "{n} of {name}" gets no values')],
+    [{ 'lib/texts/a.ts': entry('{n} of {name}', '{n} {name}', '{n} {name}', '{n} {name}'), 'a.tsx': `${IMPORT}count(n, '{n} of {name}', '{n} of {name}', { name })` }, []],
+    [{ 'lib/texts/a.ts': entry('{n} run', '{n}', '{n}', '{n}'), 'a.tsx': `${IMPORT}count(n, '{n} run', '{n} run')` }, []],
   ]) assert.deepEqual(check(files), want);
 });
 

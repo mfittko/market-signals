@@ -71,4 +71,5 @@ no values, and a text that does not go through `t`. The list `UNTRANSLATED` in t
 yet. Take a file off the list when all its texts go through `t`.
 
 The checks do not prove that a translation is right. They also do not see that one English word has two roles, so read each
-text with one word at its place.
+text with one word at its place. The test does not find a text with only one lowercase word in a code literal, also in a template
+with values such as `${total} recorded`, so search a file for these texts before it leaves the list.
