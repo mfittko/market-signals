@@ -2,7 +2,9 @@ package alpaca
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -21,12 +23,19 @@ const (
 var filled = strings.NewReplacer(`"new"`, `"filled"`, `"filled_qty":"0"`, `"filled_qty":"1"`, `"filled_avg_price":null`, `"filled_avg_price":"512.123456789"`,
 	`"filled_at":null`, `"filled_at":"2026-01-05T15:30:00.123456789Z"`).Replace(noFill)
 
-// service is the fake service. It answers like the documentation and records the requests.
+const notFound = `{"code":40410000,"message":"order not found"}`
+
+// service is the fake service. It answers like the documentation and records the requests. It accepts every order, also
+// a second one with the same ID, so only the rule of the program prevents a double order.
 type service struct {
 	account, orders, positions string
 	status                     int
 	calls                      []string
 	during                     func(path string) // runs while a request is under way
+	accepted                   int
+	hidden                     bool // the service shows no order yet
+	// post replaces the answer to an order. accept accepts the order and returns the usual answer.
+	post func(accept func() *http.Response) (*http.Response, error)
 }
 
 func (s *service) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -34,7 +43,52 @@ func (s *service) RoundTrip(r *http.Request) (*http.Response, error) {
 	if s.during != nil {
 		s.during(r.URL.Path)
 	}
-	return reply(s.status, map[string]string{"/v2/account": s.account, "/v2/orders": s.orders, "/v2/positions": s.positions}[r.URL.Path], nil), nil
+	orders := s.orders
+	if s.hidden {
+		orders = "[]"
+	}
+	if s.status != 200 {
+		return reply(s.status, "", nil), nil
+	}
+	if r.Method == http.MethodPost {
+		accept := func() *http.Response { return reply(200, s.accept(r), nil) }
+		if s.post != nil {
+			return s.post(accept)
+		}
+		return accept(), nil
+	}
+	if r.URL.Path == "/v2/orders:by_client_order_id" {
+		var list []json.RawMessage
+		if err := json.Unmarshal([]byte(orders), &list); err != nil {
+			return nil, err
+		}
+		for _, data := range list {
+			var o struct {
+				ID string `json:"client_order_id"`
+			}
+			if json.Unmarshal(data, &o) == nil && o.ID == r.URL.Query().Get("client_order_id") {
+				return reply(200, string(data), nil), nil
+			}
+		}
+		return reply(404, notFound, nil), nil
+	}
+	return reply(200, map[string]string{"/v2/account": s.account, "/v2/orders": orders, "/v2/positions": s.positions}[r.URL.Path], nil), nil
+}
+
+// accept adds the sent order to the orders of the service and returns it.
+func (s *service) accept(r *http.Request) string {
+	s.accepted++
+	var o map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&o); err != nil {
+		panic(err)
+	}
+	o["id"], o["status"], o["filled_qty"] = fmt.Sprintf("%08d-2222-3333-4444-555555555555", s.accepted), "new", "0"
+	data, err := json.Marshal(o)
+	if err != nil {
+		panic(err)
+	}
+	s.orders = strings.Replace(strings.TrimSuffix(s.orders, "]")+","+string(data)+"]", "[,", "[", 1)
+	return string(data)
 }
 
 func newService() *service {
@@ -47,7 +101,7 @@ func knownOrder() *Record {
 
 func oneRound(s *service, ours *Record) (Account, []Position, *order, string, error) {
 	l := Loop{Network: s, conn: Connection{key, accountID}}
-	return l.round(context.Background(), ours)
+	return l.round(context.Background(), ours, nil)
 }
 
 func TestARoundKeepsEveryDigit(t *testing.T) {
