@@ -2050,12 +2050,11 @@ const deskState = () => ({
   '/portfolio': { portfolio: { positions: [{ id: 1, instrument: 'WTICO/USD', side: 'short', unrealized: 49.3 }, { id: 2, instrument: 'XAU/USD', side: 'long', unrealized: -66.63 }] } },
   '/swing-trades': { ok: true, trades: [], error: null },
   '/alpaca': { connected: false, numberEnd: '' },
-  '/sources': { sources: [{ id: 'alpaca', name: 'Alpaca, one exchange', state: 'off', reason: 'no_key', since: null, delay: 0, instruments: [] }] },
 });
 // state[path] is the answer of a route, and a missing one fails
 const stubDesk = async (page, state) => {
   await stubMarket(page);
-  await page.route(/\/api\/v1\/(?:desk|settings|health|positions|portfolio|swing-trades|alpaca|sources)(?:\?|$)/, (route) => {
+  await page.route(/\/api\/v1\/(?:desk|settings|health|positions|portfolio|swing-trades|alpaca)(?:\?|$)/, (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
     const path = pathname.slice('/api/v1'.length);
     let json = state[path];

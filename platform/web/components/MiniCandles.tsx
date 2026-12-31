@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { api, LOADING_RETRY_MS, type ApiError } from '@/lib/api';
+import { api } from '@/lib/api';
 import { withPrice, type PollRange, type Price } from '@/lib/forming-bar';
 import { when } from '@/lib/time';
 
@@ -22,10 +22,9 @@ export function MiniCandles({ slug, gran, height: H = 44, price = null }: { slug
   const [raw, setCs] = useState<C[] | null>(() => cache.get(key)?.cs ?? null);
   const range = useRef<PollRange | null>(null);
   const [hover, setHover] = useState<number | null>(null);
-  const [missing, setMissing] = useState(false); // the market never has this resolution
   useEffect(() => {
-    let dead = false, soon: ReturnType<typeof setTimeout> | undefined;
-    setCs(cache.get(key)?.cs ?? null); setMissing(false);
+    let dead = false;
+    setCs(cache.get(key)?.cs ?? null);
     const pull = async () => {
       if (document.visibilityState !== 'visible') return;
       const hit = cache.get(key);
@@ -37,21 +36,13 @@ export function MiniCandles({ slug, gran, height: H = 44, price = null }: { slug
         // never overwrites candles from a request that started later.
         if ((cache.get(key)?.at ?? -1) <= started) cache.set(key, { at: started, cs: r.candles.slice(-BARS) });
         if (!dead) setCs(cache.get(key)!.cs);
-      } catch (e) {
-        if (dead) return;
-        const { code } = e as ApiError;
-        if (code === 'candles_loading') { clearTimeout(soon); soon = setTimeout(pull, LOADING_RETRY_MS); return; } // the tile stays as it is
-        if (code === 'no_timeframe') { clearInterval(t); setMissing(true); return; }
-        setCs(cache.get(key)?.cs ?? []); // a failed request shows whatever is cached, which another request may have filled
-      }
+      } catch { if (!dead) setCs(cache.get(key)?.cs ?? []); } // a failed request shows whatever is cached, which another request may have filled
     };
-    const t = setInterval(pull, REFRESH);
     void pull();
-    return () => { dead = true; clearInterval(t); clearTimeout(soon); };
+    const t = setInterval(pull, REFRESH);
+    return () => { dead = true; clearInterval(t); };
   }, [key, slug, gran]);
 
-  // only a fund or a stock misses a resolution of the Desk
-  if (missing) return <div className="small muted" style={{ minHeight: H }}>This market has no {gran} candles. M1 to M30 work.</div>;
   const cs = raw && withPrice(raw, price, gran, range);
   if (!cs) return <div className="mini-spin" style={{ height: H }} role="status" aria-label={`Loading ${gran} candles`}><span /></div>;
   if (cs.length === 0) return <div className="small muted" style={{ height: H }}>{gran} candles could not be loaded</div>;

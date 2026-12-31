@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, money, type ApiError, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
+import { api, money, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
 import { priceStopped, systemStatus } from '@/lib/health-text';
 import { useLive, useNow } from '@/lib/live';
@@ -25,7 +25,6 @@ const PRICE_POLL_MS = 2000;
 type Tick = { mid: number; dir: number; time: string | null };
 function useLivePrice(slug: string) {
   const [p, setP] = useState<Tick | null>(null);
-  const [closed, setClosed] = useState(false); // only a market with a calendar says so
   useEffect(() => {
     let dead = false, busy = false;
     const pull = async () => {
@@ -35,10 +34,8 @@ function useLivePrice(slug: string) {
       try {
         const r = await api<{ mid: number; prevMid?: number | null; time?: string | null }>(`/instruments/${slug}/price`);
         // the first colour comes from the api's previous different mid; later ones from this card's own last mid
-        if (dead || !Number.isFinite(r.mid)) return;
-        setClosed(false);
-        setP((o) => ({ mid: r.mid, time: r.time ?? null, dir: Math.sign(r.mid - (o?.mid ?? r.prevMid ?? r.mid)) || (o?.dir ?? 0) }));
-      } catch (e) { if (!dead) { setP(null); setClosed((e as ApiError).code === 'market_closed'); } }
+        if (!dead && Number.isFinite(r.mid)) setP((o) => ({ mid: r.mid, time: r.time ?? null, dir: Math.sign(r.mid - (o?.mid ?? r.prevMid ?? r.mid)) || (o?.dir ?? 0) }));
+      } catch { if (!dead) setP(null); }
       finally { busy = false; }
     };
     void pull();
@@ -46,15 +43,14 @@ function useLivePrice(slug: string) {
     document.addEventListener('visibilitychange', pull); // a returning tab refreshes at once instead of showing the old mid
     return () => { dead = true; clearInterval(t); document.removeEventListener('visibilitychange', pull); };
   }, [slug]);
-  return { p, closed };
+  return p;
 }
 
 // Symbol, latest tick and candle strip of one card. The same tick moves the strip's forming candle, so price and strip agree.
 function LiveRow({ r, gran, height }: { r: DeskRow; gran: string; height: number }) {
-  const { p, closed } = useLivePrice(r.slug);
+  const p = useLivePrice(r.slug);
   return <>
     <div className="row small"><span className="muted">{r.symbol}</span>
-      {closed && <span className="muted">Market closed</span>}
       {p && <span className={`num price ${p.dir > 0 ? 'good-t' : p.dir < 0 ? 'bad-t' : ''}`} title="Live mid price">{p.mid}</span>}</div>
     <MiniCandles slug={r.slug} gran={gran} height={height} price={p} />
   </>;

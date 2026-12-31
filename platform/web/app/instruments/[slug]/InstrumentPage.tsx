@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { api, LOADING_RETRY_MS, money, type ApiError, type InstrumentDetail } from '@/lib/api';
+import { api, money, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { BotBadge, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
@@ -110,7 +110,6 @@ function InstrumentView() {
   const [liveData, setLive] = useState<Live | null>(null);
   const [liveErr, setLiveErr] = useState<string | null>(null);
   const [price, setPrice] = useState<Price | null>(null);
-  const [closed, setClosed] = useState(false); // the api knows that the market is closed; only a market with a calendar says so
   const pollRange = useRef<PollRange | null>(null);
   const [news, setNews] = useState<NewsItem[]>([]);
   const [newsErr, setNewsErr] = useState<string | null>(null);
@@ -162,17 +161,13 @@ function InstrumentView() {
   // (the last live candles, or the imported history when no live poll has succeeded yet).
   useEffect(() => {
     if (!gran) return;
-    let dead = false, soon: ReturnType<typeof setTimeout> | undefined;
+    let dead = false;
     const pull = async () => {
       if (document.visibilityState !== 'visible') return;
       try {
         const r = await api<Live>(`/instruments/${slug}/live?granularity=${gran}`);
         if (!dead) { setLive({ ...r, granularity: gran }); setLiveErr(null); }
-      } catch (e) {
-        if (dead) return;
-        if ((e as ApiError).code === 'candles_loading') { clearTimeout(soon); soon = setTimeout(pull, LOADING_RETRY_MS); return; } // the card stays as it is
-        setLiveErr(e instanceof Error ? e.message : String(e));
-      }
+      } catch (e) { if (!dead) setLiveErr(e instanceof Error ? e.message : String(e)); }
     };
     setLive(null); setLiveErr(null); // a new timeframe starts at "connecting", never at the old one's failure
     void pull();
@@ -184,7 +179,7 @@ function InstrumentView() {
     };
     const t = setInterval(refresh, POLL_MS);
     document.addEventListener('visibilitychange', refresh);
-    return () => { dead = true; clearInterval(t); clearTimeout(soon); document.removeEventListener('visibilitychange', refresh); };
+    return () => { dead = true; clearInterval(t); document.removeEventListener('visibilitychange', refresh); };
   }, [slug, gran, load]);
 
   // Near-live price every 2s while the tab is visible. It moves the forming candle of the latest
@@ -197,8 +192,8 @@ function InstrumentView() {
       busy = true;
       try {
         const r = await api<Price>(`/instruments/${slug}/price`);
-        if (!dead && Number.isFinite(r.mid)) { setPrice(r); setClosed(false); }
-      } catch (e) { if (!dead) { setPrice(null); setClosed((e as ApiError).code === 'market_closed'); } } // back to the 15s live data
+        if (!dead && Number.isFinite(r.mid)) setPrice(r);
+      } catch { if (!dead) setPrice(null); } // back to the 15s live data
       finally { busy = false; }
     };
     void pull();
@@ -267,7 +262,7 @@ function InstrumentView() {
           {connecting ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
             ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>live data unavailable · last update {liveAt}</span>
-            : `${closed && newest ? `market closed · last candle ${when(newest.time)}` : old ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price && price.spread !== null ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
+            : `${old ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price && price.spread !== null ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
         </span>}>
         {t && !connecting && <AlertLine t={t} kind={kind} alert={alert} now={lastPrice} />}
         {connecting ? (

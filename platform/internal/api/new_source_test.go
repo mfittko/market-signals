@@ -222,7 +222,7 @@ func TestTheNextPollGetsTheResultOfASlowSource(t *testing.T) {
 	})
 }
 
-// The console asks again after 2 s only while the first read goes on. Its end without a bar is a fault.
+// The route says that the candles load only while the first read goes on. Its end without a bar is a fault.
 func TestAFailedFirstReadIsNoLongerLoading(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		source := &clockSource{id: marketdata.SourceAlpaca}

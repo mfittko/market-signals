@@ -31,7 +31,7 @@ func (s *Server) sourceInstruments(ctx context.Context, source string) ([]source
 	return out, rows.Err()
 }
 
-// getSources answers the state of the price source of Alpaca and its instruments. The console shows it beside the key.
+// getSources answers the state of the price source of Alpaca and its instruments.
 func (s *Server) getSources(w http.ResponseWriter, r *http.Request) {
 	type row struct {
 		marketdata.SourceState
