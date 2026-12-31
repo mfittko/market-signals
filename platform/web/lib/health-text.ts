@@ -37,10 +37,11 @@ function faultText({ name, detail }: Fault, rows: Named[], now: number): string 
 }
 
 // The first state that applies wins. health is undefined before the first answer and null after a failed read.
-export function systemStatus(lost: boolean, health: Pick<Health, 'degraded' | 'halted'> | null | undefined, rows: Named[] | null, now: number, positionsFailed = false): { ok: boolean; lines: string[] } | null {
+export function systemStatus(lost: boolean, health: Pick<Health, 'degraded' | 'halted' | 'oandaOff'> | null | undefined, rows: Named[] | null, now: number, positionsFailed = false): { ok: boolean; lines: string[] } | null {
   if (lost) return { ok: false, lines: ['No connection to the server. The data on this page can be old.'] };
   if (health === undefined) return null;
   const lines = health?.degraded ? health.degraded.map((f) => faultText(f, rows ?? [], now)) : ['The system status could not be read.'];
+  if (health?.oandaOff) lines.push('OANDA is switched off, so its instruments get no new prices. Switch it on in Settings, tab Providers.');
   if (health?.halted) lines.push('Paper trading is halted, so the bots open no new trades.');
   if (positionsFailed) lines.push('Positions could not be read');
   return lines.length ? { ok: false, lines: [...new Set(lines)] } : { ok: true, lines: ['All systems working'] };
