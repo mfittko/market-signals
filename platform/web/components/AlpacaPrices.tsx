@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, slugOf } from '@/lib/api';
+import { api, slugOf, type ApiError } from '@/lib/api';
 import { Card } from '@/components/ui';
 
 type Source = { id: string; state: 'ok' | 'fault' | 'off'; reason: string | null; instruments: { symbol: string; name: string }[] };
@@ -22,11 +22,14 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
   const [refusal, setRefusal] = useState('');
   const reads = useRef(0); // only the newest read counts
   const line = useRef<HTMLParagraphElement>(null); // the state, which takes the focus when the button goes away
-  const read = useCallback(async () => {
+  const read = useCallback(async (repeated = false) => {
     const n = ++reads.current;
     // the api waits up to 10 s for the first price
     const answer = await api<{ sources: Source[] }>('/sources', { signal: AbortSignal.timeout(15_000) }).catch(() => null);
-    if (n === reads.current) setSource(answer?.sources?.find((s) => s.id === 'alpaca') ?? null);
+    if (n !== reads.current) return;
+    const now = answer?.sources?.find((s) => s.id === 'alpaca') ?? null;
+    setSource(now);
+    if (repeated && now?.state === 'ok') setRefusal(''); // the read directly after a click keeps the reason
   }, []);
   useEffect(() => {
     setSource(undefined); setRefusal('');
@@ -36,7 +39,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
   const retry = source === null || source?.state === 'fault';
   useEffect(() => {
     if (!retry) return;
-    const t = setInterval(() => { if (document.visibilityState === 'visible') void read(); }, RETRY_MS);
+    const t = setInterval(() => { if (document.visibilityState === 'visible') void read(true); }, RETRY_MS);
     return () => clearInterval(t);
   }, [retry, read]);
 
@@ -44,7 +47,9 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     if (busy) return;
     setBusy(true); setRefusal('');
     try { await api('/sources/alpaca/first-instruments', { method: 'POST' }); } catch (e) {
-      setRefusal(`Not added. ${e instanceof Error ? e.message : String(e)}`);
+      const { status, message } = e as ApiError;
+      // without an answer or after a server error, the api may have stored the funds
+      setRefusal(status && status < 500 ? `Not added. ${message}` : 'The answer was lost. Check the state shown on this card.');
     }
     line.current?.focus({ preventScroll: true }); // before the read, which can remove the button
     await read();

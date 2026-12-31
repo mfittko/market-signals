@@ -820,7 +820,7 @@ func TestInstrumentListsEachTimeframeOfAFundWithoutCandles(t *testing.T) {
 		{"alp-spy", "M5", "M1 M5 M15 M30"},
 		{"alp-spy?granularity=M15", "M15", "M1 M5 M15 M30"},
 		{"alp-spy?granularity=H0", "M5", "M1 M5 M15 M30"},
-		{"alp-spy?granularity=H1", "H1", "M1 M5 M15 M30 H1"},
+		{"alp-spy?granularity=H1", "M5", "M1 M5 M15 M30"},
 		{"xag-usd", "M5", ""},
 		{"xag-usd?granularity=M15", "M15", "M15"},
 	} {

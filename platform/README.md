@@ -1245,7 +1245,7 @@ It asks for the key ID and the secret, sends up to 19 requests and stores nothin
 |---|---|
 | Each `iex` line and both page lines: HTTP 200 with rows | The fields are accepted. |
 | "more pages" on a line `bars` | The window needs more than one page. The client reads up to three. |
-| `price sip`: HTTP 403 or 422 | Normal for the free plan. The program does not use this feed yet. |
+| Each line with `sip` or `delayed_sip`: HTTP 403 or 422 | Normal for an account without these feeds. The program does not use them yet, and the first funds need only the `iex` lines. |
 | HTTP 400 on any line | A field or value is wrong. Report the line before you add the funds. |
 
 ## Candle keeper

@@ -2698,6 +2698,7 @@ await scenario('one click adds the four funds, and the button goes away while th
   // a part of the four keeps the button
   want.length = 3;
   fake.instruments = FUNDS.slice(0, 3);
+  await page.clock.install();
   await page.reload();
   await addFunds(page).waitFor();
   assert.deepEqual(await links(), want);
@@ -2708,6 +2709,27 @@ await scenario('one click adds the four funds, and the button goes away while th
   await shows(card, SILENT[2]);
   assert.equal(await addFunds(page).count(), 0, 'the button stays while the source does not work');
   assert.deepEqual(await links(), want, 'the links go away with a fault');
+  // the refusal goes away when the source works again
+  [fake.state, fake.reason] = WORKS;
+  await page.clock.fastForward(31_000); // jumps over the 30 s interval
+  await addFunds(page).waitFor();
+  assert.equal(await card.getByRole('alert').textContent(), '', 'an old refusal stands beside a working source');
+});
+
+await scenario('after a lost answer to the click the card shows the added funds and does not deny them', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  const page = await open('/settings#providers');
+  const card = pricesOf(page);
+  for (const lose of [(route) => route.abort(), refuses(500, undefined, 'internal error')]) {
+    fake.instruments = [];
+    fake.add = (route) => { fake.instruments = FUNDS; return lose(route); };
+    await page.reload();
+    await addFunds(page).click();
+    await says(card, 'status', ADDED);
+    assert.equal(await card.getByRole('link').count(), 4);
+    assert.equal(await card.getByRole('alert').textContent(), 'The answer was lost. Check the state shown on this card.');
+  }
 });
 
 await scenario('the Settings page refuses signals and a bot of a fund with the reason', 390, async ({ stack, open }) => {

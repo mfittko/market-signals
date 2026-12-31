@@ -283,9 +283,9 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// a timeframe without candles is chosen only when requested, and then it is listed also when it is not watched, so its
-	// page can switch it on
+	// page can switch it on; a kind with a fixed list has no other timeframe
 	chosen := r.URL.Query().Get("granularity")
-	if _, err := domain.GranularityDuration(chosen); err == nil && !contains(grans, chosen) {
+	if _, err := domain.GranularityDuration(chosen); err == nil && marketdata.Timeframes(kind) == nil && !contains(grans, chosen) {
 		gs = append(gs, gran{Granularity: chosen})
 		grans = append(grans, chosen)
 	}
