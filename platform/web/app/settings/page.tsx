@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useReducer, useRef, 
 import { api, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
 import { pairOf, pausesOf } from '@/lib/bots';
 import { LABELS, loadSettings, operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
-import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
+import { activeProvider, llmPatch, withFlatModel, type StoredModel } from '@/lib/llm-patch';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { AlertsCard, CardSave, DesignCard, FilterCard, FilterModelCard, GRANS, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
 import { AlpacaKey } from '@/components/AlpacaKey';
@@ -12,11 +12,7 @@ import { AlpacaPrices } from '@/components/AlpacaPrices';
 import { OandaPrices } from '@/components/OandaPrices';
 import { SettingsTabs } from '@/components/SettingsTabs';
 
-type LlmSettings = {
-  provider?: string; model?: string; models?: Record<string, string>;
-  OPENAI_BASE_URL?: string; OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: string; maxCompletionTokens?: number;
-  [key: string]: unknown;
-};
+type LlmSettings = StoredModel & { maxCompletionTokens?: number };
 const PROVIDERS = ['openai-compatible', 'openai', 'anthropic', 'claude-code', 'pi', 'none'];
 const NO_GO_BACKEND = ['pi', 'anthropic']; // FlipJudge.backend in internal/api/flip_judge.go refuses each call of these
 const MASK = '•••';

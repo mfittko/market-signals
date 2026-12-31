@@ -18,7 +18,7 @@ scripts/dev.sh up
 open http://127.0.0.1:3000
 ```
 
-In the console's Settings, choose a model provider and enter its endpoint and key. This provider drives the copilot chat and the alert filter of the Go control plane. The console's `llm` agents need an OpenAI-compatible endpoint and key. Only agents with the `claude-code` runtime use your local Claude Code login. Then tick the markets and timeframes you want to watch.
+In the console's Settings, choose a model provider and enter its endpoint and key. This provider drives the copilot chat. It also drives the alert filter of the Go control plane, unless the card "Model of the alert filter" holds its own model. The console's `llm` agents need an OpenAI-compatible endpoint and key. Only agents with the `claude-code` runtime use your local Claude Code login. Then tick the markets and timeframes you want to watch.
 
 The console saves these settings in the same database.
 
