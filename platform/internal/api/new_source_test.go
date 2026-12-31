@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"database/sql/driver"
 	"errors"
@@ -24,14 +25,16 @@ import (
 // clockSource is a test source on the machine clock. It answers after hold, or ends with its context when hold is below 0.
 type clockSource struct {
 	id            string
+	every         time.Duration // QuoteEvery; 0 is a minute
 	hold          atomic.Int64
+	empty         atomic.Bool // Bars answers without a bar
 	err           error
 	bars, quotes  atomic.Int32
 	bid, ask, gap *float64
 }
 
 func (s *clockSource) Info() marketdata.SourceInfo {
-	return marketdata.SourceInfo{ID: s.id, QuoteEvery: time.Minute}
+	return marketdata.SourceInfo{ID: s.id, QuoteEvery: cmp.Or(s.every, time.Minute)}
 }
 func (*clockSource) Delay(string) (time.Duration, bool) { return 0, true }
 
@@ -52,6 +55,9 @@ func (s *clockSource) Bars(ctx context.Context, _ marketdata.Instrument, gran st
 	s.bars.Add(1)
 	if err := s.wait(ctx); err != nil {
 		return nil, err
+	}
+	if s.empty.Load() {
+		return nil, nil
 	}
 	step, err := domain.GranularityDuration(gran)
 	return closedBars(500, step, count, time.Now().UTC().Truncate(step)), err // the newest one is not finished
@@ -158,7 +164,7 @@ func TestAHangingSourceHoldsUpNoMarketOfOanda(t *testing.T) {
 		funds.Wait()
 		// the first price fails after 5 s, and a minute later the next request leaves
 		for fund.quotes.Store(0); time.Since(start) < 64*time.Second; time.Sleep(2 * time.Second) {
-			if code, body := get("alp-f0/price"); code != 502 || time.Since(start) > 6*time.Second && !strings.Contains(body, `"timeout"`) {
+			if code, body := get("alp-f0/price"); code != 502 || !strings.Contains(body, `{"error":"timeout"}`) {
 				t.Errorf("price: %d %s", code, body)
 			}
 		}
@@ -196,6 +202,57 @@ func TestTheNextPollGetsTheResultOfASlowSource(t *testing.T) {
 		}
 		synctest.Wait()
 		time.Sleep(5 * time.Second) // the last read ends
+	})
+}
+
+func TestAnEmptyAnswerOfANewSourceIsAFailedRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &clockSource{id: marketdata.SourceAlpaca}
+		get := memoryServer(t, source)
+		const page, tile = "alp-spy/live?granularity=M5", "alp-spy/live?granularity=M5&tile=1"
+		for _, c := range []struct {
+			minute, second int
+			path           string
+			empty          bool
+			code           int
+			reads          int32
+			last           string
+		}{
+			{0, 10, page, true, 503, 1, ""},
+			{0, 18, page, false, 200, 2, "2000-01-03T14:55:00"},
+			{5, 5, page, true, 200, 3, "2000-01-03T14:55:00"}, // the last good window stays
+			{5, 12, page, true, 200, 3, "2000-01-03T14:55:00"},
+			{5, 13, page, true, 200, 4, "2000-01-03T14:55:00"}, // 8 s after the empty answer
+			{7, 12, tile, false, 200, 4, "2000-01-03T14:55:00"},
+			{7, 13, tile, false, 200, 5, "2000-01-03T15:00:00"}, // 2 minutes after the empty answer
+		} {
+			sleepUntil(15, c.minute, c.second)
+			source.empty.Store(c.empty)
+			code, body := get(c.path)
+			if n := source.bars.Load(); code != c.code || n != c.reads || !strings.Contains(body, c.last) {
+				t.Errorf("15:%02d:%02d: %d after %d reads, want %d after %d with the bar %q", c.minute, c.second, code, n, c.code, c.reads, c.last)
+			}
+		}
+	})
+}
+
+// The console asks every 2 s. A price that arrives after the wait of the route is still kept at the next poll.
+func TestTheNextPollGetsASlowPrice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &clockSource{id: marketdata.SourceAlpaca, every: time.Second}
+		source.hold.Store(int64(time.Second))
+		get := memoryServer(t, source)
+		sleepUntil(15, 0, 10)
+		start := time.Now()
+		for i, want := range []int{502, 200, 502, 200} { // requests leave at 0 and 4 s
+			time.Sleep(time.Until(start.Add(time.Duration(i) * 2 * time.Second)))
+			if code, body := get("alp-spy/price"); code != want || code == 502 && !strings.Contains(body, `{"error":"timeout"}`) {
+				t.Errorf("poll %d: %d %s, want %d", i, code, body, want)
+			}
+		}
+		if n := source.quotes.Load(); n != 2 {
+			t.Errorf("%d requests, want 2", n)
+		}
 	})
 }
 

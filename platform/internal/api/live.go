@@ -90,12 +90,16 @@ func (s *Server) price(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if marketdata.IsNewSource(symbol) {
+	newSource := marketdata.IsNewSource(symbol)
+	if newSource {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, newSourceWait) // the load goes on, and the next poll gets its result
 		defer cancel()
 	}
 	p, err := s.prices.Price(ctx, symbol)
+	if newSource && errors.Is(err, context.DeadlineExceeded) {
+		err = marketdata.SourceError{Reason: "timeout"}
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return

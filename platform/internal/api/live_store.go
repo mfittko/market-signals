@@ -168,7 +168,8 @@ func (c *tailCache) getNew(ctx context.Context, instrument, granularity string, 
 	return e.bars
 }
 
-// readNew fills e from a new source. A good read serves until the next bar is due by the calendar.
+// readNew fills e from a new source. A good read serves until the next bar is due by the calendar. An answer without a
+// usable bar is a failed read, because a session always lies before now. A failed read keeps the last good window.
 func (c *tailCache) readNew(e *tailEntry, instrument, granularity string) {
 	c.others <- struct{}{}
 	defer func() { <-c.others }()
@@ -178,7 +179,7 @@ func (c *tailCache) readNew(e *tailEntry, instrument, granularity string) {
 	bars, due, err := c.feeds.Window(ctx, c.clock().Add(-tileDelay), instrument, granularity, c.count)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err != nil {
+	if err != nil || len(bars) == 0 {
 		now := c.clock()
 		e.page, e.tile = now.Add(tailTTL), now.Add(tileFailTTL)
 	} else {

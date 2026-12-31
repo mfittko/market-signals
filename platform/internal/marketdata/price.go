@@ -33,8 +33,10 @@ type Price struct {
 	Spread     *float64 `json:"spread"`
 }
 
-// quoteTime is how long a quote of oanda is reused, and the shortest such time of a new source.
-const quoteTime = time.Second
+const (
+	quoteTime    = time.Second     // how long a quote of oanda is reused
+	newQuoteTime = 3 * time.Second // the shortest such time of a new source: the console polls every 2 s, so its next poll gets a slow answer
+)
 
 // PriceSource answers live quotes from the source of each instrument. Each instrument has one cache
 // entry: callers share the pending load, and Feeds.Quote sets how long a result is reused from when it arrives. A

@@ -1015,7 +1015,8 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - `Feeds` calculates the start of the wanted number of session bars, and the source returns all bars from there on.
   `Feeds` drops the bars outside the session, off the time grid or without a price above 0, and the bars that are not
   complete. After that, it keeps the newest wanted bars. A bar is complete when its end plus the delay of the source is not
-  after now. A source with the method `Delay` names this delay. Without the method, the delay is 0 for this rule.
+  after now. A source with the method `Delay` names this delay. While the delay is not known, the method returns the
+  longest possible delay, and this rule uses it. For a source without the method, this rule uses the delay 0.
 - `etf` and `stock` have the timeframes M1, M5, M15 and M30. `crypto` has M1 to M59 and H1 to H23. `Feeds` refuses the others
   without a request.
 - A `marketdata.SourceError` has one of the reasons `no_key`, `key_refused`, `plan_missing`, `limit_reached`, `timeout`,
@@ -1024,11 +1025,14 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   after 10 s, and after 5 s for the chart and the price.
 - A market page and a Desk tile show the last complete bars and no forming bar. After a good read, they ask again 5 s after
   the next bar is due by the calendar, so a closed market costs one read per pair after a start of the api. After a failed
-  read, the page asks again after 8 s and the tile after 2 minutes, and the last good window stays.
+  read, the page asks again after 8 s and the tile after 2 minutes, and the last good window stays. An answer without a
+  usable bar counts as a failed read.
 - In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and `mid` is then the last trade. The
   page then shows no spread. A quote without a time is refused. A price, also a failed one, is asked again only after
-  `SourceInfo.QuoteEvery`, at least 1 s. While the market is closed, no request leaves, and the price route answers 502.
-- The live and price routes wait at most 0.9 s for a source. The read goes on, and the next poll gets its result. At most 4
+  `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. While the market
+  is closed, no request leaves, and the price route answers 502.
+- The live and price routes wait at most 0.9 s for a source. After this wait, the price route answers 502 with `timeout`,
+  and the live route shows the last good window, if any. The read goes on, and the next poll gets its result. At most 4
   window reads of all new sources run at the same time, apart from the 4 places for the tiles of `oanda`.
 
 ## Candle keeper

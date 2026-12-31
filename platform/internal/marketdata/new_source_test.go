@@ -17,15 +17,17 @@ import (
 
 // fund is a test source of a fund with functions for its answers.
 type fund struct {
-	delay time.Duration
-	bars  func(ctx context.Context, count int, from time.Time) ([]Candle, error)
-	quote func(ctx context.Context) (Price, error)
+	delay   time.Duration
+	unknown bool          // the delay is not known
+	every   time.Duration // QuoteEvery
+	bars    func(ctx context.Context, count int, from time.Time) ([]Candle, error)
+	quote   func(ctx context.Context) (Price, error)
 }
 
-func (fund) Info() SourceInfo {
-	return SourceInfo{ID: SourceAlpaca, Prefix: "ALP", QuoteEvery: 15 * time.Second}
+func (f fund) Info() SourceInfo {
+	return SourceInfo{ID: SourceAlpaca, Prefix: "ALP", QuoteEvery: f.every}
 }
-func (f fund) Delay(string) (time.Duration, bool) { return f.delay, true }
+func (f fund) Delay(string) (time.Duration, bool) { return f.delay, !f.unknown }
 func (f fund) Bars(ctx context.Context, _ Instrument, _ string, count int, from time.Time) ([]Candle, error) {
 	return f.bars(ctx, count, from)
 }
@@ -42,11 +44,12 @@ func flat(at time.Time) Candle { return Candle{Time: at, Open: 500, High: 501, L
 
 func TestABarOfANewSourceIsCompleteAfterItsEndAndTheDelay(t *testing.T) {
 	open := utc(t, "2026-12-15 14:30:00")
-	for _, delay := range []time.Duration{0, 16 * time.Minute} {
-		feeds := fundFeeds(t, fund{delay: delay, bars: func(context.Context, int, time.Time) ([]Candle, error) {
+	for _, f := range []fund{{}, {delay: 16 * time.Minute}, {delay: 16 * time.Minute, unknown: true}} {
+		f.bars = func(context.Context, int, time.Time) ([]Candle, error) {
 			return []Candle{flat(open), flat(open.Add(5 * time.Minute))}, nil
-		}})
-		end := open.Add(5*time.Minute + delay)
+		}
+		feeds := fundFeeds(t, f)
+		end := open.Add(5*time.Minute + f.delay)
 		for _, c := range []struct {
 			now  time.Time
 			want int
@@ -54,7 +57,7 @@ func TestABarOfANewSourceIsCompleteAfterItsEndAndTheDelay(t *testing.T) {
 		}{{end.Add(-1), 0, end}, {end, 1, end.Add(5 * time.Minute)}, {end.Add(5*time.Minute - 1), 1, end.Add(5 * time.Minute)}, {end.Add(5 * time.Minute), 2, end.Add(10 * time.Minute)}} {
 			bars, due, err := feeds.Window(t.Context(), c.now, "ALP/SPY", "M5", 10)
 			if err != nil || len(bars) != c.want || !due.Equal(c.due) || slices.ContainsFunc(bars, func(b Candle) bool { return !b.Complete }) {
-				t.Errorf("delay %s at %s: %v, due %s, %v", delay, c.now, bars, due, err)
+				t.Errorf("delay %s, unknown %t, at %s: %v, due %s, %v", f.delay, f.unknown, c.now, bars, due, err)
 			}
 		}
 	}
@@ -161,7 +164,7 @@ func TestARequestToANewSourceEndsAfterTenSeconds(t *testing.T) {
 func TestAPriceOfANewSourceIsAskedOncePerQuoteEvery(t *testing.T) {
 	calls, fails := 0, false
 	clock := utc(t, "2026-12-15 20:59:30")
-	src := &PriceSource{Now: func() time.Time { return clock }, Feeds: fundFeeds(t, fund{quote: func(context.Context) (Price, error) {
+	src := &PriceSource{Now: func() time.Time { return clock }, Feeds: fundFeeds(t, fund{every: 15 * time.Second, quote: func(context.Context) (Price, error) {
 		if calls++; fails {
 			return Price{}, io.ErrUnexpectedEOF
 		}

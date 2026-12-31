@@ -41,14 +41,15 @@ type Source interface {
 	Quote(ctx context.Context, in Instrument) (Price, error)
 }
 
-// Delayer is a Source that knows how late it delivers the prices of a kind. The delay of a source without it is not
-// known. While known is false, the prices count as delayed.
+// Delayer is a Source that knows how late it delivers the prices of a kind. While known is false, the prices count as
+// delayed, and d is the longest possible delay. The rule of the complete bar uses d in both cases, and 0 for a source
+// without this method.
 type Delayer interface {
 	Delay(kind string) (d time.Duration, known bool)
 }
 
 // SourceInfo describes a source. ID is the value of instruments.source, Name the text for people. QuoteEvery is the
-// shortest time between two quotes of one instrument of a new source.
+// shortest time between two quotes of one instrument of a new source; less than newQuoteTime counts as newQuoteTime.
 type SourceInfo struct {
 	ID, Name, Prefix string
 	QuoteEvery       time.Duration
@@ -194,7 +195,7 @@ func sessionBars(ctx context.Context, now time.Time, s Source, in Instrument, gr
 	}
 	var delay time.Duration
 	if d, ok := s.(Delayer); ok {
-		delay, _ = d.Delay(in.Kind)
+		delay, _ = d.Delay(in.Kind) // while it is not known, the longest possible one
 	}
 	ended := now.Add(-delay) // a bar is complete when it ended by this time
 	newest := from.IsZero()
@@ -249,7 +250,7 @@ func (f *Feeds) Quote(ctx context.Context, clock func() time.Time, symbol string
 			err = SourceError{Reason: reasonBadAnswer}
 		}
 	}
-	until = clock().Add(max(s.Info().QuoteEvery, quoteTime))
+	until = clock().Add(max(s.Info().QuoteEvery, newQuoteTime))
 	if err != nil {
 		return Price{}, until, sourceFault(ctx, limited, err)
 	}
