@@ -1,8 +1,8 @@
 import type { DeskRow, Health } from './api.ts';
 import { timeMs, when } from './time.ts';
 
-// The state of the pipeline in plain words, from the health answer. The fault names are those of degradedConditions
-// and filter_failing in internal/api/server.go.
+// The state of the pipeline in plain words, from the health answer. The fault names are those of degradedConditions,
+// filter_failing and calendar_ends in internal/api/server.go.
 type Fault = Health['degraded'][number];
 type Named = Pick<DeskRow, 'symbol' | 'name' | 'dataThrough'>;
 

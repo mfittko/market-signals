@@ -1216,6 +1216,8 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - Update the calendar once per year. The exchange lists the next three years on
   [Holidays and trading hours](https://www.nyse.com/markets/hours-calendars). Add the new year to `specialDays`, its
   number of holidays to `TestEachSpecialDayIsAWeekday`, and its last day to `TestTheCalendarEndsWithItsLastListedYear`.
+  Also move the dates in `TestHealthReportsTheEndOfTheCalendar` and in the row "a weekday after the last listed year" of
+  `TestCalendar`.
 - From 60 days before the end of the last listed year on, `/api/v1/health` lists `calendar_ends` in `degraded` when the store
   has an instrument of the kind `etf` or `stock`. The text names the last day. To recover, install a version with the next
   dates. After the last day, a holiday looks like a day without prices.

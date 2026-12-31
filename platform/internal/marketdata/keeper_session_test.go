@@ -1,7 +1,6 @@
 package marketdata
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -13,19 +12,18 @@ import (
 // fundDay runs a keeper on ALP/SPY with a fake clock. Its source knows every bar from half an hour before the open to
 // half an hour after the close, the forming one included.
 type fundDay struct {
-	t       *testing.T
-	gran    string
-	bar     time.Duration
-	clock   time.Time
-	store   *closeStore
-	keeper  *Keeper
-	asked   []time.Time          // the time of each request
-	none    func(time.Time) bool // the bars that the source does not have; nil means that it has all
-	price   float64              // the close of each bar that the source sends now
-	most    int                  // the most bars of one answer; 0 is no limit
-	err     error                // the answer of the source when set
-	delay   time.Duration
-	logText bytes.Buffer
+	t      *testing.T
+	gran   string
+	bar    time.Duration
+	clock  time.Time
+	store  *closeStore
+	keeper *Keeper
+	asked  []time.Time          // the time of each request
+	none   func(time.Time) bool // the bars that the source does not have; nil means that it has all
+	price  float64              // the close of each bar that the source sends now
+	most   int                  // the most bars of one answer; 0 is no limit
+	err    error                // the answer of the source when set
+	delay  time.Duration
 }
 
 // closeStore also keeps the close of each stored bar.
@@ -70,7 +68,7 @@ func (d *fundDay) restart() {
 		}
 		return out, nil
 	}}
-	d.keeper = &Keeper{Store: d.store, Feeds: fundFeeds(d.t, source), Log: slog.New(slog.NewTextHandler(&d.logText, nil)), NewSources: true,
+	d.keeper = &Keeper{Store: d.store, Feeds: fundFeeds(d.t, source), Log: slog.New(slog.DiscardHandler), NewSources: true,
 		Now: func() time.Time { return d.clock }, Pause: time.Nanosecond, Health: &FeedHealth{}}
 }
 
