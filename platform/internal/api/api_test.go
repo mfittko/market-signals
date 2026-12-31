@@ -1008,6 +1008,13 @@ func TestNewsContextMatchesTheEngine(t *testing.T) {
 			escalation, ms(time.Hour), p("gdelt"), ms(2*time.Hour), ms(3*time.Hour), p("oilprice"), ms(4*time.Hour), p("gdelt"),
 			ms(5*time.Hour), p("yahoo"), ms(time.Hour))
 	}
+	var ties []storedRow
+	var tied []string
+	for i := range 7 {
+		url := fmt.Sprintf("https://n.example/%d", i)
+		ties = append(ties, storedRow{"WTICO/USD", "gdelt", "", "Tie", time.Hour, url, nil, 0})
+		tied = append(tied, fmt.Sprintf(`{"title":"Tie","source":"gdelt","time":%q,"url":%q}`, ms(time.Hour), url))
+	}
 	for _, tc := range []struct {
 		name      string
 		rows      []storedRow
@@ -1025,6 +1032,8 @@ func TestNewsContextMatchesTheEngine(t *testing.T) {
 		// Two keeps no provider key when its provider is stored empty instead of NULL
 		{"empty provider", rows(1), nil, node(true, true), `UPDATE news SET provider = '' WHERE title = 'Two'`},
 		{"settings do not read", rows(1), nil, "null", `DROP TABLE settings`},
+		{"equal times come in the order of the links", ties, nil, fmt.Sprintf(`{"escalation":false,"headlines":[%s],"asOf":%q}`,
+			strings.Join(tied[:5], ","), ms(time.Hour)), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := queue.NewDB(testutil.DB(t))

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -272,10 +273,16 @@ func TestAReadAsksOnlyForTheTimeSinceTheLastGoodOne(t *testing.T) {
 			}
 			return 0, source != broken
 		})
+		q.save = func(_ context.Context, _ string, _ []Item, _ time.Time, last bool) error {
+			if last && broken == "last store" {
+				return errors.New("disk full")
+			}
+			return nil
+		}
 		for _, c := range []struct {
 			step         string
 			pause        time.Duration
-			broken       string
+			broken       string // a source or "last store"
 			restart      bool
 			google, last string
 		}{
@@ -284,6 +291,8 @@ func TestAReadAsksOnlyForTheTimeSinceTheLastGoodOne(t *testing.T) {
 			{"after a failed read of GDELT", time.Hour, "", false, "2h", "3h"},
 			{"after 11 hours", 11 * time.Hour, "", false, "12h", "12h"},
 			{"after a good read", 10 * time.Minute, "", false, "2h", "2h"},
+			{"90 minutes later", 90 * time.Minute, "last store", false, "3h", "3h"},
+			{"after a failed store", time.Hour, "", false, "4h", "4h"},
 			{"after 13 hours", 13 * time.Hour, "", false, "12h", "12h"},
 			{"after a restart", 30 * time.Minute, "", true, "12h", "12h"},
 		} {
