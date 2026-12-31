@@ -161,7 +161,7 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	k.Health.Store(FeedSnapshot{At: k.now(), Failing: failing, Stale: stale})
+	k.Health.Store(FeedSnapshot{Started: now, At: k.now(), Failing: failing, Stale: stale})
 	return nil
 }
 

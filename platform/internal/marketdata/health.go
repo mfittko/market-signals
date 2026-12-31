@@ -7,6 +7,7 @@ import (
 
 // FeedSnapshot is the candle keeper's state at the end of one tick. It is not changed after it is stored.
 type FeedSnapshot struct {
+	Started time.Time // when the tick started, before its first read of a price or of the operator's choice
 	At      time.Time // when the tick ended
 	Failing []string  // combos without a source, whose keep or last probe step failed or that are in backoff, in the order of the tick
 	Stale   []string  // combos not idle whose newest bar opened more than 3 bars before the tick, in the order of the tick

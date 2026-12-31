@@ -76,8 +76,8 @@ func (s *Server) getOandaSource(w http.ResponseWriter, r *http.Request) {
 		return out
 	}
 	state, checkedAt, failing, stale := "unknown", (*time.Time)(nil), []pair{}, []pair{}
-	// a sweep before the last change of the switch says nothing about the prices after it
-	if feed := s.cfg.FeedHealth.Load(); feed != nil && feed.At.After(switched) {
+	// a sweep that started before the last change of the switch can have left pairs out, also when it ended after it
+	if feed := s.cfg.FeedHealth.Load(); feed != nil && !feed.Started.Before(switched) {
 		checkedAt, failing, stale = new(feed.At.UTC()), pairs(feed.Failing), pairs(feed.Stale)
 		switch {
 		case time.Since(feed.At) > oandaSweepAge: // stays unknown

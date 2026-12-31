@@ -340,8 +340,10 @@ func TestTheOandaRouteNamesTheSwitchAndWhatHoldsIt(t *testing.T) {
 	check("switched off", `"offSince":"20`)
 	write(false)
 	check("switched on, before a newer sweep", `"offSince":null`, `"state":"unknown"`, `"checkedAt":null`)
-	health.Store(marketdata.FeedSnapshot{At: time.Now().Add(time.Second)})
-	check("after a newer sweep", `"state":"ok"`)
+	health.Store(marketdata.FeedSnapshot{Started: time.Now().Add(-time.Minute), At: time.Now().Add(time.Second)})
+	check("after a sweep that started before the switch", `"state":"unknown"`, `"checkedAt":null`)
+	health.Store(marketdata.FeedSnapshot{Started: time.Now().Add(time.Second), At: time.Now().Add(2 * time.Second)})
+	check("after a newer sweep", `"state":"ok"`, `"checkedAt":"20`)
 }
 
 func TestTheSettingsRouteRefusesTheSwitchWhileAPositionIsOpenOrABotIsOn(t *testing.T) {

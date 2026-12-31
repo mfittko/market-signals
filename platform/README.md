@@ -1328,12 +1328,12 @@ it reads nothing. After a failed read it shows "State unknown".
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/sources/oanda` | `id`, `name`, `state` (`ok`, `fault`, `unknown`), `checkedAt`, `failing`, `stale`, `instruments`, the number of instruments, and `instrumentUses`. `instrumentUses` lists each instrument with `symbol`, `name` and its `uses`, each with `symbol`, `use` and `recovery` (see [Hidden instruments](#hidden-instruments)). `failing` and `stale` are lists of pairs with `symbol`, `name` and `granularity`. `checkedAt` is the end of the newest sweep, or null while no sweep has ended since the start of the program or since the last [switch](#switch-oanda-off). `offSince` is the time since when OANDA is switched off, or null. `holding` lists the uses that forbid to switch it off, in the form of `uses`. `alertRules` is the number of alert rules for its instruments that have not expired. |
+| `GET /api/v1/sources/oanda` | `id`, `name`, `state` (`ok`, `fault`, `unknown`), `checkedAt`, `failing`, `stale`, `instruments`, the number of instruments, and `instrumentUses`. `instrumentUses` lists each instrument with `symbol`, `name` and its `uses`, each with `symbol`, `use` and `recovery` (see [Hidden instruments](#hidden-instruments)). `failing` and `stale` are lists of pairs with `symbol`, `name` and `granularity`. `checkedAt` is the end of the newest sweep, or null while no sweep has ended since the start of the program or the newest one started before the last [switch](#switch-oanda-off). `offSince` is the time since when OANDA is switched off, or null. `holding` lists the uses that forbid to switch it off, in the form of `uses`. `alertRules` is the number of alert rules for its instruments that have not expired. |
 
 - The route reads only the newest sweep and the store. It sends no request to a provider and does not wait for
   Alpaca. The pairs of other sources are left out.
-- `unknown` means that no sweep has ended since the start of the program or since the last switch, or that the newest one ended
-  more than 5 minutes ago. In the last case, `failing` and `stale` are still those of this old sweep.
+- `unknown` means that no sweep has ended since the start of the program, that the newest one started before the last switch, or
+  that it ended more than 5 minutes ago. In the last case, `failing` and `stale` are still those of this old sweep.
 - `fault` means that the newest sweep has an OANDA pair in `failing` or `stale`. Both follow the rules for a pair of
   `feed_unreachable` and `feed_age` in the [candle keeper](#candle-keeper). The keeper tries again by itself.
 
@@ -1377,7 +1377,7 @@ setting `oandaOff` holds the choice, `true` or `false`. No stored value, or one 
 
 - While a bot is on or a paper or agent position is open, the button is disabled and the box names what holds OANDA on. While
   OANDA is off, no bot can be switched on. Both writes are refused with `409` and `prices_in_use`.
-- After "Switch on", the state is `unknown` until a sweep ends that is newer than the switch.
+- After "Switch on", the state is `unknown` until a sweep ends that started after the switch.
 - Nothing is deleted. Alert rules wait for data and can expire. Alpaca, the news and the daily index test go on.
 - `GET /api/v1/health` has the field `oandaOff`, and the Desk says that OANDA is off. While it is off, health reports no feed
   fault for an instrument without prices. It still reports a fault for an instrument that gets its prices because a position is
