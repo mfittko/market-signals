@@ -55,8 +55,8 @@ type AlpacaError struct {
 
 func (e AlpacaError) Error() string { return e.Reason }
 
-// AlpacaPrice is the middle of bid and ask at the time of the quote. When a side is missing or the sides are
-// crossed, Bid and Ask are zero, and the price and the time are those of the last trade.
+// AlpacaPrice is the last trade with its time. Bid and Ask come from the newest quote. They are zero when a side is
+// missing or the sides are crossed.
 type AlpacaPrice struct {
 	Time            time.Time
 	Price, Bid, Ask float64
@@ -135,10 +135,7 @@ func (c *AlpacaClient) Price(ctx context.Context, feed, ticker string) (AlpacaPr
 	var out AlpacaPrice
 	err := c.get(ctx, alpacaRequest{"price", feed, ticker}, url.Values{}, func(body []byte) (token, reason string) {
 		var p map[string]*struct {
-			LatestQuote struct {
-				T      time.Time
-				BP, AP float64
-			}
+			LatestQuote struct{ BP, AP float64 }
 			LatestTrade struct {
 				T time.Time
 				P float64
@@ -153,7 +150,7 @@ func (c *AlpacaClient) Price(ctx context.Context, feed, ticker string) (AlpacaPr
 		}
 		price := AlpacaPrice{Time: s.LatestTrade.T.UTC(), Price: s.LatestTrade.P}
 		if q := s.LatestQuote; q.BP > 0 && q.AP >= q.BP {
-			price = AlpacaPrice{Time: q.T.UTC(), Price: (q.BP + q.AP) / 2, Bid: q.BP, Ask: q.AP}
+			price.Bid, price.Ask = q.BP, q.AP
 		}
 		if price.Time.IsZero() || price.Price <= 0 {
 			return "", alpacaBadAnswer

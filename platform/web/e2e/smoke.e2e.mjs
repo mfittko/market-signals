@@ -898,13 +898,13 @@ const FEED = {
 const stubFeed = (page) => page.route(/\/api\/v1\/(?:settings|signals|runs|portfolio|alert-rules|watches)(?:\?|$)/, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: FEED[new URL(route.request().url()).pathname.slice('/api/v1/'.length)] }));
 const stubMarket = (page) => page.route(STUBBED, (route) => route.fulfill({ json: fixture[stubKey('GET', new URL(route.request().url()).pathname.slice('/api/v1'.length))] }));
 // the instrument page with two timeframes, signals and one trade, and with the live routes from the fixture
-const stubInstrument = async (page) => {
+const stubInstrument = async (page, more) => {
   const detail = await getJSON('/api/v1/instruments/smoke-test');
   const [trade] = FEED.portfolio.portfolio.trades;
   Object.assign(detail, {
     granularity: 'M5', granularities: ['M5', 'H1'].map((granularity) => ({ granularity, candles: 3, last: null })), signals: FEED.signals.signals,
     trades: [{ positionId: 1, side: 'short', entryPrice: 91, entryTime: trade.entry_time, closePrice: 90, closeTime: trade.close_time, realized: 1, closeReason: 'target' }],
-  });
+  }, more);
   await stubMarket(page);
   await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => route.fulfill({ json: detail }));
 };
@@ -2587,7 +2587,7 @@ Object.assign(PAGE_CHECKS, {
     state['/desk'] = { instruments: DESK_ROWS.map((r, i) => ({ ...r, market: markets[i], ...(r.symbol === 'NAS100/USD' ? { name: 'US Nasdaq 100 Technology Index Future', agents: THREE_AGENTS } : {}) })) };
     await openDesk(page, state);
     await page.getByRole('checkbox', { name: /^Only / }).uncheck();
-    await deskTile(page, 'Euro').getByTitle('Live mid price').waitFor({ timeout: SETTLE_CAP_MS });
+    await deskTile(page, 'Euro').getByTitle('Live price').waitFor({ timeout: SETTLE_CAP_MS });
     await page.getByText('Open paper position', { exact: true }).nth(1).waitFor({ timeout: SETTLE_CAP_MS });
     await deskTile(page, 'Silver').getByRole('link', { name: 'Agent position needs attention: open it', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     expect((await tileNames(page)).length === 6, 'not every market has a tile');
@@ -2954,7 +2954,7 @@ const openManyPaused = async (page, options) => {
 // the line with the price of each instrument in the order of the page, with its distance from the screen and the top of its first text, in a tile the symbol
 const priceLines = (page) => page.locator('.tile .live, .lines .mid').evaluateAll((els) => els.map((el) => {
   const { top, bottom } = el.getBoundingClientRect(), text = (el.firstElementChild ?? el).getBoundingClientRect().top;
-  return { slug: el.closest('a').pathname.split('/').pop(), top, text, away: Math.max(-bottom, top - innerHeight, 0), priced: !!el.parentElement.querySelector('[title="Live mid price"]') };
+  return { slug: el.closest('a').pathname.split('/').pop(), top, text, away: Math.max(-bottom, top - innerHeight, 0), priced: !!el.parentElement.querySelector('[title^="Live price"]') };
 }));
 const nearSlugs = async (page) => (await priceLines(page)).filter((l) => l.away <= 200).map((l) => l.slug);
 // scrolls until the line with the price is in the middle of the screen, `away` px below the screen or, with a negative value, above it
@@ -3013,7 +3013,7 @@ Object.assign(PAGE_CHECKS, {
         holding = false;
         await Promise.all(held.map((send) => send()));
         await page.waitForFunction(() => [...document.querySelectorAll('.tile .live, .lines .mid')].filter((el) => el.getBoundingClientRect().bottom >= 0 && el.getBoundingClientRect().top <= innerHeight)
-          .every((el) => el.parentElement.querySelector('[title="Live mid price"]') && (el.matches('.mid') || el.closest('a').querySelector('svg[role=img]'))), null, { timeout: SETTLE_CAP_MS });
+          .every((el) => el.parentElement.querySelector('[title^="Live price"]') && (el.matches('.mid') || el.closest('a').querySelector('svg[role=img]'))), null, { timeout: SETTLE_CAP_MS });
         const now = (await priceLines(page)).find((l) => l.slug === line.slug), moved = [now.top - line.top, now.text - line.text], grown = await height() - high;
         expect([...moved, grown].every((px) => Math.abs(px) <= 1), `${when}: ${line.slug} and its symbol move by ${moved} px, and the page grows by ${grown} px`);
         held = [];
@@ -3076,7 +3076,7 @@ Object.assign(PAGE_CHECKS, {
     const strip = (n) => itemOf(page, n).locator('svg[role=img]');
 
     for (const size of ['M', 'List']) {
-      const asked = await open({ size }), item = itemOf(page, 33), mid = item.getByTitle('Live mid price'), closed = item.getByText('Market closed', { exact: true });
+      const asked = await open({ size }), item = itemOf(page, 33), mid = item.getByTitle('Live price'), closed = item.getByText('Market closed', { exact: true });
       const asks = (from) => `${asksOf(asked.slice(from), slugOf(33), 'price')} ${asksOf(asked.slice(from), slugOf(33), 'live')}`;
       const content = () => item.evaluate((el) => el.innerText + (el.querySelector('svg')?.outerHTML ?? ''));
       await put(page, 33);
@@ -3224,8 +3224,77 @@ Object.assign(PAGE_CHECKS, {
     expect((await priceLines(page)).find((l) => l.slug === slug).away === 0, `${slug} has the focus and is not on the screen`);
     expect(asking,`${slug} has the focus and does not ask`);
     await Promise.all(prices.map((p) => p.route.fulfill(price(93.02))));
-    await seen(page.locator(`a[href^="/instruments/${slug}"]`).getByTitle('Live mid price'));
+    await seen(page.locator(`a[href^="/instruments/${slug}"]`).getByTitle('Live price'));
     expect(await page.evaluate(() => document.activeElement === window.kept), `${slug} loses the focus with its answer`);
+  },
+  'a trade of an Alpaca instrument that is older than 15 minutes is grey with its weekday and time, and an old OANDA price is not': async (page) => {
+    const local = (at, format) => page.evaluate(([t, f]) => new Date(t).toLocaleString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...f }), [at, format]);
+    let at;
+    const priceAt = (time) => { at = new Date(time).toISOString(); };
+    const priced = () => page.route(/\/api\/v1\/instruments\/[^/]+\/price$/, (route) => route.fulfill({ json: { mid: 1328.21, prevMid: 1300, spread: 4.79, time: at } }));
+
+    const state = deskState(), name = 'Alphabet Inc. Class A (GOOGL, Alpaca, one exchange)';
+    state['/desk'] = { instruments: [deskRow('ALP/GOOGL', name, 'stocks'), ...DESK_ROWS].map((r) => ({ ...r, lastSignal: undefined, lastSignalAt: undefined })) };
+    await stubDesk(page, state);
+    await priced();
+    for (const design of ['', ...LOOKS.design]) for (const viewport of [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], VIEWPORTS.desktop]) for (const size of ['S', 'List']) {
+      const what = `${design || 'standard'}, ${size} at ${viewport.width} px`;
+      priceAt(Date.now() - 14 * 60_000);
+      await page.setViewportSize(viewport);
+      await page.goto(BASE + '/', { waitUntil: 'load' });
+      await page.evaluate((stored) => Object.assign(localStorage, stored), { 'ms-desk-active': 'off', 'ms-desk-size': size, 'ms-design': design });
+      await page.reload({ waitUntil: 'load' });
+      const item = page.locator('.tile, .lines li').filter({ hasText: name }), price = item.locator('.price, .line .mid');
+      const box = () => item.evaluate((el) => [el, ...el.querySelectorAll('h3, .line > strong, .live, .symbol, .signal')].map((e) => { const { x, y, width, height } = e.getBoundingClientRect(); return [x, y + scrollY, width, height].map(Math.round); }).join(' '));
+      await item.getByTitle(`Live price, ${await local(at, { month: 'short', day: 'numeric' })}`, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await price.innerText() === '1328.21' && /\bgood-t\b/.test(await price.getAttribute('class')), `${what}: after 14 minutes the price is ${await price.innerText()}`);
+      const before = await box();
+      for (const minutes of [16, 24 * 60]) {
+        priceAt(Date.now() - minutes * 60_000);
+        await price.getByText(await local(at, { weekday: 'short' }), { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+        const look = await price.evaluate((el) => {
+          const probe = el.parentElement.appendChild(document.createElement('span'));
+          probe.className = 'muted';
+          const grey = getComputedStyle(probe).color;
+          probe.remove();
+          const box = (e) => e.getBoundingClientRect(), text = document.createRange(), row = el.closest('.live, .line');
+          text.selectNodeContents(el);
+          const symbol = document.createRange();
+          symbol.selectNodeContents(row.querySelector('.symbol') ?? row.firstElementChild);
+          const [a, b, r] = [text, symbol, row].map(box);
+          return { grey: [el, el.querySelector('span')].every((e) => getComputedStyle(e).color === grey), title: el.title,
+            fits: a.right <= r.right + 1 && a.left >= r.left && (a.left >= b.right || a.top >= b.bottom || a.bottom <= b.top) && document.documentElement.scrollWidth <= innerWidth, a, b, r };
+        });
+        expect(look.grey && !look.title && look.fits, `${what}: after ${minutes} minutes the price looks like ${JSON.stringify(look)}`);
+        expect(await box() === before, `${what}: after ${minutes} minutes the content moves from ${before} to ${await box()}`);
+      }
+      const euro = page.locator('.tile, .lines li').filter({ hasText: 'EUR/USD' });
+      await euro.scrollIntoViewIfNeeded();
+      await euro.getByTitle(/^Live price, /).waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await euro.locator('.price, .line .mid').innerText() === '1328.21', `${what}: an old OANDA price shows ${await euro.locator('.price, .line .mid').innerText()}`);
+    }
+
+    // the page compares with the time of its live answer, not with the clock of the browser
+    const answered = Date.parse(fixture['GET /instruments/*/live'].fetchedAt);
+    for (const symbol of ['ALP/GOOGL', 'SMOKE/TEST']) {
+      await page.unrouteAll();
+      await stubInstrument(page, { symbol });
+      await priced();
+      priceAt(answered - 14 * 60_000);
+      await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+      const label = page.locator('.chart-aside');
+      await label.getByText(/^live · updated .* · spread 4\.79$/).waitFor({ timeout: SETTLE_CAP_MS });
+      for (const minutes of [16, 24 * 60]) {
+        priceAt(answered - minutes * 60_000);
+        const old = `last trade ${await local(at, { weekday: 'short' })} · spread 4.79`;
+        if (symbol === 'ALP/GOOGL') await label.getByText(old, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+        else {
+          await page.waitForResponse(/\/instruments\/smoke-test\/price$/);
+          await still(page);
+          expect(/^live · updated /.test(await label.innerText()), `an old OANDA price changes the text to ${await label.innerText()}`);
+        }
+      }
+    }
   },
 });
 

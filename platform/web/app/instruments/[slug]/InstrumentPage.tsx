@@ -17,7 +17,7 @@ import { useWatchers } from '@/lib/alerts';
 import { barMs, withPrice, type PollRange } from '@/lib/forming-bar';
 import { leaving, pageChange } from '@/lib/page-change';
 import { alertAt, fmtPrice, signalName, verdictLabel } from '@/lib/signal-class';
-import { timeMs, when } from '@/lib/time';
+import { oldTrade, timeMs, when } from '@/lib/time';
 
 const LIMIT = 10;
 const POLL_MS = 15000;
@@ -245,6 +245,7 @@ function InstrumentView() {
   // the market is closed or the provider lags: compared with the time of the answer, because the clock of the browser can be wrong
   const newest = live?.candles.at(-1);
   const old = live && newest && timeMs(live.fetchedAt) - timeMs(newest.time) > 3 * (barMs(live.granularity) ?? Infinity);
+  const trade = live && oldTrade(d.symbol, price?.time, timeMs(live.fetchedAt));
 
   return (
     <main className="wrap low-top">
@@ -268,7 +269,7 @@ function InstrumentView() {
           {connecting ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
             ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>live data unavailable · last update {liveAt}</span>
-            : `${closed && newest ? `market closed · last candle ${when(newest.time)}` : old ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price && price.spread !== null ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
+            : `${closed && newest ? `market closed · last candle ${when(newest.time)}` : trade ? `last trade ${trade}` : old ?`last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price && price.spread !== null ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
         </span>}>
         {t && !connecting && <AlertLine t={t} kind={kind} alert={alert} now={lastPrice} />}
         {connecting ? (

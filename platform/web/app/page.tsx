@@ -5,6 +5,7 @@ import { api, money, type ApiError, type DeskRow, type Health, type ShadowPositi
 import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
 import { priceStopped, systemStatus } from '@/lib/health-text';
 import { useLive, useNow } from '@/lib/live';
+import { oldTrade, when } from '@/lib/time';
 import { BotBadge, useActiveBots } from '@/lib/bots';
 import { Ago, Card, Loading, ModeChip } from '@/components/ui';
 import { MiniCandles } from '@/components/MiniCandles';
@@ -69,9 +70,19 @@ function useLivePrice(slug: string) {
 
 const tone = (dir: number) => (dir > 0 ? 'good-t' : dir < 0 ? 'bad-t' : '');
 
-function ListPrice({ slug }: { slug: string }) {
-  const { ref, p, closed } = useLivePrice(slug);
-  return <span ref={ref} className={p ? `num mid ${tone(p.dir)}` : 'mid muted'} title={p ? 'Live mid price' : undefined}>{p ? p.mid : closed ? 'Market closed' : '–'}</span>;
+// An old last trade is grey and shows its time, a newer price has the time in its tooltip.
+function priceLook(symbol: string, p: Tick) {
+  const old = oldTrade(symbol, p.time, Date.now());
+  return {
+    look: old ? 'muted old' : tone(p.dir), title: old ? undefined : p.time ? `Live price, ${when(p.time)}` : 'Live price',
+    text: old ? <>{p.mid} <span className="small">{old}</span></> : p.mid,
+  };
+}
+
+function ListPrice({ r }: { r: DeskRow }) {
+  const { ref, p, closed } = useLivePrice(r.slug);
+  const shown = p && priceLook(r.symbol, p);
+  return <span ref={ref} className={shown ? `num mid ${shown.look}` : 'mid muted'} title={shown?.title}>{shown ? shown.text : closed ? 'Market closed' : '–'}</span>;
 }
 
 const lastSignal = (r: DeskRow) => (r.lastSignal ? <>Last signal <strong>{r.lastSignal}</strong> <Ago iso={r.lastSignalAt} /></> : 'No signals');
@@ -79,10 +90,11 @@ const lastSignal = (r: DeskRow) => (r.lastSignal ? <>Last signal <strong>{r.last
 // Symbol, latest tick and candle strip of one card. The same tick moves the strip's forming candle, so price and strip agree.
 function LiveRow({ r, gran, height }: { r: DeskRow; gran: string; height: number }) {
   const { ref, near, p, closed } = useLivePrice(r.slug);
+  const shown = p && priceLook(r.symbol, p);
   return <>
     <div ref={ref} className="row small live"><span className="muted">{r.symbol}</span>
       {closed && <span className="muted">Market closed</span>}
-      {p && <span className={`num price ${tone(p.dir)}`} title="Live mid price">{p.mid}</span>}</div>
+      {shown && <span className={`num price ${shown.look}`} title={shown.title}>{shown.text}</span>}</div>
     <MiniCandles slug={r.slug} gran={gran} near={near} height={height} price={p} />
   </>;
 }
@@ -235,7 +247,7 @@ export default function Desk() {
       <Link href={href(r)} className="line">
         <strong>{r.name}</strong>
         <span className="symbol small muted">{r.symbol}</span>
-        <ListPrice slug={r.slug} />
+        <ListPrice r={r} />
         <span className="signal small muted">{lastSignal(r)}</span>
         <span className="marks"><BotBadge grans={bots?.get(r.symbol)} />{agents > 0 && <span className="small muted">{agents} {agents === 1 ? 'agent' : 'agents'}</span>}{stopped(r)}</span>
       </Link>
