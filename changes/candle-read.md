@@ -1,0 +1,1 @@
+- Platform: the read of the newest candles stays fast, however many spreads are stored. The database compared each candle with all stored spreads of its instrument and granularity; it now finds the spread of a candle by its key (#864)
