@@ -108,12 +108,12 @@ export function DeskSplit(d: Props) {
       {/* a narrow page hides the buttons and shows the select, but the copilot always presses the buttons */}
       <div className="split-views" role="group" aria-label="Market" data-copilot="Market">
         {views.map((v) => <button key={v.id} type="button" value={v.id} className={v.sub ? 'sub' : undefined} aria-pressed={!query && v === view} onClick={() => pick(v.id)}>
-          <span>{v.name}{v.id === 'all' && need > 0 && <small>{needText}</small>}</span><span className="num">{of(v).length}</span></button>)}
+          <span>{v.name}{v.id === 'all' && need > 0 && <small>{needText}</small>}</span><span className="num">{d.rows && of(v).length}</span></button>)}
       </div>
     </div>
     <div className="split-list">
       <div className="split-tools">
-        <select aria-label="Category" value={view.id} onChange={(e) => pick(e.target.value)}>{views.map((v) => <option key={v.id} value={v.id}>{v.sub && '\u2003'}{v.name} ({of(v).length})</option>)}</select>
+        <select aria-label="Category" value={query ? 'all' : view.id} onChange={(e) => pick(e.target.value)}>{views.map((v) => <option key={v.id} value={v.id}>{v.sub && '\u2003'}{v.name}{d.rows && ` (${of(v).length})`}</option>)}</select>
         {d.finder(openFirst)}
       </div>
       <div className="split-title"><h2>{query ? 'All instruments' : `${view.name}${mine ? ', only mine' : ''}`}</h2>

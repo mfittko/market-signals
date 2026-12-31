@@ -3313,6 +3313,7 @@ Object.assign(PAGE_CHECKS, {
     const says = async (want, when) => {
       await page.waitForFunction((text) => document.querySelector('.split-notice')?.textContent === text, want, { timeout: SETTLE_CAP_MS }).catch(async () => { throw new Error(`${when}: the text is "${await notice.textContent()}"`); });
     };
+    const counted = async () => /\d/.test((await page.locator('.split-views, .split-tools select').allTextContents()).join());
     const PARTS = { '/desk': 'Instruments', '/health': 'System status, bots', '/portfolio': 'Positions', '/positions': 'Positions', '/settings': 'Bots' };
     await page.clock.install();
     await page.addInitScript(() => { window.EventSource = class extends EventTarget { constructor() { super(); window.stream = this; setTimeout(() => this.onopen?.(), 0); } close() {} }; });
@@ -3324,11 +3325,13 @@ Object.assign(PAGE_CHECKS, {
       await says(CHECKING, `${path} does not answer`);
       await page.waitForTimeout(500);
       await says(CHECKING, `${path} still does not answer`);
+      expect(path !== '/desk' || !await counted(), 'a category has a number before the first answer');
       state.hang = false;
       const good = state[path];
       delete state[path];
       await page.reload({ waitUntil: 'load' });
       await says(`${part} could not be read. This list can be incomplete.`, `${path} fails at first`);
+      expect(path !== '/desk' || !await counted(), 'a category has a number after a failed first read');
       state[path] = good;
       await page.clock.fastForward(60_000);
       await says(CALM, `${path} answers again`);
@@ -3471,6 +3474,7 @@ Object.assign(PAGE_CHECKS, {
       await searchLine(page).getByText(line, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       const names = await splitNames(page);
       expect(names.slice(0, first.length).join('|') === first.join('|') && !(await splitHeads(page)).length, `"${text}" finds ${names}`);
+      expect(await page.locator('.split-tools select').inputValue() === 'all', `"${text}": the select names another category than the title`);
     };
     await page.getByRole('group', { name: 'Market', exact: true }).getByRole('button', { name: /^Crypto/ }).click();
     await finds('oil', '3 matches', ['Brent Crude, BCO/USD', 'WTI Crude, WTICO/USD', 'USO, Oil fund']);
