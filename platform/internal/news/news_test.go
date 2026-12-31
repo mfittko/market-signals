@@ -303,6 +303,37 @@ func TestFetchWindowEndsAtTheCall(t *testing.T) {
 	}
 }
 
+func TestASecondReadDropsTheOldItemsOfAFeed(t *testing.T) {
+	now := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
+	s := sources(t, func(source string, w http.ResponseWriter, r *http.Request) {
+		if source != "gdelt" {
+			fmt.Fprintf(w, `<rss><item><title>%[1]s late</title><link>https://n.example/%[1]s/1</link><pubDate>Thu, 23 Jul 2026 10:45:00 GMT</pubDate></item>`+
+				`<item><title>%[1]s old</title><link>https://n.example/%[1]s/2</link><pubDate>Thu, 23 Jul 2026 09:00:00 GMT</pubDate></item>`+
+				`<item><title>%[1]s undated</title><link>https://n.example/%[1]s/3</link></item></rss>`, source)
+		}
+	})
+	s.Now = func() time.Time { return now }
+	last := now.Add(-30 * time.Minute)
+	for _, c := range []struct {
+		good map[string]time.Time
+		old  []string
+	}{
+		{nil, []string{"google-news old", "al-jazeera old", "oilprice old", "yahoo old"}},
+		{map[string]time.Time{"google-news": last, "al-jazeera": last, "oilprice": last, "yahoo": last}, []string{"google-news old"}},
+	} {
+		items, _ := s.Fetch(t.Context(), Query{Query: "oil", YahooSymbol: "CL=F"}, c.good, time.Second, nil, func([]Item, map[string]bool) {})
+		var got []string
+		for _, it := range items {
+			if strings.HasSuffix(it.Title, " old") {
+				got = append(got, it.Title)
+			}
+		}
+		if !reflect.DeepEqual(got, c.old) || len(items) != 8+len(c.old) {
+			t.Errorf("last read %v: %d items with %q, want %q and the 8 others", c.good, len(items), got, c.old)
+		}
+	}
+}
+
 func ptr[T any](v T) *T { return &v }
 
 func TestGDELTReadsOddArticles(t *testing.T) {

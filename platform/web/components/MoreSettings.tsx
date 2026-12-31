@@ -214,7 +214,7 @@ export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
       freshBars: num(f.freshBars), impulseVolMult: num(f.impulseVolMult), impulseVolWindow: num(f.impulseVolWindow),
       impulseCooldownBars: num(f.impulseCooldownBars), filterMaxCompletionTokens: num(f.filterMaxCompletionTokens),
       sentinelSourceFootnotes: foot ? '1' : '0', NEWSAPI_AI_MODE: news, GNEWS_MODE: gnews,
-    }), 'Saved. The next cycle reads these.', bl);
+    }), 'Saved. The next cycle reads these, except the two news modes.', bl);
   };
   return (
     <Card title="Signal filter and news">

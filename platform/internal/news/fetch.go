@@ -98,10 +98,10 @@ var uriComponent = strings.NewReplacer("+", "%20", "%21", "!", "%27", "'", "%28"
 // Fetch asks every source in parallel, each with its own timeout, which for GDELT starts after gdelt.Wait. A failing
 // source logs and adds nothing. It returns the items of the last 12 hours and the undated ones, deduped, newest first,
 // at most 30, and for each source whether it answered. It calls early once with the same of what has arrived when all
-// sources except GDELT have ended, or after earlyLimit. Google News and GDELT give only the time since good, the time of
-// their last good read, plus the overlap. gdelt nil means no throttle. The window ends at the time of the call, as in
-// Node. An empty query logs and asks no source, as Node refuses it, so a missing query never stores the
-// query-independent feeds.
+// sources except GDELT have ended, or after earlyLimit. Each source counts only for the time since good, the time of its
+// last good read, plus the overlap: Google News and GDELT are asked for it, and the older items of the other feeds are
+// dropped. gdelt nil means no throttle. The window ends at the time of the call, as in Node. An empty query logs and asks
+// no source, as Node refuses it, so a missing query never stores the query-independent feeds.
 func (s *Sources) Fetch(ctx context.Context, q Query, good map[string]time.Time, timeout time.Duration, gdelt *Throttle,
 	early func(items []Item, answered map[string]bool)) ([]Item, map[string]bool) {
 	if q.Query == "" {
@@ -113,12 +113,14 @@ func (s *Sources) Fetch(ctx context.Context, q Query, good map[string]time.Time,
 	if s.Now != nil {
 		now = s.Now()
 	}
-	hours := func(source string) string { // rounded up, so no gap appears
-		asked := window
+	asked := func(source string) time.Duration {
 		if since := now.Sub(good[source]); since >= 0 && since < window-overlap {
-			asked = since + overlap
+			return since + overlap
 		}
-		return strconv.Itoa(int((asked+time.Hour-1)/time.Hour)) + "h"
+		return window
+	}
+	hours := func(source string) string { // rounded up, so the rounding makes no gap
+		return strconv.Itoa(int((asked(source)+time.Hour-1)/time.Hour)) + "h"
 	}
 	type source struct{ name, url string }
 	enc := func(v string) string { return uriComponent.Replace(url.QueryEscape(v)) }
@@ -163,7 +165,12 @@ func (s *Sources) Fetch(ctx context.Context, q Query, good map[string]time.Time,
 			if answered[name] = r.err == nil; r.err != nil {
 				s.Log.Warn("news source failed", "source", name, "err", r.err)
 			}
-			results[r.index] = r.items[:min(len(r.items), perSource)]
+			items := r.items[:min(len(r.items), perSource)]
+			if name != "google-news" && name != "gdelt" { // an earlier read saw the older items, maybe as a copy of another source
+				start := now.Truncate(time.Millisecond).Add(-asked(name))
+				items = slices.DeleteFunc(items, func(it Item) bool { return !it.Time.IsZero() && it.Time.Before(start) })
+			}
+			results[r.index] = items
 		case <-limit:
 			waiting = 0
 		}

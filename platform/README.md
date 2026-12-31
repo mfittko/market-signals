@@ -1738,14 +1738,18 @@ api ticks it one minute after the previous tick returned.
 - An instrument is due when its newest row, poll marker included, was fetched more than 8 minutes ago, or it has no
   row. A tick reads the first 4 due instruments with a 15 s timeout per source, stores the
   items and upserts the instrument's poll marker (`source` `poll-marker`, no `time`). The marker advances also when
-  every source fails. A store error is logged and the tick goes on with the next instrument.
+  every source fails. A store error is logged and the tick goes on with the next instrument. The poll tries the failed one
+  again after at least 2 minutes.
 - The poll and the copilot tool `sentinel_news` share the reads. An instrument has at most one running read, and a read that
   ended less than 2 minutes ago counts as the latest. All requests to GDELT keep 5 seconds between them.
 - A read stores twice: first when all sources except GDELT have ended, or after 3.5 seconds, and then the rest. A question
   waits for the first store only, so later items are there for the next question.
 - A read asks Google News (`when:`) and GDELT (`timespan`) for the time since their last good read of the instrument plus 1
   hour, rounded up to hours. After a restart, or when that is more than 12 hours, it asks for 12 hours. A failed read or
-  store does not move this time. The other feeds have no window.
+  store does not move this time. The other feeds always give their complete list, and the read drops their items that are
+  older than the same time plus 1 hour. Undated items stay.
+- A read takes at most 10 items of each source, and each of its two stores takes at most 30. The items above these limits are
+  not stored, and a later read finds them only while they are in its window.
 - A stop of the api ends the running reads, and the poller waits for them. A question that stops does not end its read.
 - `/api/v1/instruments/{slug}/news` and the news notice of the event stream read the dated rows from the store, in
   the item shape of the removed Node engine with a millisecond `time`. An empty store answers 200 with no items; a failed store read

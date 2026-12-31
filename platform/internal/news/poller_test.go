@@ -291,7 +291,11 @@ func TestAReadAsksOnlyForTheTimeSinceTheLastGoodOne(t *testing.T) {
 			if c.restart {
 				q.reads = nil
 			}
-			<-q.start("A/USD").done
+			r := q.start("A/USD")
+			<-r.done
+			if r.at != r.at.Round(0) {
+				t.Errorf("%s: the start %v has a monotonic reading, which stands still while the computer sleeps", c.step, r.at)
+			}
 			if google != c.google || gdelt != c.last {
 				t.Errorf("%s: Google News %s and GDELT %s, want %s and %s", c.step, google, gdelt, c.google, c.last)
 			}
@@ -308,6 +312,7 @@ func TestAQuestionDoesNotWaitForAHangingSource(t *testing.T) {
 	}{
 		{800 * time.Millisecond, 800 * time.Millisecond, "", "gdelt", "al-jazeera google-news oilprice yahoo"},
 		{never, earlyLimit, "yahoo", "gdelt yahoo", "al-jazeera google-news oilprice"},
+		{6 * time.Second, earlyLimit, "yahoo", "gdelt", "al-jazeera google-news oilprice"},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			q := newQuestions(t, func(_ *http.Request, source string) (time.Duration, bool) {
@@ -319,30 +324,19 @@ func TestAQuestionDoesNotWaitForAHangingSource(t *testing.T) {
 				t.Errorf("answer after %v without %q, stored %q; want %v, %q and %q", took, missing, saved, c.took, c.missing, c.saved)
 			}
 			time.Sleep(20 * time.Second)
-			if missing, _ := q.ask(t, "A/USD"); missing != c.late {
-				t.Errorf("after the end of the read %q is missing, want %q", missing, c.late)
+			missing, saved = q.ask(t, "A/USD") // a late item is there now
+			if missing != c.late || strings.Contains(saved, "yahoo") != (c.yahoo != never) || q.count("yahoo") != 1 {
+				t.Errorf("after the end of the read %q is missing, want %q; stored %q", missing, c.late, saved)
+			}
+			if feed, err := q.refresh(t.Context(), "A/USD"); err != nil || feed.LastRead != start.UTC().Format(time.RFC3339) {
+				t.Errorf("last read %s, want its start %v (%v)", feed.LastRead, start, err)
 			}
 			time.Sleep(3 * time.Minute) // GDELT stays missing while a new read runs, because its last finished one failed
-			if missing, _ := q.ask(t, "A/USD"); missing != c.late {
-				t.Errorf("during the next read %q is missing, want %q", missing, c.late)
+			if missing, _ := q.ask(t, "A/USD"); missing != strings.TrimSpace("gdelt "+c.missing) {
+				t.Errorf("during the next read %q is missing, want GDELT and %q", missing, c.missing)
 			}
 		})
 	}
-}
-
-func TestALateItemIsThereForTheNextQuestion(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		q := newQuestions(t, func(_ *http.Request, source string) (time.Duration, bool) {
-			return map[string]time.Duration{"yahoo": 6 * time.Second}[source], true
-		})
-		if missing, saved := q.ask(t, "A/USD"); missing != "yahoo" || strings.Contains(saved, "yahoo") {
-			t.Errorf("first answer: %q is missing, stored %q", missing, saved)
-		}
-		time.Sleep(3 * time.Second)
-		if missing, saved := q.ask(t, "A/USD"); missing != "" || !strings.Contains(saved, "yahoo") || q.count("yahoo") != 1 {
-			t.Errorf("next answer: %q is missing, stored %q", missing, saved)
-		}
-	})
 }
 
 func TestQuestionsShareOneRead(t *testing.T) {
@@ -434,14 +428,6 @@ func TestAStopEndsTheReadsAndNothingIsStoredLater(t *testing.T) {
 	})
 }
 
-func TestAnAnswerWithoutAPollerNamesTheSources(t *testing.T) {
-	q := newQuestions(t, func(*http.Request, string) (time.Duration, bool) { return 0, true })
-	q.run = nil
-	if missing, _ := q.ask(t, "A/USD"); missing != "google-news al-jazeera oilprice yahoo" || q.count("") != 0 {
-		t.Errorf("%q is missing", missing)
-	}
-}
-
 func TestAQuestionDuringThePollAsksEachSourceOnce(t *testing.T) {
 	f := newFakePoll(t, "A/USD", queriesFor("A/USD"))
 	var both sync.WaitGroup
@@ -500,7 +486,8 @@ func TestLatestReadsTheStoredNewsOfThePeriod(t *testing.T) {
 	for instrument, items := range map[string][]Item{
 		"A/USD": {{Source: "gdelt", Title: "Thirteen", URL: "https://n.example/13", Time: day(13), Escalation: true},
 			{Source: "yahoo", Title: "One", URL: "https://n.example/1", Time: day(1), Summary: strings.Repeat("ü", 300)},
-			{Source: "yahoo", Title: "Fifteen", URL: "https://n.example/15", Time: day(15)}, {Source: "yahoo", Title: "Undated", URL: "https://n.example/0"}},
+			{Source: "yahoo", Title: "Fifteen", URL: "https://n.example/15", Time: day(15)}, {Source: "yahoo", Title: "Undated", URL: "https://n.example/0"},
+			{Source: "yahoo", Title: "Tomorrow", URL: "https://n.example/tomorrow", Time: day(-1)}},
 		"B/USD": {{Source: "yahoo", Title: "Other", URL: "https://n.example/other", Time: day(1)}},
 	} {
 		if err := p.put(t.Context(), instrument, items, pollNow, true); err != nil {
@@ -517,7 +504,7 @@ func TestLatestReadsTheStoredNewsOfThePeriod(t *testing.T) {
 		t.Errorf("items %+v, want %+v (%v)", feed.Items, want, err)
 	}
 
-	plan, err := d.Query("EXPLAIN QUERY PLAN "+storedSQL, "A/USD", db.TS(day(14)))
+	plan, err := d.Query("EXPLAIN QUERY PLAN "+storedSQL, "A/USD", db.TS(day(14)), db.TS(pollNow))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +560,9 @@ func TestChooseFollowsTheOrderOfTheGroups(t *testing.T) {
 	}
 	rejected := headline(0, "Hormuz recipe with crude")
 	rejected.Rejected = true
-	f.Items = append(f.Items, headline(0, "Football or crudity final"), rejected, headline(0, "Crude rises"), headline(0, "Tankers leave Hormuz"),
+	newerCopy := headline(1, "Crude rises - Rejected Paper")
+	newerCopy.Rejected = true
+	f.Items = append(f.Items, headline(0, "Football or crudity final"), rejected, newerCopy, headline(0, "Crude rises"), headline(0, "Tankers leave Hormuz"),
 		headline(0, "Crude rises - Another Paper"))
 	for n, want := range map[int]string{6: "Tankers leave Hormuz", 7: "Crude rises", 8: "Football or crudity final", 9: "Hormuz recipe with crude"} {
 		var first []string

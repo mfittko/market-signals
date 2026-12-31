@@ -607,7 +607,7 @@ for (const width of [1280, 390]) {
     await footnotes.click();
     await filter.getByLabel('GNews mode').selectOption('shadow');
     await saves(filter, saveIn(filter), { freshBars: 3, sentinelSourceFootnotes: '0', GNEWS_MODE: 'shadow' });
-    await says(filter, 'status', 'Saved. The next cycle reads these.');
+    await says(filter, 'status', 'Saved. The next cycle reads these, except the two news modes.');
 
     await tabNamed(page, 'Models').click();
     await prediction.getByLabel('TypeSafe API key').fill('ts-1');

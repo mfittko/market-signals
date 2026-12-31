@@ -79,7 +79,7 @@ func (p *Poller) now() time.Time {
 	if p.Now != nil {
 		return p.Now()
 	}
-	return time.Now()
+	return time.Now().Round(0) // drops the monotonic reading, which stands still while the computer sleeps
 }
 
 // start returns the running read of instrument, or its last one when that is the latest or no read can start. Otherwise
@@ -197,10 +197,11 @@ func (p *Poller) refresh(ctx context.Context, instrument string) (Feed, error) {
 	return feed, nil
 }
 
-// storedSQL reads in the order of the index news_time_idx. Rows without a time, such as the poll marker, stay out.
+// storedSQL reads in the order of the index news_time_idx. Rows without a time, such as the poll marker, and with a
+// later time than now stay out.
 const storedSQL = `SELECT n.title, n.source, n.time, n.url, COALESCE(substr(n.summary, 1, 240), ''), n.escalation, t.relevant IS 0
 	FROM news n LEFT JOIN news_triage t ON t.instrument = n.instrument AND t.title = n.title
-	WHERE n.instrument = ? AND n.time >= ? ORDER BY n.time DESC`
+	WHERE n.instrument = ? AND n.time >= ? AND n.time <= ? ORDER BY n.time DESC`
 
 // Latest returns the news of the last hours of instrument with what a read of the sources gives within a few seconds.
 func (p *Poller) Latest(ctx context.Context, instrument string, hours int) (Feed, error) {
@@ -208,7 +209,8 @@ func (p *Poller) Latest(ctx context.Context, instrument string, hours int) (Feed
 	if err != nil {
 		return feed, err
 	}
-	rows, err := p.DB.QueryContext(ctx, storedSQL, instrument, db.TS(p.now().Add(-time.Duration(hours)*time.Hour)))
+	now := p.now()
+	rows, err := p.DB.QueryContext(ctx, storedSQL, instrument, db.TS(now.Add(-time.Duration(hours)*time.Hour)), db.TS(now))
 	if err != nil {
 		return feed, err
 	}
@@ -242,7 +244,15 @@ func (f Feed) Choose(about string, maxItems int) Feed {
 	asked = asked[:min(len(asked), aboutWords)]
 	var groups [5][]Headline
 	seen := map[string]bool{}
-	for _, h := range slices.SortedFunc(slices.Values(f.Items), newestFirst) {
+	acceptedFirst := func(a, b Headline) int { // so a rejected copy of a title never hides an accepted one
+		if a.Rejected == b.Rejected {
+			return newestFirst(a, b)
+		} else if a.Rejected {
+			return 1
+		}
+		return -1
+	}
+	for _, h := range slices.SortedFunc(slices.Values(f.Items), acceptedFirst) {
 		title := normTitle(h.Title)
 		if title != "" && seen[title] {
 			continue
