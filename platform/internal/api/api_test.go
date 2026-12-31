@@ -35,7 +35,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
-	"github.com/mfittko/market-signals/platform/internal/spend"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -2617,12 +2616,7 @@ func TestHealthReportsTheBuild(t *testing.T) {
 	if capReached(out) {
 		t.Fatalf("no spend yet: %v", out["degraded"])
 	}
-	// 1M output tokens of gpt-5.4-mini cost $4.50; a second call passes the $5 default cap
-	for range 2 {
-		if err := spend.Record(context.Background(), st.DB, spend.Call{CallSite: "agent", Model: "gpt-5.4-mini", CompletionTokens: 1_000_000}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	spendNineUSD(t, st.DB)
 	if _, out := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil); !capReached(out) {
 		t.Fatalf("at the cap: %v", out["degraded"])
 	}
@@ -2645,12 +2639,7 @@ func TestHealthReportsSpendAndMonitorLag(t *testing.T) {
 		}
 		return out
 	}
-	// 1M output tokens of gpt-5.4-mini cost $4.50 each; the default cap is $5
-	for range 2 {
-		if err := spend.Record(context.Background(), st.DB, spend.Call{CallSite: "agent", Model: "gpt-5.4-mini", CompletionTokens: 1_000_000}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	spendNineUSD(t, st.DB)
 	out := get(nil)
 	if s := out["spend"].(map[string]any); s["todayUsd"].(float64) < 8.999 || s["todayUsd"].(float64) > 9.001 || s["capUsd"] != 5.0 {
 		t.Fatalf("spend: %v", s)
