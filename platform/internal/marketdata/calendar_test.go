@@ -93,10 +93,10 @@ func TestTheCalendarEndsWithItsLastListedYear(t *testing.T) {
 	}
 }
 
-// A coin has no close, so only a newer bar is due.
+// A coin has no close, so only a newer bar is due. A clock that went back makes a request due at once.
 func TestBarsOfACoinAreDueAtNight(t *testing.T) {
 	asked := utc(t, "2026-12-15 21:05:00")
-	for at, want := range map[string]bool{"2026-12-15 21:15:00": false, "2026-12-15 21:59:59": false, "2026-12-15 22:00:00": true} {
+	for at, want := range map[string]bool{"2026-12-15 21:04:59": true, "2026-12-15 21:05:00": false, "2026-12-15 21:15:00": false, "2026-12-15 21:59:59": false, "2026-12-15 22:00:00": true} {
 		if got := barsDue("crypto", time.Hour, asked, utc(t, at)); got != want {
 			t.Errorf("%s: %t", at, got)
 		}

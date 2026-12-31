@@ -1228,8 +1228,9 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   replaces the last stored bars. A stored flip and a booked trade stay. The keeper does not look for older corrections or gaps.
 - When the newest bar is missing in a good answer, the keeper asks once more in the next round, because a source can deliver a
   bar late. It also goes on in the next round when a source cuts a long answer. After an error it asks again in each round,
-  also at night, and the pair is failing until the next good answer. The pair is stale when more than 3 bars of the session
-  are missing, so a closed market is not stale.
+  also at night, and the pair is failing until the next good answer. The pair is stale while more than 3 of the newest
+  session bars are missing. Closed time does not count, but a session that ends with more than 3 empty intervals stays stale
+  until the next bar.
 - `Feeds` calculates the start of the wanted number of session bars, and the source returns all bars from there on.
   `Feeds` drops the bars outside the session, off the time grid or without a price above 0, and the bars that are not
   complete. After that, it keeps the newest wanted bars. A bar is complete when its end plus the delay of the source is not
@@ -1328,8 +1329,8 @@ store read fails) gets the stale-store error
   shadow position. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
   `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers`, `instrument`, `granularity`
   and `bot.bots` from the Go settings store on each sweep, so a console change reaches it at the next sweep.
-- The rules for the seed, the tail, the gaps and the idle mark below hold for the source `oanda`. A pair of another source
-  follows its calendar, see [Price sources](#price-sources).
+- The rules for the seed, the tail, the gaps, the idle mark and `feed_age` below hold for the source `oanda`. A pair of
+  another source follows its calendar, see [Price sources](#price-sources).
 - A combo with no stored bar seeds 500 bars. A combo whose newest bar opened more than 2 bars ago fetches the
   missing bars plus 2, at most 2500, then repairs up to 3 gaps wider than 3 bars in the fetched window. A seed or
   tail fetch with no complete bar backs the combo off for 30 min; a probe or a gap repair sets no backoff.

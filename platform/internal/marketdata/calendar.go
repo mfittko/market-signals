@@ -121,7 +121,8 @@ const correctionTime = 15 * time.Minute
 // barsDue reports whether a source can have something at the time to that it did not have at the time asked: a newer bar
 // of the session, or the corrections after a close. Both times are without the delay of the source.
 func barsDue(kind string, bar time.Duration, asked, to time.Time) bool {
-	if !nextBarEnd(kind, bar, asked).After(to) {
+	// after the clock went back, asked lies in the future and would hold back each request until then
+	if asked.After(to) || !nextBarEnd(kind, bar, asked).After(to) {
 		return true
 	}
 	if !hasSessions(kind) {

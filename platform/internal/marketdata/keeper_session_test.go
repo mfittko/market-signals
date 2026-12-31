@@ -274,7 +274,7 @@ func TestARestartAsksForAFundAtMostOnceMore(t *testing.T) {
 	}
 }
 
-// A closed market is not stale. An open one is when more than three bars are missing.
+// Closed time does not count. A fund is stale while more than three of the newest session bars are missing.
 func TestAFundIsStaleByTradingTime(t *testing.T) {
 	d := newFundDay(t, "M5", 0, "2026-12-15 20:00:00")
 	quiet := utc(t, "2026-12-16 14:40:00")
