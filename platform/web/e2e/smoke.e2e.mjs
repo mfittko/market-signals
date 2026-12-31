@@ -3497,7 +3497,7 @@ Object.assign(PAGE_CHECKS, {
     await openSplit(page, { ...splitState(), '/settings': undefined }); // so the bots are not known
     await seesText(page, 'Bots could not be read. This list can be incomplete.');
     await mineBox(page).check();
-    await seesText(page, 'No instruments match these filters.');
+    await page.getByText('No instruments match these filters.').waitFor({ timeout: SETTLE_CAP_MS });
   },
   'on the Desk "Split" only rows at most 200 px away from the screen ask for the price': async (page) => {
     for (const viewport of [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], VIEWPORTS.desktop, { width: 1728, height: 1000 }]) {
