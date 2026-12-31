@@ -1,8 +1,8 @@
 // Package ledger is the Go paper ledger in the control-plane database. Every keyed operation
 // (all but Seed) runs in one serial write transaction (db.Write) and records its idempotency key
 // with its target position, so a failed operation writes nothing and a repeated key books
-// nothing twice. A capped Open that the caps or the cash refuse, and Skip, book nothing and
-// journal one skip under their key. The account read takes no row lock: cmd/ledger-import is the only ledger
+// nothing twice. A capped Open that the caps or the cash refuse, an Open whose WatchedPair is not watched, and
+// Skip book nothing and journal one skip under their key. The account read takes no row lock: cmd/ledger-import is the only ledger
 // writer and holds the stack lock, so no api writes beside it. Seed takes no key: it is
 // idempotent through ON CONFLICT DO NOTHING on the single account row. The money rules follow
 // the Node ledger in scripts/portfolio.mjs.
@@ -22,6 +22,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/fill"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 var (
@@ -32,7 +33,7 @@ var (
 	ErrClosed    = errors.New("ledger: position already closed")
 	// ErrSide is a stop or target on the wrong side of the entry. It also matches ErrInvalid.
 	ErrSide = fmt.Errorf("%w: stop or target on the wrong side of the entry", ErrInvalid)
-	// ErrRefused is a capped open that booked nothing and journaled its reason as a skip.
+	// ErrRefused is an open that booked nothing and journaled its reason as a skip.
 	ErrRefused = errors.New("ledger: open refused")
 )
 
@@ -48,7 +49,8 @@ func commitHook(op string) error {
 
 // OpenInput is one position request. RiskPct, AllocationPct and MaxPositions are optional caps, where zero
 // means no cap. With any cap set, Open sizes the notional down as openPosition in scripts/portfolio.mjs does
-// and books a refusal as one skip journal entry.
+// and books a refusal as one skip journal entry. A non-empty WatchedPair, in the form of settings.NormPair, makes
+// Open refuse the position in the same way when the settings do not watch that pair.
 type OpenInput struct {
 	Instrument, Side                                    string
 	Notional, Price, Spread, Leverage, Commission, Stop float64
@@ -56,6 +58,7 @@ type OpenInput struct {
 	Granularity                                         *string
 	RiskPct, AllocationPct                              float64
 	MaxPositions                                        int
+	WatchedPair                                         string
 }
 
 func (in OpenInput) capped() bool {
@@ -208,7 +211,8 @@ func (in OpenInput) Validate(at time.Time) error {
 }
 
 // Open books a position and returns its id. A replayed key returns the same id. A capped open that the
-// caps or the cash refuse books nothing, journals one skip under key and returns ErrRefused, also on replay.
+// caps or the cash refuse, and any open whose WatchedPair is not watched, books nothing, journals one skip under key
+// and returns ErrRefused, also on replay.
 func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time) (int64, error) {
 	if err := in.Validate(at); err != nil {
 		return 0, err
@@ -217,6 +221,19 @@ func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time
 	id, err := run(ctx, d, "open", key, nil, func(tx *sql.Tx, halted bool) (*int64, error) {
 		if halted {
 			return nil, ErrHalted
+		}
+		refuse := func(reason string) (*int64, error) {
+			return nil, journal(ctx, tx, at, "skip", nil, reason, key, map[string]any{
+				"instrument": instrument, "side": in.Side, "requestedNotional": in.Notional})
+		}
+		if in.WatchedPair != "" {
+			snap, err := settings.Load(ctx, tx)
+			if err != nil {
+				return nil, err
+			}
+			if !settings.WatchedPairs(snap.Values)[in.WatchedPair] {
+				return refuse(fmt.Sprintf("the pair %s is not watched any more", in.WatchedPair))
+			}
 		}
 		notional, refusal := in.Notional, ""
 		if in.capped() {
@@ -241,8 +258,7 @@ func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time
 			if !in.capped() {
 				return nil, invalid(refusal)
 			}
-			return nil, journal(ctx, tx, at, "skip", nil, refusal, key, map[string]any{
-				"instrument": instrument, "side": in.Side, "requestedNotional": in.Notional})
+			return refuse(refusal)
 		}
 		entry := EntryPrice(in.Side, in.Price, in.Spread)
 		var id int64
