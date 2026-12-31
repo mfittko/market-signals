@@ -188,7 +188,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	return run(ctx, p)
 }
 
-// candleKeeper is the keeper of the program. It fetches no pair of a new source.
+// candleKeeper is the keeper of the program.
 func candleKeeper(d *sql.DB, cfg api.Config, log *slog.Logger) *marketdata.Keeper {
 	return &marketdata.Keeper{Store: marketdata.PGStore{DB: d}, Feeds: cfg.Feeds, Log: log, Health: cfg.FeedHealth}
 }

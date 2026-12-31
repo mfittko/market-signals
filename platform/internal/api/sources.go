@@ -5,11 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/alpaca"
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
@@ -22,10 +26,21 @@ type sourceInstrument struct {
 type listedInstrument struct {
 	sourceInstrument
 	Ticker string `json:"ticker"` // the name at the source, for example BRK.B of ALP/BRKB
+	// Closing is the price at which a removal closes each open paper position.
+	Closing   []float64 `json:"closing,omitempty"`
+	positions []int64   // the ID of each entry of Closing
 }
 
+// sourceInstruments lists the instruments of a source with their open paper positions. The closing price of a position is
+// the last stored close of its pair, or its last mark while the pair has no bar. A position without a timeframe has an own
+// subquery, because one condition for both would read every bar of the instrument.
 func (s *Server) sourceInstruments(ctx context.Context, source string) ([]listedInstrument, error) {
-	rows, err := s.st.DB.QueryContext(ctx, `SELECT symbol, name, COALESCE(provider_symbol, symbol) FROM instruments WHERE source=$1 ORDER BY symbol`, source)
+	rows, err := s.st.DB.QueryContext(ctx, `SELECT i.symbol, i.name, COALESCE(i.provider_symbol, i.symbol), p.id, COALESCE(
+			(SELECT close FROM candles c WHERE c.instrument=p.instrument AND c.granularity=p.granularity ORDER BY c.time DESC LIMIT 1),
+			(SELECT close FROM candles c WHERE c.instrument=p.instrument AND p.granularity IS NULL ORDER BY c.time DESC, c.granularity LIMIT 1),
+			p.last_mark)
+		FROM instruments i LEFT JOIN ledger_positions p ON p.instrument=i.symbol AND p.closed_at IS NULL
+		WHERE i.source=$1 ORDER BY i.symbol, p.id`, source)
 	if err != nil {
 		return nil, err
 	}
@@ -33,10 +48,18 @@ func (s *Server) sourceInstruments(ctx context.Context, source string) ([]listed
 	out := []listedInstrument{}
 	for rows.Next() {
 		var in listedInstrument
-		if err := rows.Scan(&in.Symbol, &in.Name, &in.Ticker); err != nil {
+		var id *int64
+		var price *float64
+		if err := rows.Scan(&in.Symbol, &in.Name, &in.Ticker, &id, &price); err != nil {
 			return nil, err
 		}
-		out = append(out, in)
+		if len(out) == 0 || out[len(out)-1].Symbol != in.Symbol {
+			out = append(out, in)
+		}
+		if id != nil {
+			last := &out[len(out)-1]
+			last.positions, last.Closing = append(last.positions, *id), append(last.Closing, *price)
+		}
 	}
 	return out, rows.Err()
 }
@@ -127,6 +150,10 @@ var tickerRefusals = []struct {
 }
 
 func (s *Server) refuseTicker(w http.ResponseWriter, err error) {
+	if used, ok := errors.AsType[settings.UseError](err); ok {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": used.Error(), "code": "instrument_in_use"})
+		return
+	}
 	for _, c := range tickerRefusals {
 		if errors.Is(err, c.err) {
 			writeJSON(w, c.status, map[string]any{"error": err.Error(), "code": c.code})
@@ -199,6 +226,37 @@ func (s *Server) addTicker(ctx context.Context, typed string, confirm bool) (alp
 	return asset, err
 }
 
+// removeTicker closes the open paper positions of the market of ticker and then deletes the market in one transaction,
+// which repeats the checks. After a stop between the two, a second call finishes the work. A market that does not exist
+// needs no work.
+func (s *Server) removeTicker(ctx context.Context, ticker string) error {
+	list, err := s.sourceInstruments(ctx, marketdata.SourceAlpaca)
+	i := slices.IndexFunc(list, func(in listedInstrument) bool { return in.Ticker == ticker })
+	if err != nil || i < 0 {
+		return err
+	}
+	in := list[i]
+	if _, err := settings.Removal(ctx, s.st.DB, in.Symbol, false); err != nil {
+		return err
+	}
+	for n, id := range in.positions {
+		err := ledger.Close(ctx, s.st.DB, fmt.Sprintf("remove:%d", id), id, in.Closing[n], "removed", time.Now())
+		if err != nil && !errors.Is(err, ledger.ErrClosed) { // its stop or target can close it first
+			return err
+		}
+	}
+	return db.Write(ctx, s.st.DB, func(tx *sql.Tx) error {
+		patch, err := settings.Removal(ctx, tx, in.Symbol, true)
+		if err == nil {
+			_, _, err = settings.WriteTx(ctx, tx, settings.FromAPI, patch, nil)
+		}
+		if err != nil {
+			return err
+		}
+		return marketdata.RemoveAlpacaMarket(ctx, tx, ticker)
+	})
+}
+
 // removeSourceInstrument deletes a market of Alpaca and everything that the memory still holds of its symbol.
 func (s *Server) removeSourceInstrument(w http.ResponseWriter, r *http.Request) {
 	if r.PathValue("id") != marketdata.SourceAlpaca {
@@ -207,13 +265,16 @@ func (s *Server) removeSourceInstrument(w http.ResponseWriter, r *http.Request) 
 	}
 	ticker, err := cleanTicker(r.PathValue("ticker"))
 	if err == nil {
-		err = db.Write(r.Context(), s.st.DB, func(tx *sql.Tx) error { return marketdata.RemoveAlpacaMarket(r.Context(), tx, ticker) })
+		err = s.removeTicker(r.Context(), ticker)
 	}
 	if err != nil {
 		s.refuseTicker(w, err)
 		return
 	}
 	// after the commit, so that a read which starts from now on finds no row of the old market
+	if a := s.cfg.Feeds.Alpaca(); a != nil {
+		a.Forget(ticker)
+	}
 	symbol := marketdata.NewSymbol(marketdata.SourceAlpaca, ticker)
 	s.windows.forget(symbol)
 	s.prices.Forget(symbol)

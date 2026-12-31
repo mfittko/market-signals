@@ -374,7 +374,7 @@ func (s *Server) paperPage(ctx context.Context) (json.RawMessage, error) {
 	for _, t := range view["trades"].([]map[string]any) {
 		trade := pick(t, "instrument", "granularity", "side", "notional", "entry_price", "entry_time", "close_price", "close_time", "realized", "beforeReset")
 		reason, _ := t["close_reason"].(string)
-		trade["close_reason"] = known(reason, "stop", "target", "margin", "halt", "reset", "decision")
+		trade["close_reason"] = known(reason, "stop", "target", "margin", "halt", "reset", "decision", "removed")
 		trades = append(trades, trade)
 	}
 	n, err := s.stored(ctx, "ledger_trades")

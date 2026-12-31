@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { api } from '@/lib/api';
+import { api, noSignals } from '@/lib/api';
 import { FILLED } from '@/lib/copilot-fill';
 import { sharedFilterModel, type StoredModel } from '@/lib/llm-patch';
 import { LABELS, useGoSave, useSettings } from '@/lib/settings';
@@ -32,7 +32,7 @@ const num = (v: string) => (v.trim() === '' ? null : Number(v));
 // A ticked box is a watched pair that is not muted. The count in the title includes the muted pairs.
 export function WatchersCard({ reload }: { reload: Reload }) {
   const [symbols, setSymbols] = useState<string[]>([]);
-  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol))).catch(() => {}); }, []);
+  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol).filter((s) => !noSignals(s)))).catch(() => {}); }, []);
   const { watched: got, alerting, toggle, busy, saving } = useWatchers();
   const card = useRef<HTMLDivElement>(null);
   const rows = useRef(new Set<string>()); // a row stays after its last box is cleared, so that box keeps the focus
@@ -40,7 +40,7 @@ export function WatchersCard({ reload }: { reload: Reload }) {
   for (const sym of [...symbols, ...[...watched].map((c) => c.split('|')[0])]) rows.current.add(sym);
   const all = [...rows.current].sort();
   return (
-    <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per market"><Card title={`Signal alerts per market (${watched.size} watched)`}>
+    <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per instrument"><Card title={`Signal alerts per instrument (${watched.size} watched)`}>
       <p className="small muted">A ticked box means that this instrument and timeframe are checked for flips, and you get an alert when the filter passes one. Clear a box to stop its flip and volume impulse alerts. While a paper bot is on or holds a position there, the pair stays watched: the bot keeps trading, and the signals are still stored and shown.</p>
       <div className="scroll"><table>
         <thead><tr><th>Instrument</th>{GRANS.map((g) => <th key={g}>{g}</th>)}</tr></thead>
@@ -85,6 +85,7 @@ function LookChoice({ name, look, choices }: { name: string; look: Look; choices
 export const DesignCard = () => <Card title="Theme"><div className="form">
   <LookChoice name="Design" look="design" choices={[['Standard'], ['Ledger', 'ledger'], ['Grid', 'grid'], ['Signpost', 'signpost']]} />
   <LookChoice name="Colours" look="theme" choices={[['Light', 'light'], ['Dark', 'dark'], ['As the device']]} />
+  <LookChoice name="Desk" look="desk" choices={[['Standard'], ['Split (in test)', 'split']]} />
 </div></Card>;
 
 type Reload = () => Promise<boolean>;

@@ -50,10 +50,219 @@ func TestNewsQueriesPathLoadsFromPlatform(t *testing.T) {
 	}
 }
 
-func TestTheProgramFetchesNoPairOfANewSource(t *testing.T) {
-	feeds := marketdata.NewFeeds(nil)
-	if k := candleKeeper(nil, api.Config{Feeds: feeds}, slog.Default()); k.NewSources || k.Feeds != feeds {
-		t.Fatalf("NewSources %v, Feeds %p, want false and %p", k.NewSources, k.Feeds, feeds)
+const spy = "ALP/SPY"
+
+// barSource is a test source with every M5 bar until now. It counts its requests.
+type barSource struct {
+	id    string
+	now   time.Time
+	calls int
+	price func(at time.Time) float64 // 0 is no bar
+}
+
+func (s *barSource) Info() marketdata.SourceInfo { return marketdata.SourceInfo{ID: s.id} }
+
+func (*barSource) Delay(string) (time.Duration, bool) { return 0, true }
+
+func (s *barSource) Bars(_ context.Context, _ marketdata.Instrument, _ string, _ int, from time.Time) (out []marketdata.Candle, _ error) {
+	s.calls++
+	if from.IsZero() { // a request to oanda
+		from = s.now.Truncate(5 * time.Minute).Add(-time.Hour)
+	}
+	for at := from.UTC(); !at.After(s.now); at = at.Add(5 * time.Minute) {
+		if p := s.price(at); p > 0 {
+			out = append(out, marketdata.Candle{Time: at, Open: p, High: p, Low: p, Close: p, Complete: !at.Add(5 * time.Minute).After(s.now)})
+		}
+	}
+	return out, nil
+}
+
+func (*barSource) Quote(context.Context, marketdata.Instrument) (marketdata.Price, error) {
+	return marketdata.Price{}, errors.New("no quote")
+}
+
+// sourceStore is a store with the fund spy, a paper account and these watched pairs.
+func sourceStore(t *testing.T, watchers string) *sql.DB {
+	t.Helper()
+	d := testutil.DB(t)
+	if err := db.Write(t.Context(), d, func(tx *sql.Tx) error {
+		return marketdata.AddInstrument(t.Context(), tx, marketdata.Instrument{Symbol: spy, Name: "S&P 500 fund (SPY, Test)",
+			Market: "funds", Source: marketdata.SourceAlpaca, ProviderSymbol: "SPY", Kind: "etf"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Seed(t.Context(), d, 1000, flipStart); err != nil {
+		t.Fatal(err)
+	}
+	testutil.StoreSettings(t, d, map[string]any{"watchers": watchers})
+	return d
+}
+
+// sourceKeeper is the keeper of the program with the clock of source, and the config that it shares with health.
+func sourceKeeper(d *sql.DB, now func() time.Time, sources ...marketdata.Source) (*marketdata.Keeper, api.Config) {
+	cfg := api.Config{Feeds: marketdata.NewFeeds(d, sources...), FeedHealth: &marketdata.FeedHealth{}}
+	k := candleKeeper(d, cfg, slog.New(slog.DiscardHandler))
+	k.Now, k.Pause = now, time.Nanosecond
+	return k, cfg
+}
+
+func at(t *testing.T, s string) time.Time {
+	t.Helper()
+	v, err := time.Parse(time.DateTime, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func countRows(t *testing.T, d *sql.DB, q string) (n int) {
+	t.Helper()
+	if err := d.QueryRowContext(t.Context(), q).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestTheProgramStoresAPairOfANewSourceOnlyWhileItIsWatched(t *testing.T) {
+	d := sourceStore(t, spy+"|M5")
+	fund := &barSource{id: marketdata.SourceAlpaca, price: func(time.Time) float64 { return 100 }}
+	k, _ := sourceKeeper(d, func() time.Time { return fund.now }, fund)
+	tick := func(now, watchers string, calls, bars int) {
+		t.Helper()
+		testutil.StoreSettings(t, d, map[string]any{"watchers": watchers})
+		fund.now = at(t, now)
+		if err := k.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if n := countRows(t, d, `SELECT count(*) FROM candles WHERE instrument='ALP/SPY'`); n != bars || fund.calls != calls {
+			t.Errorf("%s: %d stored bars after %d requests, want %d after %d", now, n, fund.calls, bars, calls)
+		}
+	}
+	tick("2026-12-15 16:00:05", spy+"|M5", 1, 1500)
+	tick("2026-12-15 16:05:05", "BCO/USD|M5", 1, 1500)
+	tick("2026-12-16 15:00:05", "BCO/USD|M5", 1, 1500)
+	tick("2026-12-16 16:00:05", spy+"|M5", 2, 1500+60+18) // the rest of the first session and the start of the second one
+}
+
+// An older store can hold bars of a fund, but without a key its owner never watched one.
+func TestAStoreWithoutAnAlpacaKeyCausesNoRequestAndNoFault(t *testing.T) {
+	d := sourceStore(t, "BCO/USD|M5")
+	now := at(t, "2026-12-15 16:00:05")
+	if _, err := marketdata.Upsert(t.Context(), d, spy, "M5", []marketdata.Candle{{Time: now.Add(-time.Hour), Open: 1, High: 1, Low: 1, Close: 1, Complete: true}}); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	service := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer service.Close()
+	oanda := &barSource{id: marketdata.SourceOanda, now: now, price: func(time.Time) float64 { return 60 }}
+	alpaca := marketdata.NewAlpacaSource(marketdata.StoredAlpacaKey(d), toServer(strings.TrimPrefix(service.URL, "http://")), slog.New(slog.DiscardHandler))
+	k, cfg := sourceKeeper(d, func() time.Time { return now }, oanda, alpaca)
+	if err := k.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if h := cfg.FeedHealth.Load(); calls.Load() != 0 || oanda.calls != 1 || len(h.Failing)+len(h.Stale)+len(h.Changed) != 0 {
+		t.Errorf("%d requests to Alpaca, %d to oanda, health %+v", calls.Load(), oanda.calls, h)
+	}
+}
+
+// The keeper, the flip step and the replay of an open position run over the first session after a price change. Every
+// second round has a new keeper on the same store, as after a restart.
+func TestOnlyARealJumpReachesTheStopOfAPosition(t *testing.T) {
+	const basis = "The prices of ALP/SPY M5 have changed their basis, for example after a split. Remove the instrument in Settings and add it again."
+	open := at(t, "2026-12-16 14:30:00")
+	oneBar := []time.Time{at(t, "2026-12-15 20:45:00"), at(t, "2026-12-15 20:50:00")}
+	for _, c := range []struct {
+		name    string
+		factor  float64
+		none    []time.Time
+		applied string // when the source also changes its older bars; empty for a real jump
+		trade   string
+	}{
+		{"a split with three common bars", 0.5, nil, "2026-12-16 09:00:00", ""},
+		{"a split with one common bar", 0.5, oneBar, "2026-12-16 09:00:00", ""},
+		{"a split with only new bars changed", 0.5, nil, "2026-12-16 18:00:00", ""},
+		{"a reverse split with three common bars", 8, nil, "2026-12-16 09:00:00", ""},
+		{"a reverse split with one common bar", 8, oneBar, "2026-12-16 09:00:00", ""},
+		{"a reverse split with only new bars changed", 8, nil, "2026-12-16 18:00:00", ""},
+		{"a real jump", 0.6, nil, "", "stop 60.0 2026-12-16T14:30:00.000000Z"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, d, log := t.Context(), sourceStore(t, spy+"|M5"), slog.New(slog.DiscardHandler)
+			fund := &barSource{id: marketdata.SourceAlpaca, now: at(t, "2026-12-15 21:00:05")}
+			fund.price = func(bar time.Time) float64 {
+				switch {
+				case slices.ContainsFunc(c.none, bar.Equal):
+					return 0
+				case !bar.Before(open) || c.applied != "" && !fund.now.Before(at(t, c.applied)):
+					return 100 * c.factor
+				}
+				return 100
+			}
+			clock := func() time.Time { return fund.now }
+			k, cfg := sourceKeeper(d, clock, fund)
+			if err := k.Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+			side, stop, gran := "long", 90.0, "M5"
+			if c.factor > 1 {
+				side, stop = "short", 110
+			}
+			id, err := ledger.Open(ctx, d, "open", ledger.OpenInput{Instrument: spy, Side: side, Notional: 100, Price: 100, Leverage: 1, Stop: stop, Granularity: &gran}, fund.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// the settings still leave a fund out of this step, so WindowFlips below judges its bars as well
+			judged := 0
+			flips := alert.FlipHook(d, log, &alert.Notify{Location: time.UTC, Judge: func(context.Context, string, string, []marketdata.Candle) (alert.FlipDecision, error) {
+				judged++
+				return alert.FlipDecision{}, nil
+			}})
+			closedAt := ""
+			for fund.now = open.Add(5*time.Minute + 5*time.Second); closedAt == "" && fund.now.Before(at(t, "2026-12-16 21:21:00")); fund.now = fund.now.Add(5 * time.Minute) {
+				if fund.now.Minute()%10 == 0 {
+					k, cfg = sourceKeeper(d, clock, fund)
+				}
+				if err := k.Tick(ctx); err != nil {
+					t.Fatal(err)
+				}
+				start := fund.now.Truncate(5 * time.Minute)
+				if err := flips.Run(ctx, scheduler.Cycle{Granularity: "M5", Minutes: 5, Bucket: scheduler.Bucket(start, 5), Start: start, End: start.Add(5 * time.Minute), At: fund.now}); err != nil {
+					t.Fatal(err)
+				}
+				bars, err := marketdata.Recent(ctx, d, spy, "M5", marketdata.SignalWindow)
+				if err != nil || len(bars) != marketdata.SignalWindow {
+					t.Fatalf("%d bars, %v", len(bars), err)
+				}
+				closed, err := ledger.Replay(ctx, d, "replay "+start.String(), id, bars[len(bars)-1].Time)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if closed {
+					closedAt = fund.now.Format(time.TimeOnly)
+				} else if _, fresh, err := alert.WindowFlips(bars, 1); err != nil || fresh {
+					t.Fatalf("a flip at %s, %v", fund.now, err)
+				}
+			}
+			var trade string
+			if err := d.QueryRowContext(ctx, `SELECT coalesce((SELECT close_reason || ' ' || close_price || ' ' || close_time FROM ledger_trades), '')`).Scan(&trade); err != nil || trade != c.trade {
+				t.Errorf("trade %q, %v, want %q", trade, err, c.trade)
+			}
+			if want := map[bool]string{true: "21:00:05"}[c.trade != ""]; closedAt != want {
+				t.Errorf("closed at %q, want %q", closedAt, want)
+			}
+			if n := countRows(t, d, `SELECT count(*) FROM candles WHERE close <> 100`); (n > 0) != (c.trade != "") {
+				t.Errorf("%d bars with a new price", n)
+			}
+			if n := countRows(t, d, `SELECT count(*) FROM signals`); n != 0 || judged != 0 {
+				t.Errorf("%d signals, %d calls of the filter", n, judged)
+			}
+			w := httptest.NewRecorder()
+			api.New(cfg, queue.NewDB(d), log).Handler().ServeHTTP(w, httptest.NewRequest("GET", "http://localhost/api/v1/health", nil))
+			if w.Code != http.StatusOK || strings.Contains(w.Body.String(), basis) != (c.trade == "") {
+				t.Errorf("health: %d %s", w.Code, w.Body)
+			}
+		})
 	}
 }
 
