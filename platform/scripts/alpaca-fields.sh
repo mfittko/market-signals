@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Sends each field and value of the Alpaca data client once. It prints status, number of rows and error code only.
+# Sends each field of the Alpaca data client, and asks only for SPY, QQQ, GLD and USO, so it tests no ticker with a dot.
+# It prints status, number of rows and error code only.
 set +x -u
 unset id secret
 printf 'Key ID (hidden): '; read -rs id; echo

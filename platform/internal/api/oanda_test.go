@@ -37,7 +37,7 @@ func wtiOnly(t *testing.T) *sql.DB {
 	t.Helper()
 	d := testutil.RowDB(func(q string, args []driver.NamedValue) []driver.Value {
 		if strings.Contains(q, "FROM instruments WHERE source=$1") && args[0].Value == marketdata.SourceOanda {
-			return []driver.Value{"WTICO/USD", "WTI"}
+			return []driver.Value{"WTICO/USD", "WTI", "WTICO/USD"}
 		}
 		return nil
 	})

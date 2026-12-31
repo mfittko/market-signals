@@ -22,7 +22,7 @@ var ErrInvalid = errors.New("invalid settings")
 
 // ErrNoSignals refuses a watched pair, a bot or an agent of a market whose bars the program does not store. The console
 // and the copilot show its text.
-var ErrNoSignals = errors.New("Signals for this market are not available yet, because the program does not store its bars. The chart and the price work without them.")
+var ErrNoSignals = errors.New("Signals for this instrument are not available yet, because the program does not store its bars. The chart and the price work without them.")
 
 // noSignals is each symbol prefix that a price source other than oanda reserves.
 var noSignals = regexp.MustCompile(`^(ALP|ALA|MAS)/`)
