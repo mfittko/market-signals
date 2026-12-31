@@ -510,6 +510,8 @@ These cases also cause a stop:
 - Two installations use the same account. Each one knows only the orders that it sent, so an order of one is a difference
   for the other. When both send the test order in the same moment, neither sees the order of the other in time, and both
   requests have the same ID. Use one test account per installation.
+- An order with the state `refused` or `expired` appears at Alpaca later, for example after a timeout. The difference then
+  says `none in our record`, although `order` still shows this order.
 
 While an account is connected, `GET /api/v1/alpaca` also answers these fields. The first five come from memory. They are
 empty after a start of the api until the next round.
