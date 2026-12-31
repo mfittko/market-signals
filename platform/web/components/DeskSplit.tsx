@@ -43,7 +43,7 @@ export function DeskSplit(d: Props) {
     const { symbol } = row, at = row.lastSignal && row.lastSignalAt ? timeMs(row.lastSignalAt) : 0;
     return {
       row, paper: d.paperPositions.some((p) => p.instrument === symbol), attention: attention.some((p) => p.instrument === symbol),
-      stopped: priceStopped(row, d.faults), paused: !!d.pausedGran(symbol), signalAt: d.now - at < HOUR_MS ? at : 0, favourite: d.favs.indexOf(symbol), used: !!d.isActive(row),
+      stopped: priceStopped(row, d.faults), paused: !!d.pausedGran(symbol), signalAt: d.now - at < HOUR_MS ? at : 0, favourite: d.favs.indexOf(symbol), used: !!d.isActive(row) || !!d.pausedGran(symbol),
     };
   }));
   // the positions whose instrument is not in the list, for example because the answer of the api is not complete
@@ -64,7 +64,7 @@ export function DeskSplit(d: Props) {
   };
 
   const item = (i: Ranked) => {
-    const r = i.row, { lead, second } = shortName(r), agents = r.agents.filter((a) => a.enabled).length, buy = r.lastSignal === 'buy';
+    const r = i.row, { lead, second } = shortName(r), agents = r.agents.filter((a) => a.enabled).length, buy = r.lastSignal === 'buy', paused = d.pausedGran(r.symbol);
     return <li key={r.symbol} className="split-row">
       {d.star(r)}
       <Link href={d.href(r)} title={r.name}>
@@ -73,7 +73,8 @@ export function DeskSplit(d: Props) {
         <span className="split-facts small">
           {d.paperPositions.filter((p) => p.instrument === r.symbol).map(paperText)}
           {i.stopped && <span className="pill warn">Price data stopped</span>}
-          <BotBadge grans={d.bots?.get(r.symbol)} />
+          {/* the health also names a paused bot while the settings could not be read */}
+          <BotBadge grans={d.bots?.get(r.symbol) ?? (paused ? { paused: [paused] } : undefined)} />
           {r.lastSignal && <span><span className={buy ? 'good-t' : 'bad-t'}><span aria-hidden="true">{buy ? '▲' : '▼'}</span> {buy ? 'Buy' : 'Sell'}</span> <span className="muted"><Ago iso={r.lastSignalAt} /></span></span>}
           {agents > 0 && <span className="muted">{agents} {agents === 1 ? 'agent' : 'agents'}</span>}
         </span>
@@ -94,7 +95,7 @@ export function DeskSplit(d: Props) {
   </>);
   const needy = sections.find((s) => s.name === 'Needs you');
   const section = (s: (typeof sections)[number], content: ReactNode) => <section key={s.name} aria-label={s.name}><h3>{s.name} {s.count}{s.above > 0 && `, ${s.above} above`}</h3>{content}</section>;
-  const swing =!!d.swingLines?.length && !query && view.id === 'all' && <section className="small"><h3>Swing trades</h3><div className="split-swing">{d.swingLines}</div></section>;
+  const swing =!!d.swingLines?.length && !query && view.id === 'all' && <section aria-label="Swing trades" className="small"><h3>Swing trades</h3><div className="split-swing">{d.swingLines}</div></section>;
   const notice = d.lost ? '' : readText(d.reads, !query && !need && d.healthy);
 
   return <main className="wrap low-top desk-page split-desk">
@@ -102,7 +103,7 @@ export function DeskSplit(d: Props) {
     <div className="split-top"><div className="system" role="status">{!d.healthy && d.statusText}</div>{d.errors}</div>
     <div className="split-side">
       <div className="split-account small">{d.modeChip}
-        {d.equity !== undefined && <span>Equity <strong className="num">{d.equity.toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>}
+        {d.equity !== undefined && <span>Equity <strong className="num">{d.equity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>}
         {d.realized}{d.readAt > 0 && <span className="muted">Updated {when(d.readAt, TIME)}</span>}
         <div className="system">{d.healthy && d.statusText}</div></div>
       {/* a narrow page hides the buttons and shows the select, but the copilot always presses the buttons */}

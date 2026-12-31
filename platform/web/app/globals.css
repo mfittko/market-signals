@@ -441,7 +441,7 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
   .filters:has(> .seg) { flex-wrap: nowrap; margin-bottom: 8px; } .filters > .switch { flex: 1 1 0; min-width: 180px; }
   .desk-page { padding-top: 4px; } .desk-page .top { margin-bottom: 4px; }
   .desk-page .system:not(:has(.msg)) { flex: none; }
-  .desk-page .finder { flex: 1 1 150px; min-width: 0; max-width: 240px; } .desk-page .find { width: 100%; } .desk-page .realized .won { display: none; } /* the box shares the row of the title, and the number of trades won would take its room */
+  .desk-page .finder { flex: 1 1 150px; min-width: 0; max-width: 240px; } .desk-page .find { width: 100%; } .desk-page .top .realized .won { display: none; } /* the box shares the row of the title, and the number of trades won would take its room */
   .desk-page .top .controls { display: none; }
   .desk-page .controls.below { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
   /* the instrument page: the title has the first row, the alerts and the timeframes share the second one */

@@ -3418,7 +3418,7 @@ Object.assign(PAGE_CHECKS, {
         const found = page.locator('main').getByText(text, { exact: true }).filter({ visible: true });
         await found.first().waitFor({ timeout: SETTLE_CAP_MS });
       }
-      expect(await page.locator('.realized').isVisible() && /^Updated \d\d:\d\d/.test(await page.locator('.split-account').getByText('Updated').innerText()), 'the result or the time of the last read is missing');
+      expect((await page.locator('.realized').innerText()).endsWith('1 of 4 trades won') && /^Updated \d\d:\d\d/.test(await page.locator('.split-account').getByText('Updated').innerText()), 'the result or the time of the last read is missing');
       expect(await bitcoin.locator('a').first().getAttribute('href') === '/instruments/btc-usd?granularity=M15', 'the link of the paused bot loses its timeframe');
       expect(await page.locator('.split-row .fav').count() === 64 && await page.getByRole('button', { name: 'Remove DAX 40 from favourites', exact: true }).isVisible(), 'a star is missing');
     };
@@ -3502,6 +3502,16 @@ Object.assign(PAGE_CHECKS, {
     await seesText(page, 'Bots could not be read. This list can be incomplete.');
     await mineBox(page).check();
     await page.getByText('No instruments match these filters.').waitFor({ timeout: SETTLE_CAP_MS });
+  },
+  'the Desk "Split" names a paused bot and keeps it in "Mine" when the first read of the settings fails': async (page) => {
+    const state = { ...splitState(), '/settings': undefined };
+    state['/health'].bots = [{ combo: 'BTC/USD|M15', pause: { id: 1, reason: 'loss' } }];
+    await openSplit(page, state);
+    await seesText(page, 'Bots could not be read. This list can be incomplete.');
+    await seesText(splitRow(page, 'Bitcoin'), 'Bot paused · M15');
+    await mineBox(page).check();
+    const names = await splitNames(page);
+    expect(names.join('|') === 'Bitcoin, BTC/USD', `"Mine" shows ${names}`);
   },
   'on the Desk "Split" only rows at most 200 px away from the screen ask for the price': async (page) => {
     for (const viewport of [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], VIEWPORTS.desktop, { width: 1728, height: 1000 }]) {

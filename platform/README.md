@@ -324,11 +324,11 @@ Each change of a console page meets this standard, phones that are held sideways
 
 A landscape phone is a screen that is at most 500 px high and at least 560 px wide. These places hold the
 limits: the media query for landscape phones near the end of `web/app/globals.css`, the query of the login page (`.login`)
-in the same file, the query of the bot table in the same file (only the height), the query of `.chart-wait` and the
-bot table in the block for wide screens in the same file (only the height), `landscapeHeight` in
-`web/components/EquityChart.tsx`, and the query in `tap` in `web/app/strategies/page.tsx`. The copilot repeats only the
-height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in `web/app/globals.css`, and in the
-query for `.copilot-button` in `web/app/designs.css`.
+in the same file, the query of the bot table in the same file (only the height), the query of `.split-side` in the same
+file (only the height), the query of `.chart-wait` and the bot table in the block for wide screens in the same file (only
+the height), `landscapeHeight` in `web/components/EquityChart.tsx`, and the query in `tap` in `web/app/strategies/page.tsx`.
+The copilot repeats only the height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in
+`web/app/globals.css`, and in the query for `.copilot-button` in `web/app/designs.css`.
 
 ## The Desk "Split"
 
