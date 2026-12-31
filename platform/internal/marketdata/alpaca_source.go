@@ -276,7 +276,7 @@ func addAlpaca(ctx context.Context, tx *sql.Tx, ticker, name, kind string) error
 		Market: kindMarkets[kind], Source: SourceAlpaca, ProviderSymbol: ticker, Kind: kind})
 }
 
-// RemoveAlpacaMarket deletes the market of ticker, which has no bars, signals or agents.
+// RemoveAlpacaMarket deletes the market of ticker, which has no signals or agents. Stored bars of a watched pair stay.
 func RemoveAlpacaMarket(ctx context.Context, tx *sql.Tx, ticker string) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM instruments WHERE source=$1 AND provider_symbol=$2`, SourceAlpaca, ticker)
 	return err

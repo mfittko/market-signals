@@ -32,7 +32,8 @@ const (
 // The rules for the pairs of new sources.
 const (
 	sessionSeed    = 1500             // the intervals of a first load, so a trade in every third one still fills SignalWindow
-	newSourcesTime = 30 * time.Second // of one tick for all of them together, so the next tick of oanda starts on time
+	newSourcesTime = 30 * time.Second // of one tick for all of them together
+	newSourcesEnd  = 55 * time.Second // after the start of a tick; the last reads and writes then end before the next tick
 	basisJump      = 1.4              // a price that changes by this factor counts as a possible split
 )
 
@@ -107,6 +108,7 @@ func nextTick(now time.Time) time.Time {
 // store error is logged and sets no backoff, so the next tick retries it. A finished sweep stores a snapshot in
 // Health; a read error or a cancelled sweep stores none.
 func (k *Keeper) Tick(ctx context.Context) error {
+	start := k.now()
 	vals, err := k.Store.Settings(ctx)
 	if err != nil {
 		return err
@@ -147,7 +149,7 @@ func (k *Keeper) Tick(ctx context.Context) error {
 		default:
 			if limited == nil {
 				var cancel context.CancelFunc
-				limited, cancel = context.WithTimeout(ctx, newSourcesTime)
+				limited, cancel = context.WithTimeout(ctx, min(newSourcesTime, newSourcesEnd-k.now().Sub(start)))
 				defer cancel()
 			}
 			p := k.sessions[combo]

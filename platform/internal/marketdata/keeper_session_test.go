@@ -492,18 +492,28 @@ func (s slowSource) Bars(ctx context.Context, in Instrument, _ string, _ int, _ 
 }
 func (slowSource) Quote(context.Context, Instrument) (Price, error) { return Price{}, nil }
 
-// minuteSource is oanda with a fault, so the keeper asks it in each tick. It keeps the times.
-type minuteSource struct{ at *[]string }
+// minuteSource is oanda with a fault after the time took, so the keeper asks it in each tick. It keeps the times.
+type minuteSource struct {
+	took time.Duration
+	at   *[]string
+}
 
 func (minuteSource) Info() SourceInfo                   { return SourceInfo{ID: SourceOanda} }
 func (minuteSource) Delay(string) (time.Duration, bool) { return 0, true }
 func (s minuteSource) Bars(context.Context, Instrument, string, int, time.Time) ([]Candle, error) {
 	*s.at = append(*s.at, time.Now().UTC().Format("15:04:05"))
+	time.Sleep(s.took)
 	return nil, errors.New("down")
 }
 func (minuteSource) Quote(context.Context, Instrument) (Price, error) { return Price{}, nil }
 
 func TestSlowNewSourcesNeverHoldUpOanda(t *testing.T) {
+	for _, took := range []time.Duration{0, 31 * time.Second} {
+		t.Run("oanda takes "+took.String(), func(t *testing.T) { slowNewSources(t, took) })
+	}
+}
+
+func slowNewSources(t *testing.T, took time.Duration) {
 	synctest.Test(t, func(t *testing.T) {
 		watched, slow := []string{"XAU/USD|M1"}, []string{"XAU/USD|M1"}
 		for i := range 10 {
@@ -525,7 +535,8 @@ func TestSlowNewSourcesNeverHoldUpOanda(t *testing.T) {
 		defer d.Close()
 		var ticks, asked []string
 		k := &Keeper{Store: newStore(map[string]any{"watchers": strings.Join(watched, ",")}), Log: slog.New(slog.DiscardHandler), Health: &FeedHealth{},
-			Feeds: NewFeeds(d, minuteSource{&ticks}, slowSource{SourceAlpaca, 0, &asked}, slowSource{SourceMassive, 9 * time.Second, &asked})}
+			// three answers of 9.6 s fit into 30 s, but after 31 s of oanda they would end after the next tick is due
+			Feeds: NewFeeds(d, minuteSource{took, &ticks}, slowSource{SourceAlpaca, 0, &asked}, slowSource{SourceMassive, 9600 * time.Millisecond, &asked})}
 		time.Sleep(time.Until(time.Date(2000, 1, 3, 15, 0, 0, 0, time.UTC))) // a session
 		ctx, cancel := context.WithCancel(t.Context())
 		go k.Run(ctx)
@@ -533,7 +544,7 @@ func TestSlowNewSourcesNeverHoldUpOanda(t *testing.T) {
 		for i := range 12 {
 			want = append(want, fmt.Sprintf("15:%02d:05", i))
 			time.Sleep(time.Minute)
-			if h := k.Health.Load(); h.At.Sub(h.Started) > newSourcesTime {
+			if h := k.Health.Load(); h.At.Sub(h.Started) > min(took+newSourcesTime, newSourcesEnd) {
 				t.Errorf("the sweep of %s took %s", h.Started, h.At.Sub(h.Started))
 			}
 		}

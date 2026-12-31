@@ -377,8 +377,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled `bot.bots` entry whose
   pair is not in the watcher list, and a write that removes the watched pair of an open Go paper position or of an
   enabled flat bot (`bot.enabled` without `bot.bots`).
-  The program stores no bars for a market of a [price source](#price-sources) other than `oanda`. A new watched pair, a
-  new default instrument or a bot on such a market is refused with `409` and `market_without_signals`.
+  For a market of a [price source](#price-sources) other than `oanda`, the program stores bars only for a pair that is
+  already watched. A new watched pair, a new default instrument or a bot on such a market is refused with `409` and
+  `market_without_signals`.
   [Write preconditions](docs/write-preconditions.md) holds the exact rule.
   Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
@@ -1288,8 +1289,9 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
 - The keeper serves the pairs of `oanda` first and then the watched pairs of the new sources. A pair of a new source that
   nobody watches gets no request, also when it has stored bars. When it is watched again, the keeper loads the bars since then.
   No prediction, flip message or filter call starts on such a pair.
-- All new sources together get at most 30 s per sweep. A request starts only while 10 s of them are left. The other pairs wait
-  for the next sweep, which starts with the pair that has waited longest. A pair that waits keeps its last state in health.
+- All new sources together get at most 30 s per sweep. After a slow part of `oanda` they get less, so their time ends 5 s
+  before the next sweep is due. A request starts only while 10 s of this time are left. The other pairs wait for the next
+  sweep, which starts with the pair that has waited longest. A pair that waits keeps its last state in health.
 - `settings.NoSignals` names the markets of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
   new default pair and a bot on them with `settings.ErrNoSignals`. This covers the settings routes and the cards of the
   copilot, and the Settings page shows the text. The market page offers no signal alerts, no agent and no prediction there,
@@ -1328,7 +1330,9 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   differ by the same factor within 0.5%, and this factor is more than 1% away from 1. It has also changed when the factor of each
   common bar is 1.4 or more, or when each one is 1/1.4 or less. These factors can differ, because a source rounds the prices of
   a split to cents. This second rule also holds for one common bar. The keeper then stores nothing of this pair, and
-  `feed_unreachable` names it. To recover, remove the instrument in Settings and add it again.
+  `feed_unreachable` names it. To recover, remove the instrument in Settings and add it again. This works only when the removal
+  also deletes the stored bars. "Remove" does not delete them yet. The slice `remove` of
+  [issue 794](https://github.com/mfittko/market-signals/issues/794) adds this before a pair can be watched.
 - When the running session opens at 1.4 times the close before it or more, or at 1/1.4 of it or less, a split can be missing in
   the older bars of the source. The keeper then stores nothing before the end of this session, and the pair becomes stale. After
   the end, it stores all bars unless the source has changed its older bars. A correction of one bar, a dividend and a smaller
@@ -1529,8 +1533,8 @@ in another tab can overwrite this entry. To see the instrument then, clear the b
 press "Show all instruments" there.
 
 "Remove" beside an instrument deletes it after a dialog, also a first fund, also without a key and during a fault. Its page
-and its price then answer 404. The program stores no bars, signals or agents of such an instrument, so nothing else is
-deleted. A chat of the instrument stays in the store. "Add first funds" brings a removed first fund back.
+and its price then answer 404. The program has no signals or agents of such an instrument. Stored bars of a watched pair and
+a chat of the instrument stay in the store. "Add first funds" brings a removed first fund back.
 
 The routes need the login when one is configured, and no operator token. No token is needed, because they move no money.
 

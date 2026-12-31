@@ -845,6 +845,7 @@ func TestLiveNamesAFailedLoadAndTriesAgain(t *testing.T) {
 		{"another pair fails", &marketdata.FeedSnapshot{Failing: []string{"WTICO/USD|M1"}, Stale: []string{"XAU/USD|M5"}}, nil},
 		{"the pair fails", &marketdata.FeedSnapshot{Failing: []string{"WTICO/USD|M5"}}, "check the keeper in health"},
 		{"the pair is stale", &marketdata.FeedSnapshot{Stale: []string{"WTICO/USD|M5"}}, "check the keeper in health"},
+		{"the price basis of the pair has changed", &marketdata.FeedSnapshot{Changed: []string{"WTICO/USD|M5"}}, "check the keeper in health"},
 	} {
 		if tc.snap != nil {
 			feed.Store(*tc.snap)
