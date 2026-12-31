@@ -1630,7 +1630,8 @@ trade belongs to the version in the snapshot of the bot decision that opened it.
 unlinked trade stays unattributed. The select `Instrument and timeframe` picks the instrument and timeframe of the
 cards below it, and the page address keeps the choice. These cards are `Baselines`, `Bot decisions`,
 `Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
-show Go proposals alongside halts and resets.
+show Go proposals alongside halts and resets. When the ledger refused a decision, its entry shows the stored reason
+after `Not carried out:`, for example `max 3 concurrent positions`.
 
 The card `Agents against the paper bots` shows how each agent compares with the paper bot and which threshold it does
 not meet. It covers all instruments and compares technical behavior only. `GET /api/v1/evaluation/shadow` computes it on
