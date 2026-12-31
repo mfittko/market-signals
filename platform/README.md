@@ -335,11 +335,41 @@ Each change of a console page meets this standard, phones that are held sideways
 
 A landscape phone is a screen that is at most 500 px high and at least 560 px wide. These places hold the
 limits: the media query for landscape phones near the end of `web/app/globals.css`, the query of the login page (`.login`)
-in the same file, the query of the bot table in the same file (only the height), the query of `.chart-wait` and the
-bot table in the block for wide screens in the same file (only the height), `landscapeHeight` in
-`web/components/EquityChart.tsx`, and the query in `tap` in `web/app/strategies/page.tsx`. The copilot repeats only the
-height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in `web/app/globals.css`, and in the
-query for `.copilot-button` in `web/app/designs.css`.
+in the same file, the query of the bot table in the same file (only the height), the query of `.split-side` in the same
+file (only the height), the query of `.chart-wait` and the bot table in the block for wide screens in the same file (only
+the height), `landscapeHeight` in `web/components/EquityChart.tsx`, and the query in `tap` in `web/app/strategies/page.tsx`.
+The copilot repeats only the height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in
+`web/app/globals.css`, and in the query for `.copilot-button` in `web/app/designs.css`.
+
+## The Desk "Split"
+
+"Desk" in Settings, tab "Theme", chooses between the Desk with tiles, "Standard", and a Desk with categories and one list,
+"Split (in test)". The browser keeps the choice as `ms-desk` with the value `split`. Without this value, or with blocked
+storage, the Desk with tiles shows. `web/components/DeskSplit.tsx` draws the list from the reads of `web/app/page.tsx`, and
+`web/lib/desk-order.ts` holds its order, groups, short names and search.
+
+"All instruments" shows each instrument once, in the first section that fits:
+
+1. "Needs you": an open paper position, an agent position that needs attention, "Price data stopped", a paused bot.
+2. "New signals, last hour", the newest first. A signal is new for one hour after the start of its bar, whatever its verdict.
+3. "Your instruments": the favourites in their order, then the others with a bot or an active agent.
+4. One section for each category. Its heading also counts the instruments of the category that stand above it.
+
+- When more than three instruments have only "Price data stopped" as a reason, they stay in their other sections, and one line in
+  "Needs you" stands for all of them.
+- A position whose instrument is not in the list stands in "Needs you" with a link of its own.
+- "Nothing needs you." shows only when the last reads of the instruments, the health, both kinds of positions and the bots
+  were good, the connection is there and the system status has no fault. After a failed read of the health, the last known
+  price faults stay.
+- The box "Mine" limits each category to the favourites and to instruments with a bot, an active agent, an open paper
+  position or an agent position that needs attention. For the copilot it is the filter "Only with a bot or agent".
+- A search covers all instruments, also by category and group, and Enter opens the first match.
+- An OANDA price or an Alpaca trade that is more than 15 minutes old is grey and shows its weekday and time.
+- From 1180 px of page width, without the copilot, the categories stand beside the list. A narrower page has a select. Below
+  700 px each row has two lines.
+
+A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
+`config/candle-symbols.json`.
 
 ## Import the legacy history
 
@@ -1493,9 +1523,8 @@ To see the first funds:
 2. Connect the test account under **Settings → Providers**.
 3. Press "Add first funds" in the card "Alpaca prices". This adds SPY, QQQ, GLD and USO as `ALP/SPY`, `ALP/QQQ`, `ALP/GLD` and
    `ALP/USO`. Nothing is added without this click. The button goes away when all four funds are there.
-4. Open a fund by its link in the card. To see the funds on the Desk, clear the box "Only with a bot or agent" there, and choose
-   the market "all" or "funds". The search box "Find an instrument" on the Desk also finds a fund, with any choice of the
-   filters.
+4. Open a fund by its link in the card. To see a fund on the Desk, enter its ticker in the box
+   "Find an instrument" there. The search finds it with any choice of the filters.
 
 A fund has a chart in M1, M5, M15 and M30 and a price. From a Desk tile, the page opens with the
 timeframe of the tile. In all other cases, and when the fund does not have this timeframe, it opens with M5. The buttons
@@ -1506,8 +1535,8 @@ The price `mid` of an Alpaca instrument is always the last trade, and `time` is 
 `spread` come from the newest quote, so the page shows a wide spread beside the price. They are `null` when a side is missing
 or the bid is above the ask. An answer without a trade is a `bad_answer`. When the last trade is older than 15 minutes during
 the session, the Desk shows the price in grey with the weekday and time of the trade, and the page says for example
-"last trade Wed 21:58" in place of "live · updated". For each other price, the tooltip on the Desk says "Live price" with
-the time of the price.
+"last trade Wed 21:58" in place of "live · updated". With "Split", an OANDA price that is more than 15 minutes old is also
+grey with its weekday and time. For each other price, the tooltip on the Desk says "Live price" with the time of the price.
 
 | Route | Answer |
 |---|---|
@@ -1550,9 +1579,10 @@ It asks for the key ID and the secret, sends up to 19 requests and stores nothin
 While the source works, the card "Alpaca prices" has the field "Ticker". Enter for example AAPL and press "Find". A dialog
 shows the ticker, the name and the exchange. "Add" stores the instrument, and nothing is stored before. The new instrument
 has the same charts and the same price as the first funds, and it has no signals, bots, agents, predictions or alert rules.
-The card also writes it into the favourites of the Desk in this browser, so the Desk shows it with each filter. An open Desk
-in another tab can overwrite this entry. To see the instrument then, clear the box "Only with a bot or agent" on the Desk or
-press "Show all instruments" there.
+The card also writes it into the favourites of the Desk in this browser, so the Desk "Standard" shows it with each filter.
+"Split" shows it under "All instruments" and under its category "US stocks" or "Funds", also with "Mine". An open Desk in
+another tab can overwrite this entry. To see the instrument then, enter its ticker in the box "Find an instrument" on the
+Desk.
 
 "Remove" beside an instrument deletes it after a dialog, also a first fund, also without a key and during a fault. Its page
 and its price then answer 404. "Add first funds" brings a removed first fund back. The removal has three steps:
@@ -1606,7 +1636,7 @@ window in M1 per minute, which is 7 requests. The 20 instruments together need 1
 minute, which has one more window for each. The free plan of Alpaca allows 200.
 
 A name with the word ETF, ETN or Fund puts the instrument into the market "funds" of the Desk, and each other one stands
-under "stocks". When a company changes its ticker, its instrument shows no price any more, or later the prices of another
+under "stocks", or "US stocks" with "Split". When a company changes its ticker, its instrument shows no price any more, or later the prices of another
 company that gets the old ticker. Remove the instrument and add it again with the new ticker.
 
 ## Candle keeper

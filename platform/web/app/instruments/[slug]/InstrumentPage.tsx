@@ -38,7 +38,7 @@ const BOT_SETTINGS = '/settings#bots';
 
 // The bots of the instrument in all timeframes. Each poll of the page reads them again.
 function ActiveBot({ detail }: { detail: InstrumentDetail }) {
-  const grans = useActiveBots(detail)?.get(detail.symbol);
+  const grans = useActiveBots(detail).bots?.get(detail.symbol);
   return grans && <Link href={BOT_SETTINGS} className="chips"><BotBadge grans={grans} /></Link>;
 }
 

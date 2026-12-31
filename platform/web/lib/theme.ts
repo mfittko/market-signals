@@ -1,6 +1,6 @@
-// The look of this browser: its colours and its design. Without a choice, globals.css follows the mode of the device and
-// shows its own design, which has the name Standard. designs.css holds the other designs.
-export const LOOKS = { theme: ['light', 'dark'], design: ['ledger', 'grid', 'signpost'] };
+// The look of this browser: its colours, its design and its Desk. Without a choice, globals.css follows the mode of the device
+// and shows its own design, which has the name Standard. designs.css holds the other designs, and DeskSplit.tsx the other Desk.
+export const LOOKS = { theme: ['light', 'dark'], design: ['ledger', 'grid', 'signpost'], desk: ['split'] };
 export type Look = keyof typeof LOOKS;
 const keyOf = (look: Look) => `ms-${look}`;
 
