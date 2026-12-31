@@ -953,7 +953,8 @@ filters of the page. The tool stores nothing, and no code presses Save (`interna
 
 - `values` in the map holds the closed lists that never change. The markets, the instruments of the Runs page and the pairs
   of the Evaluation page come from the database. A number passes the check of its setting. The strategy text has at most
-  32,768 bytes. `filterMaxCompletionTokens`, `NEWSAPI_AI_MODE` and `GNEWS_MODE` stay out of the map, because they change paid calls.
+  32,768 bytes. `filterMaxCompletionTokens` stays out of the map, because it changes paid calls. `NEWSAPI_AI_MODE` and
+  `GNEWS_MODE` stay out of it, because they have no effect until paid news returns.
 - The server checks all fields before it sends one event, `{"type":"fill","label":...,"fields":[{"field":...,"value":...}]}`.
   A refusal names the valid names or values, or the page to open first, and the model can call again. The tool result does
   not tell whether the console filled in the fields.
@@ -1746,8 +1747,8 @@ api ticks it one minute after the previous tick returned.
   waits for the first store only, so later items are there for the next question.
 - A read asks Google News (`when:`) and GDELT (`timespan`) for the time since their last good read of the instrument plus 1
   hour, rounded up to hours. After a restart, or when that is more than 12 hours, it asks for 12 hours. A failed read or
-  store does not move this time. The other feeds always give their complete list, and the read drops their items that are
-  older than the same time plus 1 hour. Undated items stay.
+  store does not move this time. The other feeds always give their complete list. The read stores their undated items and
+  those of the last 12 hours, unless the link is stored for the instrument, or the headline with a time in the last 12 hours.
 - A read takes at most 10 items of each source, and each of its two stores takes at most 30. The items above these limits are
   not stored, and a later read finds them only while they are in its window.
 - A stop of the api ends the running reads, and the poller waits for them. A question that stops does not end its read.

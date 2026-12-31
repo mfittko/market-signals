@@ -33,7 +33,7 @@ type ToolGateway struct {
 	View       Thread
 	Prediction *prediction.Service
 	Articles   func(ctx context.Context, hours, maxItems int) (string, error)
-	Sentinel   func(ctx context.Context, instrument string, hours, maxItems int) ([]byte, error) // a news.Feed; it can have more items
+	Sentinel   func(ctx context.Context, instrument string, hours int) ([]byte, error) // a news.Feed with all items of the period
 	Archive    func(ctx context.Context) ([]byte, error)
 	Rates      func(ctx context.Context, requestURL string) ([]byte, error)
 	Progress   func(name, state string) error
@@ -110,7 +110,8 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 		def("fxempire_articles", "Recent FXEmpire news for tracked instruments.",
 			map[string]any{"hours": limit(72, 12), "maxItems": limit(20, 6)}),
 		def("sentinel_news", "The latest news of free sources and the stored news of the last hours, with escalation flags. Defaults to the instrument of the current chart. Without a chart, name one. "+
-			"missing names each source without a new answer, and leftOut counts the other news of the period.",
+			"missing names each source without a new answer. The answer does not wait for GDELT, so GDELT is in missing only when its last finished read failed. "+
+			"leftOut counts the other news of the period.",
 			map[string]any{"instrument": text, "hours": limit(336, 12), "maxItems": limit(30, 15),
 				"about": map[string]string{"type": "string", "description": "At most 10 words of the question, as Hormuz tanker. News with these words come before other older news."}}),
 		def("truthsocial_posts", "Recent Trump Truth Social posts.", map[string]any{"hours": limit(336, 24)}),
@@ -363,8 +364,7 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 		if !domain.InstrumentShape.MatchString(instrument) {
 			return "", refusal{errors.New("name an instrument")}
 		}
-		maxItems := articleLimit(a["maxItems"], 30, 15)
-		data, err := g.Sentinel(ctx, instrument, articleLimit(a["hours"], 336, 12), maxItems)
+		data, err := g.Sentinel(ctx, instrument, articleLimit(a["hours"], 336, 12))
 		if err != nil {
 			return "", err
 		}
@@ -373,7 +373,7 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 			return "", errUnavailable
 		}
 		about, _ := a["about"].(string)
-		result = feed.Choose(about, maxItems)
+		result = feed.Choose(about, articleLimit(a["maxItems"], 30, 15))
 	case "truthsocial_posts":
 		if g.Archive == nil {
 			return "", errUnavailable

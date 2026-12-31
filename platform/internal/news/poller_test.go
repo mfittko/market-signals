@@ -1,6 +1,7 @@
 package news
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -376,13 +377,24 @@ func TestAQuestionThatStopsDoesNotStopTheRead(t *testing.T) {
 
 func TestAllReadsKeepTheGapOfGDELT(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		q := newQuestions(t, func(*http.Request, string) (time.Duration, bool) { return 0, true })
-		poll := q.start("A/USD")
+		q := newQuestions(t, func(_ *http.Request, source string) (time.Duration, bool) {
+			return map[string]time.Duration{"gdelt": 12 * time.Second}[source], true
+		})
+		q.DB = testutil.DB(t)
+		if _, _, err := settings.Write(t.Context(), q.DB, settings.FromAPI, map[string]any{"watchers": "A/USD"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		ticked := make(chan error, 1)
+		go func() { ticked <- q.Tick(t.Context()) }()
 		synctest.Wait()
 		q.ask(t, "B/USD")
-		synctest.Wait()
 		q.ask(t, "C/USD")
-		<-poll.done
+		if len(ticked) != 0 {
+			t.Error("the tick ended before the questions")
+		}
+		if err := <-ticked; err != nil {
+			t.Error(err)
+		}
 		time.Sleep(20 * time.Second)
 		if q.count("gdelt") != 3 || q.count("gdelt at 0") != 1 || q.count("gdelt at 5") != 1 || q.count("gdelt at 10") != 1 {
 			t.Errorf("requests %q, want GDELT after 0, 5 and 10 seconds", q.asked)
@@ -395,13 +407,14 @@ func TestAStopEndsTheReadsAndNothingIsStoredLater(t *testing.T) {
 		q := newQuestions(t, func(_ *http.Request, source string) (time.Duration, bool) {
 			return map[string]time.Duration{"yahoo": 10 * time.Second, "gdelt": 10 * time.Second}[source], true
 		})
+		var log bytes.Buffer
+		q.DB, q.Log = testutil.DB(t), slog.New(slog.NewTextHandler(&log, nil))
 		var closed atomic.Bool
-		save := q.save
 		q.save = func(ctx context.Context, instrument string, items []Item, at time.Time, last bool) error {
-			if closed.Load() {
+			if closed.Load() { // the log is silent about an error after the stop
 				t.Error("a store after the end of Run")
 			}
-			return save(ctx, instrument, items, at, last)
+			return q.put(ctx, instrument, items, at, last)
 		}
 		ctx, stop := context.WithCancel(t.Context())
 		returned := make(chan struct{})
@@ -418,12 +431,22 @@ func TestAStopEndsTheReadsAndNothingIsStoredLater(t *testing.T) {
 		if took := time.Since(start); took != 0 {
 			t.Errorf("Run returned after %v", took)
 		}
+		if got := rows(t, q.DB, "A/USD"); len(got) != 3 {
+			t.Errorf("rows %q, want the items of the 3 sources that answered", got)
+		}
+		if err := q.DB.Close(); err != nil {
+			t.Error(err)
+		}
 		if missing, _ := q.ask(t, "A/USD"); !strings.Contains(missing, "yahoo") {
 			t.Errorf("after the stop %q is missing", missing)
 		}
 		time.Sleep(time.Minute)
 		if n := q.count(""); n != asked {
 			t.Errorf("%d requests after the stop", n-asked)
+		}
+		synctest.Wait()
+		if log.Len() != 0 {
+			t.Errorf("log %s", log.String())
 		}
 	})
 }
@@ -476,6 +499,40 @@ func TestAReadAfterACrashBetweenTwoStores(t *testing.T) {
 	}
 	if _, asks := f.requests(); len(asks) != 2 {
 		t.Errorf("asked %q, want a second read", asks)
+	}
+}
+
+func TestTheSecondReadStoresLateItemsWithoutCopies(t *testing.T) {
+	d := testutil.DB(t)
+	item := func(title, link string, age time.Duration) string {
+		return fmt.Sprintf(`<item><title>%s</title><link>https://n.example/%s</link><pubDate>%s</pubDate></item>`, title, link, pollNow.Add(-age).Format(time.RFC1123Z))
+	}
+	var second atomic.Bool
+	s := sources(t, func(source string, w http.ResponseWriter, _ *http.Request) {
+		if source == "google-news" && !second.Load() {
+			fmt.Fprint(w, "<rss>"+item("Oil rises - Reuters", "a", time.Hour)+"</rss>")
+		} else if source == "yahoo" && second.Load() {
+			fmt.Fprint(w, "<rss>"+item("Oil rises", "copy", time.Hour)+item("Late story", "c", 3*time.Hour)+item("Daily report", "d", time.Hour)+"</rss>")
+		}
+	})
+	now := pollNow
+	s.Now = func() time.Time { return now }
+	p := &Poller{DB: d, Sources: s, Queries: map[string]Query{"A/USD": {Query: "oil", YahooSymbol: "CL=F"}}, Log: slog.New(slog.DiscardHandler),
+		Now: s.Now, run: t.Context()}
+	if _, err := Store(t.Context(), d, "A/USD", []Item{{Source: "yahoo", Title: "Daily report", URL: "https://n.example/b", Time: pollNow.Add(-13 * time.Hour)}}, pollNow); err != nil {
+		t.Fatal(err)
+	}
+	<-p.start("A/USD").done
+	now = pollNow.Add(9 * time.Minute)
+	second.Store(true)
+	<-p.start("A/USD").done
+	var got []string
+	for _, row := range rows(t, d, "A/USD") {
+		got = append(got, strings.Join(strings.Split(row, "|")[:2], "|"))
+	}
+	want := []string{"google-news|Oil rises - Reuters", "yahoo|Daily report", "yahoo|Late story", "yahoo|Daily report", "poll-marker|poll marker: A/USD"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("rows %q, want %q", got, want)
 	}
 }
 

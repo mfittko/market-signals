@@ -576,7 +576,7 @@ func slowTools(wait func(ctx context.Context, name string) error) *ToolGateway {
 		Articles: func(ctx context.Context, _, _ int) (string, error) {
 			return "articles", wait(ctx, "fxempire_articles")
 		},
-		Sentinel: func(ctx context.Context, instrument string, _, _ int) ([]byte, error) {
+		Sentinel: func(ctx context.Context, instrument string, _ int) ([]byte, error) {
 			return []byte(`{"items":[{"title":"marked headline of ` + instrument + `"}]}`), wait(ctx, "sentinel_news "+instrument)
 		},
 		Rates: func(ctx context.Context, _ string) ([]byte, error) {

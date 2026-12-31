@@ -82,7 +82,7 @@ func TestToolPredictionAndDrafts(t *testing.T) {
 func TestToolsWithoutChartNameTheMissingInstrument(t *testing.T) {
 	g := predictionGateway(t)
 	g.View = Thread{}
-	g.Sentinel = func(context.Context, string, int, int) ([]byte, error) { t.Error("read the news"); return nil, nil }
+	g.Sentinel = func(context.Context, string, int) ([]byte, error) { t.Error("read the news"); return nil, nil }
 	const chart = "name an instrument and a granularity"
 	for _, tc := range [][3]string{
 		{"sentinel_news", "{}", "name an instrument"},
@@ -116,9 +116,9 @@ func TestToolNewsAndRates(t *testing.T) {
 			}
 			return articles, nil
 		},
-		Sentinel: func(ctx context.Context, instrument string, hours, maxItems int) ([]byte, error) {
+		Sentinel: func(ctx context.Context, instrument string, hours int) ([]byte, error) {
 			if instrument != "WTICO/USD" || hours != 12 && hours != 336 {
-				t.Fatalf("sentinel: %s %d %d", instrument, hours, maxItems)
+				t.Fatalf("sentinel: %s %d", instrument, hours)
 			}
 			return []byte(`{"items":[` + older + alert + `,"rejected":true}],"query":"(oil)","lastRead":"2026-01-01T01:00:00Z","missing":["yahoo"]}`), nil
 		},
@@ -142,6 +142,9 @@ func TestToolNewsAndRates(t *testing.T) {
 	for _, def := range g.Defs() {
 		if data, _ := json.Marshal(def); def.Name == "sentinel_news" && regexp.MustCompile(`(?i)paid|newsapi|gnews`).MatchString(string(data)+out) {
 			t.Errorf("%s promises paid news", data)
+		}
+		if def.Name == "sentinel_news" && !strings.Contains(def.Description, "GDELT is in missing only when its last finished read failed") {
+			t.Errorf("%q does not say when GDELT is missing", def.Description)
 		}
 	}
 	checkTool(t, g, "live_rates", `{"market":"commodities","slugs":"gold,,silver"}`,
@@ -348,9 +351,9 @@ func TestToolRejectsBadInputAndHidesProviderErrors(t *testing.T) {
 	bad := errors.New("private upstream error")
 	g := &ToolGateway{
 		View: Thread{Instrument: new("EUR/USD")},
-		Sentinel: func(ctx context.Context, instrument string, hours, maxItems int) ([]byte, error) {
-			if instrument != "EUR/USD" || hours != 72 || maxItems != 30 {
-				t.Fatal(instrument, hours, maxItems)
+		Sentinel: func(ctx context.Context, instrument string, hours int) ([]byte, error) {
+			if instrument != "EUR/USD" || hours != 72 {
+				t.Fatal(instrument, hours)
 			}
 			return nil, bad
 		},
@@ -380,7 +383,7 @@ func TestToolRejectsBadInputAndHidesProviderErrors(t *testing.T) {
 	reject("live_rates", `{"market":"indices","slugs":"a&b"}`)
 	reject("live_rates", `{"market":"indices","slugs":",,"}`)
 	g.Archive = func(context.Context) ([]byte, error) { return []byte("{"), nil }
-	g.Sentinel = func(context.Context, string, int, int) ([]byte, error) { return []byte("{}"), nil }
+	g.Sentinel = func(context.Context, string, int) ([]byte, error) { return []byte("{}"), nil }
 	g.Rates = func(context.Context, string) ([]byte, error) { return []byte("["), nil }
 	reject("truthsocial_posts", "{}")
 	reject("sentinel_news", "{}")

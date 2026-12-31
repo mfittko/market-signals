@@ -63,8 +63,8 @@ func chatTools(client *http.Client) *chat.ToolGateway {
 }
 
 // sentinelNews reads the news of p. The tool chooses the items, because only it has the words of the question.
-func sentinelNews(p *news.Poller) func(context.Context, string, int, int) ([]byte, error) {
-	return func(ctx context.Context, instrument string, hours, _ int) ([]byte, error) {
+func sentinelNews(p *news.Poller) func(context.Context, string, int) ([]byte, error) {
+	return func(ctx context.Context, instrument string, hours int) ([]byte, error) {
 		if len(p.Queries) == 0 {
 			return nil, chat.Refuse("no news: the list of the news queries did not load at the start of the api")
 		}

@@ -142,12 +142,40 @@ func (p *Poller) fetch(ctx context.Context, instrument string, r *read) {
 	close(r.done)
 }
 
-// put stores the items, and after the last ones the poll marker.
+// put stores the items, and after the last ones the poll marker. The feeds without a window give their items again in each
+// read, so it leaves out their copies of a stored headline, which can have another link.
 func (p *Poller) put(ctx context.Context, instrument string, items []Item, at time.Time, last bool) error {
+	stored, err := p.headlines(ctx, instrument, at.Add(-window))
+	if err != nil {
+		return err
+	}
+	items = slices.DeleteFunc(slices.Clone(items), func(it Item) bool { // Fetch still uses its slice
+		return it.Source != "google-news" && it.Source != "gdelt" && stored[normTitle(it.Title)]
+	})
 	if _, err := Store(ctx, p.DB, instrument, items, at); err != nil || !last {
 		return err
 	}
 	return marker(ctx, p.DB, instrument, at)
+}
+
+// headlines are the normalized titles of the stored items of instrument with a time since start.
+func (p *Poller) headlines(ctx context.Context, instrument string, start time.Time) (map[string]bool, error) {
+	rows, err := p.DB.QueryContext(ctx, `SELECT title FROM news WHERE instrument = ? AND time >= ?`, instrument, db.TS(start))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	stored := map[string]bool{}
+	for rows.Next() {
+		var title string
+		if err := rows.Scan(&title); err != nil {
+			return nil, err
+		}
+		if title = normTitle(title); title != "" { // as in merge, a title without a letter or digit is no copy
+			stored[title] = true
+		}
+	}
+	return stored, rows.Err()
 }
 
 // Headline is one stored item in an answer.
