@@ -235,6 +235,90 @@ func TestInstrumentChangeUnderAFallbackWatchedBotIsRefused(t *testing.T) {
 	}
 }
 
+func TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot(t *testing.T) {
+	if !strings.Contains(settings.ErrNoSignals.Error(), "The chart and the price work without them.") {
+		t.Error("the refusal names no recovery")
+	}
+	bots := func(pair string, entry map[string]any) map[string]any {
+		return map[string]any{"bots": map[string]any{pair: entry}}
+	}
+	off, on := map[string]any{"enabled": false}, map[string]any{"enabled": true}
+	flat := func(enabled bool, watchers string) map[string]any {
+		return map[string]any{"bot": map[string]any{"enabled": enabled, "watchers": watchers}}
+	}
+	pool, ctx := testutil.DB(t), t.Context()
+	write := func(patch map[string]any) error {
+		_, _, err := settings.Write(ctx, pool, settings.FromAPI, patch, nil)
+		return err
+	}
+	if err := write(map[string]any{"watchers": "WTICO/USD|M5"}); err != nil {
+		t.Fatal(err)
+	}
+	before := load(t, pool)
+	for name, patch := range map[string]map[string]any{
+		"a watched pair":              {"watchers": "WTICO/USD|M5, ALP/SPY|M5"},
+		"a pair of all exchanges":     {"watchers": "ALA/SPY|M5"},
+		"small letters and spaces":    {"watchers": "WTICO/USD|M5, alp / spy"},
+		"a bot that is off":           {"bot": bots("ALP/SPY|M5", off)},
+		"a bot that is on":            {"bot": bots("ALA/SPY|M5", on), "watchers": "ALA/SPY|M5"},
+		"a flat bot":                  {"bot": map[string]any{"enabled": true, "watchers": "ALP/SPY|M5"}},
+		"the default pair":            {"instrument": "ALP/SPY", "watchers": ""},
+		"the default beside watchers": {"instrument": "ALP/SPY"},
+	} {
+		if err := write(patch); !errors.Is(err, settings.ErrNoSignals) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if after := load(t, pool); !reflect.DeepEqual(after, before) {
+		t.Errorf("stored %+v, was %+v", after, before)
+	}
+
+	// the entries of an older store block no other change, and they can be removed or switched off
+	testutil.StoreSettings(t, pool, map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5", "bot": bots("ALP/SPY|M5", on)})
+	for _, step := range []struct {
+		patch map[string]any
+		want  error
+	}{
+		{map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5,XAU/USD|M5"}, nil},
+		{map[string]any{"bot": bots("ALP/SPY|M5", map[string]any{"enabled": true, "allocationPct": 5.0})}, settings.ErrNoSignals},
+		{map[string]any{"bot": bots("ALP/SPY|M5", off)}, nil},
+		{map[string]any{"bot": bots("ALP/SPY|M5", on)}, settings.ErrNoSignals},
+		// a flat bot with an empty list trades every watched pair
+		{flat(true, ""), settings.ErrNoSignals},
+		{flat(true, "WTICO/USD|M5"), nil},
+		{flat(true, " "), settings.ErrNoSignals},
+		{flat(false, ""), nil},
+		{flat(true, ""), settings.ErrNoSignals},
+		{map[string]any{"bot": nil}, nil},
+		{map[string]any{"bot": map[string]any{"enabled": true}}, settings.ErrNoSignals},
+		{map[string]any{"watchers": "WTICO/USD|M5"}, nil},
+		{flat(true, ""), nil},
+		{map[string]any{"bot": nil}, nil},
+		{map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5"}, settings.ErrNoSignals},
+	} {
+		if err := write(step.patch); !errors.Is(err, step.want) {
+			t.Errorf("%v: %v, want %v", step.patch, err, step.want)
+		}
+	}
+
+	// a flat bot of an older store that names a fund
+	for _, was := range []bool{true, false} {
+		testutil.StoreSettings(t, pool, flat(was, "WTICO/USD|M5,ALP/SPY|M5"))
+		more := flat(true, "WTICO/USD|M5,ALP/SPY|M5")
+		more["bot"].(map[string]any)["riskPct"] = 2.0
+		want := settings.ErrNoSignals
+		if was { // a bot that is on already can change its other fields
+			want = nil
+		}
+		if err := write(more); !errors.Is(err, want) {
+			t.Errorf("a flat bot that was on %t: %v, want %v", was, err, want)
+		}
+		if err := write(flat(false, "WTICO/USD|M5,ALP/SPY|M5")); err != nil {
+			t.Errorf("switching a flat bot off: %v", err)
+		}
+	}
+}
+
 func TestThePairOfAnEnabledFlatBotStaysWatched(t *testing.T) {
 	flat := func(watchers any) map[string]any { return map[string]any{"enabled": true, "watchers": watchers} }
 	with := func(bots any) map[string]any { return map[string]any{"enabled": true, "bots": bots} }

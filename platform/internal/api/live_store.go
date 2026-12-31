@@ -56,6 +56,7 @@ type tailEntry struct {
 	page    time.Time     // until when the last read serves the market pages; zero before the first
 	reading chan struct{} // closed when the running read ends; nil without one
 	late    time.Time     // the due time of the last answer that missed its newest bar; zero before the first
+	err     error         // the fault of the last read; nil after a good one
 }
 
 func (c *tailCache) clock() time.Time {
@@ -141,8 +142,9 @@ func (c *tailCache) read(ctx context.Context, e *tailEntry, instrument, granular
 }
 
 // getNew is get and getTile for a pair of a new source. The read runs apart from the caller, who waits at most
-// newSourceWait and then gets the bars of the last good read, if any. The next poll gets the result.
-func (c *tailCache) getNew(ctx context.Context, instrument, granularity string, tile bool) []marketdata.Candle {
+// newSourceWait and then gets the bars of the last good read, if any. The next poll gets the result. Without bars, the
+// error is errLoading while the read goes on, and else marketdata.ErrNoTimeframe or errNotLoaded.
+func (c *tailCache) getNew(ctx context.Context, instrument, granularity string, tile bool) ([]marketdata.Candle, error) {
 	e := c.entry(instrument, granularity)
 	e.mu.Lock()
 	until := e.page
@@ -151,7 +153,7 @@ func (c *tailCache) getNew(ctx context.Context, instrument, granularity string, 
 	}
 	if c.clock().Before(until) {
 		defer e.mu.Unlock()
-		return e.bars
+		return e.window(instrument, granularity)
 	}
 	if e.reading == nil {
 		e.reading = make(chan struct{})
@@ -166,7 +168,20 @@ func (c *tailCache) getNew(ctx context.Context, instrument, granularity string, 
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.bars
+	return e.window(instrument, granularity)
+}
+
+// window is the answer of getNew. The caller holds mu.
+func (e *tailEntry) window(instrument, granularity string) ([]marketdata.Candle, error) {
+	switch {
+	case e.bars != nil:
+		return e.bars, nil
+	case e.reading != nil:
+		return nil, fmt.Errorf("the candles of %s %s %w", instrument, granularity, errLoading)
+	case errors.Is(e.err, marketdata.ErrNoTimeframe):
+		return nil, e.err
+	}
+	return nil, notLoaded(instrument, granularity)
 }
 
 // readNew fills e from a new source. A good read serves until the next bar is due by the calendar. An answer without a
@@ -175,12 +190,14 @@ func (c *tailCache) getNew(ctx context.Context, instrument, granularity string, 
 func (c *tailCache) readNew(e *tailEntry, instrument, granularity string) {
 	c.others <- struct{}{}
 	defer func() { <-c.others }()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// as long as a request to a new source, which can wait for the requests of other pairs
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// tileDelay late, so the source had the time to close the newest bar that the read expects
 	bars, due, late, err := c.feeds.Window(ctx, c.clock().Add(-tileDelay), instrument, granularity, c.count)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.err = err
 	if err != nil || len(bars) == 0 {
 		now := c.clock()
 		e.page, e.tile = now.Add(tailTTL), now.Add(tileFailTTL)
@@ -239,6 +256,13 @@ func splitBars(bars []marketdata.Candle, last time.Time) ([]marketdata.Candle, *
 // errNotLoaded marks a pair for which neither the store nor the provider gives a complete bar.
 var errNotLoaded = errors.New("could not be loaded")
 
+// errLoading marks a pair of a new source whose first window is still read.
+var errLoading = errors.New("are still loading")
+
+func notLoaded(symbol, gran string) error {
+	return fmt.Errorf("the candles of %s %s %w", symbol, gran, errNotLoaded)
+}
+
 // liveFromStore answers the live window from the store. For a pair without fresh stored bars it reads the window from
 // the provider and stores nothing, because the keeper refreshes every stored pair. tile applies the read rule and the
 // limit of the Desk tiles to that window.
@@ -255,17 +279,21 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, tile bo
 		return nil, marketdata.Stale(symbol, gran)
 	default:
 		source = "provider"
-		get := s.windows.get
+		var bars []marketdata.Candle
+		var err error
 		switch {
 		case marketdata.IsNewSource(symbol):
-			get = func(ctx context.Context, symbol, gran string) []marketdata.Candle {
-				return s.windows.getNew(ctx, symbol, gran, tile)
-			}
+			bars, err = s.windows.getNew(ctx, symbol, gran, tile)
 		case tile:
-			get = s.windows.getTile
+			bars = s.windows.getTile(ctx, symbol, gran)
+		default:
+			bars = s.windows.get(ctx, symbol, gran)
 		}
-		if stored, forming = splitBars(get(ctx, symbol, gran), time.Time{}); stored == nil {
-			return nil, fmt.Errorf("the candles of %s %s %w", symbol, gran, errNotLoaded)
+		if err != nil {
+			return nil, err
+		}
+		if stored, forming = splitBars(bars, time.Time{}); stored == nil {
+			return nil, notLoaded(symbol, gran)
 		}
 	}
 	done := append(slices.Clip(stored), merged...)

@@ -18,7 +18,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -85,9 +84,7 @@ func TestEveryReaderAsksOnlyTheSourceOfTheInstrument(t *testing.T) {
 			if _, err := marketdata.Upsert(t.Context(), st.DB, c.symbol, "M5", closedBars(500, 5*time.Minute, 300, testNow().Add(-6*time.Minute))); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"watchers": c.symbol + "|M30"}, nil); err != nil {
-				t.Fatal(err)
-			}
+			testutil.StoreSettings(t, st.DB, map[string]any{"watchers": c.symbol + "|M30"})
 			var oanda atomic.Int32
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				oanda.Add(1)

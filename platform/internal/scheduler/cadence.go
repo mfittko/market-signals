@@ -94,10 +94,14 @@ func Watched(vals map[string]any, gran string) []string {
 	return slices.Sorted(maps.Keys(set))
 }
 
-// watched is the instrument and granularity of each pair of settings.WatchedPairs.
+// watched is the instrument and granularity of each pair of settings.WatchedPairs. A pair without signals, which only an
+// older store can hold, starts no cycle, flip, rule or bot.
 func watched(vals map[string]any) [][2]string {
 	var out [][2]string
 	for p := range settings.WatchedPairs(vals) {
+		if settings.NoSignals(p) {
+			continue
+		}
 		inst, gran, _ := strings.Cut(p, "|")
 		out = append(out, [2]string{inst, gran})
 	}

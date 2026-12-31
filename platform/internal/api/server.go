@@ -36,6 +36,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/research"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/spend"
 	"github.com/mfittko/market-signals/platform/internal/tools"
 )
@@ -297,6 +298,8 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/v1/settings", s.patchSettings)
 	m.HandleFunc("GET /api/v1/alert-deliveries", s.alertDeliveries)
 	m.HandleFunc("GET /api/v1/alpaca", s.getAlpaca)
+	m.HandleFunc("GET /api/v1/sources", s.getSources)
+	m.HandleFunc("POST /api/v1/sources/{id}/first-instruments", s.addFirstInstruments)
 	m.HandleFunc("POST /api/v1/recheck", s.recheck)
 	m.HandleFunc("POST /api/v1/bot-pauses/{id}/resume", s.resumeBot)
 	// operator routes (bearer MS_OPERATOR_TOKEN)
@@ -675,6 +678,10 @@ func (s *Server) upsertAgent(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if settings.NoSignals(a.Instrument) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": settings.ErrNoSignals.Error()})
+		return
+	}
 	if err := a.Budgets.Check(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -807,6 +814,10 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 	agent, err := s.st.GetAgent(r.Context(), b.AgentID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown agent"})
+		return
+	}
+	if settings.NoSignals(agent.Instrument) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": settings.ErrNoSignals.Error()})
 		return
 	}
 	var payload json.RawMessage

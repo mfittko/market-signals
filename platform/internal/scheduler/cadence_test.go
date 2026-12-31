@@ -151,6 +151,20 @@ func TestGranularitiesMatchNode(t *testing.T) {
 	}
 }
 
+// An older store can hold a pair whose bars the program does not store. It starts no cycle.
+func TestAPairWithoutSignalsStartsNoCycle(t *testing.T) {
+	vals := map[string]any{"watchers": "ALP/SPY|M5,ALA/SPY|M30,alp/qqq|M15,WTICO/USD|M5"}
+	if got := Watched(vals, "M5"); !slices.Equal(got, []string{"WTICO/USD"}) {
+		t.Errorf("Watched M5 = %v", got)
+	}
+	if got := Granularities(vals); !slices.Equal(got, []string{"M5"}) {
+		t.Errorf("Granularities = %v", got)
+	}
+	if got := Granularities(map[string]any{"instrument": "ALP/SPY"}); len(got) != 0 {
+		t.Errorf("Granularities of the default pair = %v", got)
+	}
+}
+
 func TestWatchedReadsGranularitiesPairs(t *testing.T) {
 	vals := map[string]any{"watchers": "WTICO/USD| M5 |x, BCO/USD|M5, WTICO/USD|M5, XAU/USD|M15, SPX, |M5"}
 	if got, want := Watched(vals, "M5"), []string{"BCO/USD", "SPX", "WTICO/USD"}; !slices.Equal(got, want) {

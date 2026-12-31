@@ -240,6 +240,8 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | No request of the Alpaca client leaves for another address than the test system, also after a redirect, and no tracked file holds the address of real orders | `alpaca/client_test.go` |
 | An Alpaca key is stored only after the test system accepted it and the operator confirmed its account | `api/alpaca_test.go` |
 | Without a connected Alpaca account, the watch loop sends no request and stores nothing | `alpaca/loop_test.go` `TestWithoutAnAccountTheLoopReadsOnlyTheSettings` |
+| Without a key, no request asks Alpaca for prices, and health shows no new fault | `api/sources_test.go` `TestAnInstallationWithoutAKeySendsNothing` |
+| No bot, prediction, agent run, flip message or filter call starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot` |
 | A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
 | A stored Alpaca order is placed once, also after a crash at any point, a late arrival or a restore | `alpaca/send_test.go` `TestACrashNeverDoublesOrLosesTheOrder`, `TestAnOrderThatArrivesLateIsNotDoubled`, `TestOneAccountGetsOneTestOrder` |
 | No Alpaca order leaves during a stop or a difference, after an incomplete round, for another or a blocked account, after a disconnect or after its last time | `alpaca/send_test.go` `TestAnOrderWaitsForEachCondition`, `TestAChangeDirectlyBeforeTheOrderStopsIt`, `TestNoOrderLeavesWhileTheDifferenceChanges`, `TestNoOrderLeavesForAnotherAccount`, `TestAnOrderDoesNotLeaveAfterItsLastTime` |
@@ -359,6 +361,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled `bot.bots` entry whose
   pair is not in the watcher list, and a write that removes the watched pair of an open Go paper position or of an
   enabled flat bot (`bot.enabled` without `bot.bots`).
+  The program stores no bars for a market of a [price source](#price-sources) other than `oanda`. A new watched pair, a
+  new default instrument or a bot on such a market is refused with `409` and `market_without_signals`.
+  [Write preconditions](docs/write-preconditions.md) holds the exact rule.
   Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
   (`docs/write-preconditions.md`).
@@ -657,6 +662,7 @@ Pushover is on, each new fire also queues one message for the
   muted.
 - `delivery` is the status of the message of the last fire: `pending`, `sent` or `failed`. It is empty when that fire
   queued no message.
+- A rule for a market of a [price source](#price-sources) other than `oanda` is refused with 400 and is not stored.
 - `reason` is `pair not watched` when the settings watch no such instrument and timeframe. The rule is stored anyway.
   Otherwise the `rules` hook sets it: `waiting for data`, a disabled condition, an invalid stored field, an impulse
   volume window that is longer than the stored history, or empty.
@@ -679,7 +685,9 @@ of the page that sends the question. Another page gives no default, so the tool 
 page that `open_page` opens in the same answer replaces this default: an opened chart becomes the default, and another
 opened page leaves none. The mode and cooldown have the defaults above, and the expiry is seven days after the call. For a
 change, `conditions` replaces all stored conditions. Each other missing value stays as it is, and only an expiry in the past
-becomes seven days ahead. The API and the tool share the decoder `domain.ParseRule` and the writes of `rules.Store`.
+becomes seven days ahead. The API and the tool share the decoder `parseRule` in
+`internal/api/alert_rules.go` and the writes of `rules.Store`. `parseRule` also refuses a market of a
+[price source](#price-sources) other than `oanda`.
 
 - A field error goes back to the model, which can correct the call in the same turn. The tool also refuses an instrument
   that is not in the `instruments` table and names the known ones. It refuses `news_escalation`, because a rule with that
@@ -1114,7 +1122,7 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
 ## Price sources
 
 Each instrument belongs to one source, and the bars of two sources never mix. `internal/marketdata/source.go` holds the
-rules. Today the program has one source, `oanda`.
+rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca](#prices-of-alpaca).
 
 - A source is a `marketdata.Source` with `Info`, `Bars`, `Quote` and `Delay`. `marketdata.Feeds` holds the sources of one key
   owner and chooses the source of each instrument. `cmd/api` creates one `Feeds` and gives it to the keeper, both caches of the
@@ -1136,7 +1144,15 @@ rules. Today the program has one source, `oanda`.
   as well.
 - The keeper serves the pairs of `oanda` first and then the others. Its switch for new sources, `Keeper.NewSources`, is off
   in the program: the keeper sends no request for a watched pair of a new source, stores nothing and lists it neither as
-  failing nor as stale. So no bot, prediction, agent check, flip message or filter call starts on it.
+  failing nor as stale. So no prediction, flip message or filter call starts on it.
+- `settings.NoSignals` names the markets of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
+  new default pair and a bot on them with `settings.ErrNoSignals`. This covers the settings routes and the cards of the
+  copilot. A pair or a bot that an older store still holds starts no cycle, and it can be removed or switched
+  off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
+  while an older store still watches such a market. The api adds no agent there and starts no run, also for a demo snapshot
+  or an engine event. `POST /api/v1/predict` answers 400 with the same text. An alert rule there would
+  never fire, so `POST` and `PUT /api/v1/alert-rules` answer 400, and the copilot shows no card for such a rule. A stored
+  rule can still be listed, muted and deleted. A chart and a price stay possible.
 - The `feed` of a bot decision is the source of its instrument.
 
 The rules below hold only for new sources. The requests, bars, prices and waits of `oanda` do not change.
@@ -1157,7 +1173,7 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - A `marketdata.SourceError` has one of the reasons `no_key`, `key_refused`, `plan_missing`, `limit_reached`, `timeout`,
   `unreachable`, `server_error`, `bad_answer` or `unknown_symbol`, and its text is only this reason. `Feeds` turns each
   other error of a source into `timeout` or `bad_answer`, so no text of a provider reaches a route or a log. A request ends
-  after 10 s, and after 5 s for the chart and the price.
+  after 10 s, also for the chart, and after 5 s for the price.
 - A market page and a Desk tile show the last complete bars and no forming bar. After a good read, they ask again 5 s after
   the next bar is due by the calendar, so a closed market costs one read per pair after a start of the api. After a failed
   read, the page asks again after 8 s and the tile after 2 minutes, and the last good window stays. An answer without a
@@ -1168,10 +1184,42 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and `mid` is then the last trade. The
   page then shows no spread. A quote without a time is refused. A price, also a failed one, is asked again only after
   `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. While the market
-  is closed, no request leaves, and the price route answers 502.
+  is closed, no request leaves, and the price route answers 502 with the code `market_closed`.
 - The live and price routes wait at most 0.9 s for a source. After this wait, the price route answers 502 with `timeout`,
   and the live route shows the last good window, if any. The read goes on, and the next poll gets its result. At most 4
   window reads of all new sources run at the same time, apart from the 4 places for the tiles of `oanda`.
+- While the first window of a pair is still read, the live route answers 503 with the code `candles_loading`. The next
+  request joins the running read. When the read fails, the route answers `could not be loaded` without a code.
+- For a timeframe that the kind does not have, the live route answers 400 with the code `no_timeframe`.
+
+### Prices of Alpaca
+
+The source `alpaca` gives the prices of the exchange IEX without delay. IEX works in every data plan of Alpaca, and it has
+only a small part of the trades. Bars are adjusted for splits. The source uses the key of the
+[Alpaca test account](#alpaca-test-account) and reads it for each request, so a new or removed key works without a restart.
+Without a key, no request goes to Alpaca. `internal/marketdata/alpaca_source.go` connects the data client in `alpaca.go` to
+`Feeds`.
+
+To add the first funds:
+
+1. Connect the test account under **Settings → Providers**.
+2. Send `POST /api/v1/sources/alpaca/first-instruments`. This adds SPY, QQQ, GLD and USO as `ALP/SPY`, `ALP/QQQ`, `ALP/GLD` and
+   `ALP/USO`. Nothing is added without this request, and a second request changes nothing.
+
+A fund has a chart in M1, M5, M15 and M30 and a price. The program stores no bar of a fund.
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/sources` | `sources`, a list with the source `alpaca`: `id`, `name`, `state` (`ok`, `fault`, `off`), `reason`, `since`, `delay` in seconds, and its `instruments` with `symbol` and `name`. `reason` is null for `ok`, else one of the reasons above. `since` is null when the start of the state is not known. |
+| `POST /api/v1/sources/alpaca/first-instruments` | Adds the four funds in one transaction and answers `instruments`. While the source does not work, it answers 409 with `source_not_working`, stores nothing and names the recovery: connect a key, or try again later. |
+
+- The state is the result of the newest request with the stored key. When none exists, the route asks for
+  the price of SPY and waits up to 10 s. It asks again one minute after a fault, and after the reset time when the request
+  limit is reached. No answer holds a key or a text of Alpaca.
+- The whole program shares one data client, which sends one request at a time and keeps the request limit of Alpaca. After a
+  timeout, a broken connection or a server error, it sends nothing for one minute. A chart or a price that gives up after its
+  own limit does not end the request, so a service that hangs also causes this pause.
+- Two installations with the same key share its request limit.
 
 ## Candle keeper
 

@@ -53,6 +53,14 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		gran = "M5"
 	}
 	out, err := s.liveFromStore(r.Context(), symbol, gran, r.URL.Query().Get("tile") == "1")
+	if errors.Is(err, errLoading) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "candles_loading"})
+		return
+	}
+	if errors.Is(err, marketdata.ErrNoTimeframe) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "no_timeframe"})
+		return
+	}
 	if errors.Is(err, errNotLoaded) {
 		body := map[string]any{"error": err.Error()}
 		pair := symbol + "|" + gran
@@ -99,6 +107,10 @@ func (s *Server) price(w http.ResponseWriter, r *http.Request) {
 	p, err := s.prices.Price(ctx, symbol)
 	if newSource && errors.Is(err, context.DeadlineExceeded) {
 		err = marketdata.SourceError{Reason: "timeout"}
+	}
+	if errors.Is(err, marketdata.ErrClosed) {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "code": "market_closed"})
+		return
 	}
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})

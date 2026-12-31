@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +17,59 @@ import (
 
 // ErrInvalid wraps every schema refusal, so a route can answer 400 instead of 500.
 var ErrInvalid = errors.New("invalid settings")
+
+// ErrNoSignals refuses a watched pair, a bot or an agent of a market whose bars the program does not store. The console
+// and the copilot show its text.
+var ErrNoSignals = errors.New("Signals for this market are not available yet, because the program does not store its bars. The chart and the price work without them.")
+
+// noSignals is each symbol prefix that a price source other than oanda reserves.
+var noSignals = regexp.MustCompile(`^(ALP|ALA|MAS)/`)
+
+// NoSignals reports whether the program stores no bars of the symbol or pair, in any case and spacing.
+func NoSignals(pair string) bool {
+	return noSignals.MatchString(strings.ToUpper(strings.Join(strings.Fields(pair), "")))
+}
+
+// addsNoSignals reports whether after watches, names as the default, or gives a bot to a market without signals where
+// before does not. An entry of an older store can stay, and its bot can be switched off.
+func addsNoSignals(before, after map[string]any) bool {
+	if slices.ContainsFunc(RemovedPairs(after, before), NoSignals) {
+		return true
+	}
+	if inst, _ := after["instrument"].(string); NoSignals(inst) && inst != before["instrument"] {
+		return true
+	}
+	was, _ := before["bot"].(map[string]any)
+	now, _ := after["bot"].(map[string]any)
+	old, _ := was["watchers"].(string)
+	named, _ := now["watchers"].(string)
+	for pair := range PairSet(named) {
+		if NoSignals(pair) && !PairSet(old)[pair] {
+			return true
+		}
+	}
+	had, _ := was["bots"].(map[string]any)
+	bots, _ := now["bots"].(map[string]any)
+	for pair, entry := range bots {
+		e, _ := entry.(map[string]any)
+		stored, known := had[pair]
+		if NoSignals(pair) && (!known || e["enabled"] == true && !sameJSON(stored, entry)) {
+			return true
+		}
+	}
+	// a flat bot that is switched on, or whose list becomes empty, can reach a pair that an older store already watches
+	traded := flatPairs(before)
+	return slices.ContainsFunc(flatPairs(after), func(p string) bool { return NoSignals(p) && !slices.Contains(traded, p) })
+}
+
+// flatPairs lists the pairs that an enabled flat bot names, or every watched pair when it names none.
+func flatPairs(vals map[string]any) []string {
+	bot, _ := vals["bot"].(map[string]any)
+	csv, _ := bot["watchers"].(string)
+	pairs := WatchedPairs(vals)
+	maps.Copy(pairs, PairSet(csv))
+	return flatBotPairs(vals, slices.Collect(maps.Keys(pairs)))
+}
 
 // PairError refuses a write that leaves an enabled bot without its watcher pair.
 type PairError struct{ Pairs []string }
@@ -187,7 +241,10 @@ func WriteTx(ctx context.Context, tx *sql.Tx, o Origin, patch map[string]any, ba
 	if slices.ContainsFunc(changed, func(k string) bool {
 		return k == "watchers" || k == "bot" || k == "instrument" || k == "granularity"
 	}) {
-		// The position rule comes first: disabling the bot, the recovery of the bot rule, does not free the pair
+		if addsNoSignals(cur.Values, next) {
+			return fail(ErrNoSignals)
+		}
+		// The position rule comes before the bot rule: disabling the bot, the recovery of the bot rule, does not free the pair
 		// while the position is open.
 		removed := RemovedPairs(cur.Values, next)
 		held, err := HeldPairs(ctx, tx, removed)
