@@ -2060,7 +2060,7 @@ scenario('an unwatched market shows its chart, and candles older than 3 bars sho
   }
   if (!asked.length || asked.some((q) => q !== '?granularity=M5')) throw new Error(`${current}: the page asked for ${asked}`);
   // a tile names itself, because the api reads the provider less often for it
-  asked.length = 0;
+  page.once('framenavigated', () => { asked.length = 0; }); // the instrument page asks for candles until the Desk replaces it
   await page.goto(BASE + '/', { waitUntil: 'load' });
   await see(page.getByRole('img', { name: /^M\d+ candles, last / }), 'the candles of a tile', 'console.log');
   if (!asked.length || asked.some((q) => !q.endsWith('&tile=1'))) throw new Error(`${current}: the tiles asked for ${asked}`);
