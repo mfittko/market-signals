@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -27,16 +28,63 @@ const removePairAdvice = "remove the pair from the watched pairs"
 // sourcePrefixes is the reserved symbol prefix of each source that has one. Symbols without a prefix belong to oanda.
 var sourcePrefixes = map[string]string{SourceAlpaca: "ALP", SourceAlpacaAll: "ALA", SourceMassive: "MAS"}
 
+// sourceLimit is the longest request to a new source, a source other than oanda.
+const sourceLimit = 10 * time.Second
+
 // Source is one provider of prices. Its calls are safe for concurrent use and end with their context.
 type Source interface {
 	Info() SourceInfo
-	// Bars returns the newest count bars, or the bars from "from" on, oldest first.
+	// Bars returns the newest count bars, or the bars from "from" on, oldest first. A new source always gets a "from". It
+	// returns all bars from there on, also those outside the session, and does not set Complete.
 	Bars(ctx context.Context, in Instrument, granularity string, count int, from time.Time) ([]Candle, error)
+	// Quote returns the newest price. A new source sends its time in RFC 3339, and nil for a missing bid, ask and spread.
 	Quote(ctx context.Context, in Instrument) (Price, error)
+	// Delay is how late the source delivers the prices of a kind. While known is false, the prices count as delayed, and d
+	// is the longest possible delay. The rule of the complete bar uses d in both cases.
+	Delay(kind string) (d time.Duration, known bool)
 }
 
-// SourceInfo describes a source. ID is the value of instruments.source, Name the text for people.
-type SourceInfo struct{ ID, Name, Prefix string }
+// SourceInfo describes a source. ID is the value of instruments.source, Name the text for people. QuoteEvery is the
+// shortest time between two quotes of one instrument of a new source; less than newQuoteTime counts as newQuoteTime.
+type SourceInfo struct {
+	ID, Name, Prefix string
+	QuoteEvery       time.Duration
+}
+
+// SourceError is the fault of a new source. Its text is only its reason, because routes and logs show it. RetryAt is the
+// time of the next request, or zero when the source names none.
+type SourceError struct {
+	Reason  string // one of sourceReasons
+	RetryAt time.Time
+}
+
+func (e SourceError) Error() string { return e.Reason }
+
+const (
+	reasonTimeout   = "timeout"
+	reasonBadAnswer = "bad_answer"
+)
+
+var sourceReasons = []string{"no_key", "key_refused", "plan_missing", "limit_reached", reasonTimeout, "unreachable", "server_error",
+	reasonBadAnswer, "unknown_symbol"}
+
+// sourceFault turns an error of a new source into a SourceError with a known reason, so no text of a provider gets
+// further. limited is ctx with the limit of the request. When ctx was cancelled, the error is only that.
+func sourceFault(ctx, limited context.Context, err error) error {
+	var e SourceError
+	switch {
+	case errors.Is(ctx.Err(), context.Canceled):
+		return ctx.Err()
+	case errors.As(err, &e) && slices.Contains(sourceReasons, e.Reason):
+		return e
+	case limited.Err() != nil:
+		return SourceError{Reason: reasonTimeout}
+	}
+	return SourceError{Reason: reasonBadAnswer}
+}
+
+// ErrClosed is the answer for the price of an instrument whose market is closed.
+var ErrClosed = errors.New("the market is closed")
 
 // Instrument is one row of instruments. Kind is cfd, etf, stock or crypto. LookupInstrument always fills
 // ProviderSymbol; for AddInstrument an empty one means Symbol.
@@ -107,27 +155,104 @@ func (f *Feeds) find(ctx context.Context, symbol string) (Instrument, Source, er
 	return in, s, nil
 }
 
-// Bars is Source.Bars of the source of symbol.
-func (f *Feeds) Bars(ctx context.Context, symbol, granularity string, count int, from time.Time) ([]Candle, error) {
+// IsNewSource reports whether symbol belongs to a source other than oanda, by its reserved prefix.
+func IsNewSource(symbol string) bool { return prefixOwner(symbol) != "" }
+
+// Bars returns the bars of symbol at the time now from its source. The answer of oanda stays as it is. Of a new source, it
+// holds only complete bars of the session: the newest count bars, or all from "from" on.
+func (f *Feeds) Bars(ctx context.Context, now time.Time, symbol, granularity string, count int, from time.Time) ([]Candle, error) {
 	in, s, err := f.find(ctx, symbol)
 	if err != nil {
 		return nil, err
 	}
-	return s.Bars(ctx, in, granularity, count, from)
+	if in.Source == SourceOanda {
+		return s.Bars(ctx, in, granularity, count, from)
+	}
+	bars, _, _, err := sessionBars(ctx, now, s, in, granularity, count, from)
+	return bars, err
 }
 
-// Quote is Source.Quote of the source of symbol. The answer always carries symbol, also when the source has another name.
-func (f *Feeds) Quote(ctx context.Context, symbol string) (Price, error) {
+// Window returns the newest count complete bars of a symbol of a new source at the time now, and the time when a newer one
+// is due. late reports that the newest bar that the session has by now is not in the answer.
+func (f *Feeds) Window(ctx context.Context, now time.Time, symbol, granularity string, count int) (bars []Candle, due time.Time, late bool, err error) {
 	in, s, err := f.find(ctx, symbol)
 	if err != nil {
-		return Price{}, err
+		return nil, time.Time{}, false, err
 	}
-	p, err := s.Quote(ctx, in)
+	return sessionBars(ctx, now, s, in, granularity, count, time.Time{})
+}
+
+// sessionBars reads the complete bars of a new source. It cuts them to count only after the drop, because a source also
+// sends bars outside the session. due is the time when the next bar is complete, and late is as for Window.
+func sessionBars(ctx context.Context, now time.Time, s Source, in Instrument, granularity string, count int, from time.Time) (bars []Candle, due time.Time, late bool, err error) {
+	bar, err := barLength(in.Kind, granularity)
 	if err != nil {
-		return Price{}, err
+		return nil, time.Time{}, false, err
 	}
-	p.Instrument = symbol
-	return p, nil
+	delay, _ := s.Delay(in.Kind) // while it is not known, the longest possible one
+	ended := now.Add(-delay)     // a bar is complete when it ended by this time
+	newest := from.IsZero()
+	if newest {
+		from = barsBack(in.Kind, bar, count, ended)
+	}
+	limited, cancel := context.WithTimeout(ctx, sourceLimit)
+	defer cancel()
+	all, err := s.Bars(limited, in, granularity, int(now.Sub(from)/bar)+1, from)
+	if err != nil {
+		return nil, time.Time{}, false, sourceFault(ctx, limited, err)
+	}
+	for _, c := range all {
+		if c.Time.Add(bar).After(ended) || !c.Time.Equal(c.Time.Truncate(bar)) || !inSession(in.Kind, bar, c.Time) ||
+			!finite(c.Open, c.High, c.Low, c.Close) || min(c.Open, c.High, c.Low, c.Close) <= 0 {
+			continue
+		}
+		c.Complete = true
+		bars = append(bars, c)
+	}
+	if newest {
+		bars = bars[max(0, len(bars)-count):]
+	}
+	late = len(bars) == 0 || bars[len(bars)-1].Time.Before(barsBack(in.Kind, bar, 1, ended))
+	return bars, nextBarEnd(in.Kind, bar, ended).Add(delay), late, nil
+}
+
+// Quote returns the newest price of symbol, which the answer always carries, also when the source has another name. The
+// caller keeps the price or the error until the time "until"; a zero time means that it keeps nothing. A new source gets
+// no request while its market is closed, and its price is kept no longer than the session.
+func (f *Feeds) Quote(ctx context.Context, clock func() time.Time, symbol string) (p Price, until time.Time, err error) {
+	in, s, err := f.find(ctx, symbol)
+	if err != nil {
+		return Price{}, time.Time{}, err
+	}
+	if in.Source == SourceOanda {
+		if p, err = s.Quote(ctx, in); err != nil {
+			return Price{}, time.Time{}, err
+		}
+		p.Instrument = symbol
+		return p, clock().Add(quoteTime), nil
+	}
+	start := clock()
+	if !marketOpen(in.Kind, start) {
+		return Price{}, time.Time{}, ErrClosed
+	}
+	limited, cancel := context.WithTimeout(ctx, sourceLimit)
+	defer cancel()
+	p, err = s.Quote(limited, in)
+	if err == nil {
+		at, _ := p.Time.(string)
+		if _, timeErr := time.Parse(time.RFC3339, at); timeErr != nil || !finite(p.Mid) || p.Mid <= 0 {
+			err = SourceError{Reason: reasonBadAnswer}
+		}
+	}
+	until = clock().Add(max(s.Info().QuoteEvery, newQuoteTime))
+	if err != nil {
+		return Price{}, until, sourceFault(ctx, limited, err)
+	}
+	if _, end, _ := session(start); hasSessions(in.Kind) && until.After(end) {
+		until = end
+	}
+	p.OK, p.Instrument = true, symbol
+	return p, until, nil
 }
 
 // Oanda is the source of the instruments without a prefix.
@@ -136,7 +261,8 @@ type Oanda struct {
 	CandlesURL, PricingURL string       // "" means Endpoint and PricingEndpoint; tests point them at a fake provider
 }
 
-func (Oanda) Info() SourceInfo { return SourceInfo{ID: SourceOanda, Name: "OANDA"} }
+func (Oanda) Info() SourceInfo                   { return SourceInfo{ID: SourceOanda, Name: "OANDA"} }
+func (Oanda) Delay(string) (time.Duration, bool) { return 0, true }
 
 func (o Oanda) Bars(ctx context.Context, in Instrument, granularity string, count int, from time.Time) ([]Candle, error) {
 	endpoint := o.CandlesURL

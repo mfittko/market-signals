@@ -40,6 +40,7 @@ type fundSource struct {
 func (s *fundSource) Info() marketdata.SourceInfo {
 	return marketdata.SourceInfo{ID: marketdata.SourceAlpaca, Name: "Test", Prefix: "ALP"}
 }
+func (*fundSource) Delay(string) (time.Duration, bool) { return 0, true }
 
 func (s *fundSource) Bars(ctx context.Context, _ marketdata.Instrument, gran string, count int, from time.Time) ([]marketdata.Candle, error) {
 	s.calls.Add(1)
