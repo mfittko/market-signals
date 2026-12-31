@@ -145,7 +145,9 @@ func NewGateway(src ConfigSource, log *slog.Logger) *Gateway {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Gateway{Source: src, HTTP: &http.Client{}, Deadline: defaultDeadline, Now: time.Now, Log: log, mu: &sync.Mutex{}, breakers: map[string]*breaker{}}
+	// A followed 307 or 308 would send the request body again, also to another host.
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &Gateway{Source: src, HTTP: client, Deadline: defaultDeadline, Now: time.Now, Log: log, mu: &sync.Mutex{}, breakers: map[string]*breaker{}}
 }
 
 // breaker opens after breakerFailures consecutive counted failures and fails calls at once for breakerOpen.
