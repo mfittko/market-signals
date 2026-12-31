@@ -33,7 +33,7 @@ function useNear() {
   return { ref, near };
 }
 
-// Latest tick (near-live mid) for one Desk card or row, polled every 2 s while it is near and the tab is visible, like the instrument page.
+// Latest live price for one Desk card or row, polled every 2 s while it is near and the tab is visible, like the instrument page.
 // The ref belongs to the element that holds the price, which stays in the page without a price too.
 // Green or red shows the direction of the last change; the first colour compares with the api's previous different mid. A failed poll hides the price.
 // shortcut: one poll per near card, and the others ask nothing; the api caches 1 s per instrument, add a batch endpoint if many are near at once.
