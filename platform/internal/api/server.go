@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -479,13 +480,13 @@ func (s *Server) systemState(ctx context.Context) (map[string]any, error) {
 	}
 	degraded = append(degraded, s.calendarEnds(ctx, time.Now())...)
 	// a failed read reports no filter condition instead of failing the whole health answer
-	failing, err := alert.FilterFailing(ctx, s.st.DB, time.Now())
+	failing, reason, err := alert.FilterFailing(ctx, s.st.DB, time.Now())
 	if err != nil {
 		s.log.Error("alert filter health read failed", "err", err)
 	}
 	if failing {
-		degraded = append(degraded, degradedCondition{"filter_failing",
-			"the alert filter got no usable model answer for the newest flips; alerts go out unfiltered"})
+		degraded = append(degraded, degradedCondition{"filter_failing", "The alert filter gets no usable answer. " + filterFault(reason) +
+			` Alerts go out unfiltered. The card "Model of the alert filter" in Settings, tab Models, shows and changes its model.`})
 	}
 	out := map[string]any{"ok": true, "uptimeSeconds": int(time.Since(s.boot).Seconds()), "stats": stats, "mode": "shadow", "backup": backupStatus(s.cfg.BackupDir, time.Now()), "build": s.bld, "degraded": degraded,
 		"monitor": map[string]any{"intervalSeconds": monitor.Interval.Seconds(), "lastPassAgeSeconds": pass},
@@ -511,8 +512,46 @@ func (s *Server) calendarEnds(ctx context.Context, now time.Time) []degradedCond
 		"; install a version with the next dates"}}
 }
 
+var filterStatus = regexp.MustCompile(`HTTP (\d{3})\b`)
+
+// filterFault words the stored reason of a failed filter call as a fixed sentence. Only the number of an HTTP status
+// passes through. The reason is cut after 90 characters, so the gateway texts are matched by their start.
+func filterFault(reason string) string {
+	var before, status string
+	if strings.HasPrefix(reason, "filter error: both failed") {
+		before = "Both providers failed. The second one: "
+	}
+	if m := filterStatus.FindStringSubmatch(reason); m != nil {
+		status = m[1]
+	}
+	has := func(part string) bool { return strings.Contains(reason, part) }
+	text := "The model call failed."
+	switch {
+	case status == "529" || has("[overloaded]"):
+		text = "The model provider is overloaded."
+	case status == "429":
+		text = "The model provider accepts no more requests for now."
+	case status == "401" || status == "403":
+		text = "The model provider refuses the API key."
+	case strings.HasPrefix(status, "5") || has("[server error]"):
+		text = "The model provider has a fault."
+	case status != "":
+		text = "The model provider refuses the request with HTTP " + status + "."
+	case has("gateway: not_conf"):
+		text = "The provider of the filter is not set up."
+	case has("gateway: breaker_"):
+		text = "The program pauses the calls for up to one minute after five failures in a row."
+	// the two stored forms only, because the address of a provider can hold the word timeout
+	case has("due to timeout") || has("[timeout]"):
+		text = "The model did not answer in time."
+	case has("no verdict JSON") || has("[no answer]"):
+		text = "The model answered without a verdict."
+	}
+	return before + text
+}
+
 // degradedCondition is one active pipeline problem. The watchdog pushes detail to the owner's phone, so it holds
-// fixed text and runtime names only, never a raw error.
+// fixed text, runtime names and an HTTP status number only, never a raw error.
 type degradedCondition struct {
 	Name   string `json:"name"`
 	Detail string `json:"detail"`

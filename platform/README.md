@@ -1176,6 +1176,12 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
   model cap do not count; `model_cap_reached` reports the cap. An answer of the fallback provider is a verdict. The
   condition clears when a flip that closed at or after the oldest of those three close times gets a verdict or is
   sent with the filter off, and 24 hours after the newest failed flip closed.
+  Its `detail` names the cause in one fixed sentence, from the stored reason of the newest failed flip. The causes are an
+  overloaded provider (HTTP 529), too many requests (429), a refused API key (401 or 403), a fault of the provider
+  (another 5xx), another HTTP status with its number, no answer in time, an answer without a verdict, a provider that is
+  not set up, and a pause of the calls after five failures in a row. Any other reason reads `The model call failed.`
+  When both providers failed, the sentence describes the second one. The stored reason itself never appears in the
+  answer. The Desk, the watchdog and the copilot get the same `detail`.
   The watchdog pushes and clears it like its other conditions. After 24 hours, `Pipeline recovered` only means that no
   counted flip closed for a day; the filter can still be broken. A failed read of the signals is logged and raises
   nothing.
