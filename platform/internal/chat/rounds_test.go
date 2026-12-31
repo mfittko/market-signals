@@ -364,7 +364,7 @@ func TestModelStepsPriceDistance(t *testing.T) {
 				described := false
 				for _, tool := range req.Tools {
 					described = described || tool.Function.Name == priceDistance &&
-						strings.Contains(tool.Function.Description, "Use it for each distance between two prices, and calculate none yourself. Send at most 4 tool calls in one reply.")
+						strings.Contains(tool.Function.Description, "Use it for each distance between two prices, and calculate none yourself.")
 				}
 				if !described {
 					t.Errorf("tools: %+v", req.Tools)

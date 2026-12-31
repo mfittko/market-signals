@@ -66,8 +66,8 @@ the bots and the agents. News is advisory context.
 
 When `NEWSAPI_AI_KEY` is set, NewsAPI.ai (Event Registry) is the **preferred, effectively-primary** provider.
 **NewsAPI.ai-first, union (#115 revisited, #149):** in-window NewsAPI.ai and free-stack items are **merged**,
-not either/or — completeness beats speed. NewsAPI.ai items go first, so on a canonical (url/fuzzy-title)
-collision the richer NewsAPI.ai item wins the dedup. `out.newsApiAi.authoritative` is now diagnostic only: it
+not either/or. GDELT, NewsAPI.ai and GNews have at most 3.5 seconds each, and a later answer is left out.
+NewsAPI.ai items go first, so on a canonical (url/fuzzy-title) collision the richer NewsAPI.ai item wins the dedup. `out.newsApiAi.authoritative` is now diagnostic only: it
 flags that the paid provider returned in-window items and is not in shadow mode. Without a key, behavior is
 byte-for-byte the free stack. Never a single point of failure: any error/timeout/quota falls back to the free
 sources, and news stays advisory — it never bypasses the deterministic risk clamps or opens a trade.
