@@ -140,7 +140,7 @@ You supply the rest:
 4. The watched pairs, in the card "Signal alerts per market" on the Settings page, which has a box for each instrument and
    timeframe, and a first strategy on the Strategies page.
    A new copy watches BCO/USD M5. The Desk shows only markets with a bot or agent until you press "Show all instruments".
-   The search box "Find a market" also finds a market without a bot or agent.
+   The search box "Find an instrument" also finds an instrument without a bot or agent.
 5. The first bot, with "Add bot" in the card "Paper bots" on the Settings page, and an agent, with "Add agent for M5" in
    the card "Agents" on the page of an instrument. Both start switched off. Before you switch the bot on, choose its
    strategy and tick its pair under "Signal alerts per market".
@@ -1264,7 +1264,8 @@ To see the first funds:
 3. Press "Add first funds" in the card "Alpaca prices". This adds SPY, QQQ, GLD and USO as `ALP/SPY`, `ALP/QQQ`, `ALP/GLD` and
    `ALP/USO`. Nothing is added without this click. The button goes away when all four funds are there.
 4. Open a fund by its link in the card. To see the funds on the Desk, clear the box "Only with a bot or agent" there, and choose
-   the market "all" or "funds". The search box "Find a market" on the Desk also finds a fund, with any choice of the filters.
+   the market "all" or "funds". The search box "Find an instrument" on the Desk also finds a fund, with any choice of the
+   filters.
 
 A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5. The buttons above the chart
 choose another timeframe, and the address keeps it, for example `/instruments/alp-spy?granularity=M15`. The program stores no

@@ -110,7 +110,7 @@ export default function Desk() {
   const [favs, setFavs] = useState<string[]>([]);
   const box = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
-  const [query, setQuery] = useState(''); // the part of the text that the markets follow
+  const [query, setQuery] = useState(''); // the part of the text that the instruments follow
   useEffect(() => { const t = setTimeout(() => setQuery(text.trim().toLowerCase()), SEARCH_WAIT_MS); return () => clearTimeout(t); }, [text]);
   const locked = !!(text.trim() || query); // a search ignores the filters
   useEffect(() => {
@@ -281,7 +281,7 @@ export default function Desk() {
         {rows && trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={total >= 0 ? 'good-t' : 'bad-t'}>{money(total)}</span><span className="won"> · {wins} of {trades} trades won</span></Link>}</div>
         <div className="left finder">
           {/* the search is no typed text of the page, so its input event stays away from the copilot */}
-          {rows && <input ref={box} type="text" className="find" placeholder="Find a market" aria-label="Find a market" autoComplete="off" autoCorrect="off" value={text}
+          {rows && <input ref={box} type="text" className="find" placeholder="Find an instrument" aria-label="Find an instrument" autoComplete="off" autoCorrect="off" value={text}
             onInput={(e) => e.stopPropagation()} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setText(''); }} />}
           <div className="left controls">{controls}</div></div>
         {(lost || !error) && <div className="system" role="status">
@@ -293,7 +293,7 @@ export default function Desk() {
       {swing?.error && !error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{swing.error}</div>}
       {!!swing?.trades.length && <section aria-label="Swing trades" className="small" style={{ marginBottom: 16 }}>{swing.trades.map((t) => <SwingLine key={t.instrument + t.entryTime} t={t} />)}</section>}
       {!rows ? !error && !lost && <Loading /> : <>
-        <div className="found"><span role="status">{query && (matches === 0 ? 'No market matches.' : `${matches} ${matches === 1 ? 'match' : 'matches'}`)}</span>
+        <div className="found"><span role="status">{query && (matches === 0 ? 'No instrument matches.' : `${matches} ${matches === 1 ? 'match' : 'matches'}`)}</span>
           {query && <button type="button" className="ghost" onClick={() => { setText(''); box.current?.focus(); }}>Clear search</button>}</div>
         {favRows.length > 0 && <section aria-label="Favourites" style={{ marginBottom: 20 }}>
           <h2 className="small muted" style={{ margin: '0 0 8px' }}>Favourites</h2>

@@ -2090,7 +2090,7 @@ const deskTile = (page, name) => page.locator('.tile').filter({ has: page.getByR
 const tileNames = (page) => page.locator('a.card.inst h3').allInnerTexts();
 const expectNames = async (page, want) => { const names = (await tileNames(page)).join(); expect(names === want.join(), `the tiles are ${names}`); };
 const SPY_ROW = deskRow('ALP/SPY', 'S&P 500 fund (SPY, Alpaca, one exchange)', 'funds');
-const searchBox = (page) => page.getByRole('textbox', { name: 'Find a market', exact: true });
+const searchBox = (page) => page.getByRole('textbox', { name: 'Find an instrument', exact: true });
 const searchLine = (page) => page.locator('.found').getByRole('status');
 const showList = async (page) => {
   await page.getByRole('group', { name: 'Tile size' }).getByRole('button', { name: 'List', exact: true }).click();
@@ -2591,7 +2591,7 @@ Object.assign(PAGE_CHECKS, {
     const faults = await measureLayout(page);
     expect(!faults.length, faults.join('; '));
 
-    // the longest name with every mark, in a search that finds all markets, as tiles and as a list
+    // the longest name with every mark, in a search that finds all instruments, as tiles and as a list
     const pair = 'ALP/SPY|M5';
     state['/desk'].instruments.push({ ...SPY_ROW, agents: THREE_AGENTS });
     state['/settings'].settings.bot.bots[pair] = { enabled: true };
@@ -2605,7 +2605,7 @@ Object.assign(PAGE_CHECKS, {
       const spy = page.locator(item).filter({ hasText: SPY_ROW.name });
       for (const text of ['Bot on · M5', 'Price data stopped', 'Agent position needs attention: open it']) await spy.getByText(text, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       await searchLine(page).getByText('7 matches', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-      expect(await page.locator(item).count() === 7, `the ${view} does not show every market`);
+      expect(await page.locator(item).count() === 7, `the ${view} does not show every instrument`);
       const found = await measureLayout(page, [...LAYOUT_SIZES, ...(view === 'list' ? [1120, 1240] : []).map((width) => ({ ...VIEWPORTS.desktop, width })), { width: 1728, height: 1000 }]);
       expect(!found.length, `${view} with a search: ${found.join('; ')}`);
       await page.setViewportSize(VIEWPORTS.desktop);
@@ -2617,10 +2617,10 @@ Object.assign(PAGE_CHECKS, {
       expect(notice.left === name.left && notice.top >= marks.bottom && notice.height >= 44, `${width} px: the warning is at ${JSON.stringify(notice)}, the name at ${JSON.stringify(name)}, the marks at ${JSON.stringify(marks)}`);
     }
   },
-  'the search box of the Desk finds markets by name and symbol, ignores the filters and is no typed text for the copilot': async (page) => {
+  'the search box of the Desk finds instruments by name and symbol, ignores the filters and is no typed text for the copilot': async (page) => {
     const filters = () => page.locator('.filters :is(button, input)').evaluateAll((els) => els.map((el) => ({ locked: el.hasAttribute('disabled'), chosen: el.checked ?? el.getAttribute('aria-pressed') === 'true' })));
     const box = searchBox(page), line = searchLine(page);
-    // waits for the markets and the line, then reads the filters
+    // waits for the instruments and the line, then reads the filters
     const shows = async (names, text, when) => {
       await page.waitForFunction(([want, said]) => [...document.querySelectorAll('a.card.inst h3')].map((el) => el.textContent).join() === want && document.querySelector('.found [role=status]').textContent === said,
         [names.join(), text], { timeout: SETTLE_CAP_MS }).catch(async () => { throw new Error(`${when}: the tiles are ${await tileNames(page)}, the line is "${await line.textContent()}"`); });
@@ -2638,7 +2638,7 @@ Object.assign(PAGE_CHECKS, {
     await page.getByRole('button', { name: 'metals', exact: true }).click();
     const before = ['Gold', 'Germany 40', 'Silver'], choice = await shows(before, '', 'before the search');
     for (const [typed, names, text] of [['ilve', ['Silver'], '1 match'], ['XAU', ['Gold'], '1 match'], ['spy', [SPY_ROW.name], '1 match'], ['  xau usd ', ['Gold'], '1 match'], ['Euro', ['Euro'], '1 match'],
-      ['0', ['Germany 40', 'US Nasdaq 100', SPY_ROW.name], '3 matches'], ['tesla', [], 'No market matches.']]) {
+      ['0', ['Germany 40', 'US Nasdaq 100', SPY_ROW.name], '3 matches'], ['tesla', [], 'No instrument matches.']]) {
       await box.fill(typed);
       expect(await shows(names, text, `"${typed}"`) === choice, `"${typed}" changes the choice of the filters`);
     }
@@ -2653,7 +2653,7 @@ Object.assign(PAGE_CHECKS, {
       expect(await clear.count() === 0, `${way}: the button stays`);
     }
 
-    // with a clock that stands still, the markets change once and only when 200 ms have passed since the last change
+    // with a clock that stands still, the instruments change once and only when 200 ms have passed since the last change
     await page.evaluate(() => {
       const names = () => [...document.querySelectorAll('a.card.inst h3')].map((el) => el.textContent).join();
       window.changes = [names()];
@@ -2662,7 +2662,7 @@ Object.assign(PAGE_CHECKS, {
     const changes = async (want, when) => {
       await page.waitForTimeout(100); // the page renders
       const got = await page.evaluate(() => window.changes);
-      expect(JSON.stringify(got) === JSON.stringify(want), `${when}: the markets were ${JSON.stringify(got)}`);
+      expect(JSON.stringify(got) === JSON.stringify(want), `${when}: the instruments were ${JSON.stringify(got)}`);
     };
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
     for (const letter of 'silver') { await page.clock.runFor(150); await box.press(letter); }
@@ -2679,7 +2679,7 @@ Object.assign(PAGE_CHECKS, {
 
     await page.setViewportSize(VIEWPORTS.phone);
     await box.fill('x'.repeat(200));
-    await shows([], 'No market matches.', '200 letters');
+    await shows([], 'No instrument matches.', '200 letters');
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width <= VIEWPORTS.phone.width, `with 200 letters the page is ${width} px wide`);
     await page.setViewportSize(VIEWPORTS.desktop);
@@ -2696,7 +2696,7 @@ Object.assign(PAGE_CHECKS, {
       throw new Error(`the copilot does not open the page; the question about typed text shows: ${await page.getByText('This page has text that is perhaps not saved.').isVisible()}`);
     });
   },
-  'the list of the Desk shows a row for each market with the links, marks and order of the tiles': async (page) => {
+  'the list of the Desk shows a row for each instrument with the links, marks and order of the tiles': async (page) => {
     const state = deskState(), rows = page.locator('.lines li');
     state['/desk'] = { instruments: DESK_ROWS.map((r) => (r.symbol === 'NAS100/USD' ? { ...r, agents: [...THREE_AGENTS, deskAgent('off', 'Old agent', 'H1', false)] } : r)) };
     state['/health'].degraded = [DESK_FAULT('feed_age', 'stored candles are more than 3 bars behind for XAU/USD|M5')];
@@ -2739,7 +2739,7 @@ Object.assign(PAGE_CHECKS, {
     await silver.waitFor({ timeout: SETTLE_CAP_MS });
     expect(await focused(silver) && page.url() === `${BASE}/`, `after the star the page is ${page.url()}, or the star has no focus`);
 
-    // the saved list: no candles, and in the first 5 seconds at most three prices for each market
+    // the saved list: no candles, and in the first 5 seconds at most three prices for each instrument
     const asked = [];
     page.on('request', (r) => { const [, slug, what] = /\/instruments\/([^/]+)\/(live|price)/.exec(r.url()) ?? []; if (slug) asked.push({ slug, what, at: Date.now() }); });
     await page.reload({ waitUntil: 'load' });
