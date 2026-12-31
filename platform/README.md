@@ -1079,8 +1079,8 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
   in the program: the keeper sends no request for a watched pair of a new source, stores nothing and lists it neither as
   failing nor as stale. So no prediction, flip message or filter call starts on it.
 - `settings.NoSignals` names the markets of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
-  new default pair and a bot on them with `settings.ErrNoSignals`. This covers the settings routes and the cards of the
-  copilot. A pair or a bot that an older store still holds starts no cycle, and it can be removed or switched
+  new default pair and a bot on them with `settings.ErrNoSignals`. This covers the Settings page, the market page and the
+  cards of the copilot. A pair or a bot that an older store still holds starts no cycle, and it can be removed or switched
   off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
   while an older store still watches such a market. The api adds no agent there and starts no run, also for a demo snapshot
   or an engine event. `POST /api/v1/predict` answers 400 with the same text. An alert rule there would
@@ -1117,13 +1117,16 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and `mid` is then the last trade. The
   page then shows no spread. A quote without a time is refused. A price, also a failed one, is asked again only after
   `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. While the market
-  is closed, no request leaves, and the price route answers 502 with the code `market_closed`.
+  is closed, no request leaves, and the price route answers 502 with the code `market_closed`. The page then shows "market
+  closed" with the time of the last candle, and the Desk tile shows "Market closed" in the place of the price.
 - The live and price routes wait at most 0.9 s for a source. After this wait, the price route answers 502 with `timeout`,
   and the live route shows the last good window, if any. The read goes on, and the next poll gets its result. At most 4
   window reads of all new sources run at the same time, apart from the 4 places for the tiles of `oanda`.
-- While the first window of a pair is still read, the live route answers 503 with the code `candles_loading`. The next
-  request joins the running read. When the read fails, the route answers `could not be loaded` without a code.
-- For a timeframe that the kind does not have, the live route answers 400 with the code `no_timeframe`.
+- While the first window of a pair is still read, the live route answers 503 with the code `candles_loading`. The page and
+  the tile keep their loading state and ask again after 2 s. This request joins the running read. When the read fails, the
+  route answers `could not be loaded` without a code, and the console shows this at its normal pace.
+- For a timeframe that the kind does not have, the live route answers 400 with the code `no_timeframe`. The Desk tile then
+  says "This market has no H1 candles. M1 to M30 work." and asks no more until another resolution is chosen.
 
 ### Prices of Alpaca
 
@@ -1133,13 +1136,16 @@ only a small part of the trades. Bars are adjusted for splits. The source uses t
 Without a key, no request goes to Alpaca. `internal/marketdata/alpaca_source.go` connects the data client in `alpaca.go` to
 `Feeds`.
 
-To add the first funds:
+To see the first funds:
 
-1. Connect the test account under **Settings → Providers**.
-2. Send `POST /api/v1/sources/alpaca/first-instruments`. This adds SPY, QQQ, GLD and USO as `ALP/SPY`, `ALP/QQQ`, `ALP/GLD` and
-   `ALP/USO`. Nothing is added without this request, and a second request changes nothing.
+1. Run the owner check below before the first use of a key.
+2. Connect the test account under **Settings → Providers**.
+3. Press "Add first funds" in the card "Alpaca prices". This adds SPY, QQQ, GLD and USO as `ALP/SPY`, `ALP/QQQ`, `ALP/GLD` and
+   `ALP/USO`. Nothing is added without this click, and a second click changes nothing.
+4. Open a fund by its link in the card, or press "Show all instruments" on the Desk.
 
-A fund has a chart in M1, M5, M15 and M30 and a price. The program stores no bar of a fund.
+A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5, and the address chooses another timeframe, for
+example `/instruments/alp-spy?granularity=M15`. The program stores no bar of a fund.
 
 | Route | Answer |
 |---|---|
@@ -1149,10 +1155,27 @@ A fund has a chart in M1, M5, M15 and M30 and a price. The program stores no bar
 - The state is the result of the newest request with the stored key. When none exists, the route asks for
   the price of SPY and waits up to 10 s. It asks again one minute after a fault, and after the reset time when the request
   limit is reached. No answer holds a key or a text of Alpaca.
+- The card reads the state again after each change of the key, and every 30 seconds during a fault.
 - The whole program shares one data client, which sends one request at a time and keeps the request limit of Alpaca. After a
   timeout, a broken connection or a server error, it sends nothing for one minute. A chart or a price that gives up after its
   own limit does not end the request, so a service that hangs also causes this pause.
 - Two installations with the same key share its request limit.
+
+The owner check sends each field and value of the data client once with your key:
+
+```bash
+bash platform/scripts/alpaca-fields.sh
+```
+
+It asks for the key ID and the secret, sends up to 19 requests and stores nothing. It shows the HTTP status, the number of rows,
+"more pages" and the error code. It shows no key and no price, and the key does not appear in the list of running programs.
+
+| Result | Meaning |
+|---|---|
+| Each `iex` line and both page lines: HTTP 200 with rows | The fields are accepted. |
+| "more pages" on a line `bars` | The window needs more than one page. The client reads up to three. |
+| `price sip`: HTTP 403 or 422 | Normal for the free plan. The program does not use this feed yet. |
+| HTTP 400 on any line | A field or value is wrong. Report the line before you add the funds. |
 
 ## Candle keeper
 

@@ -90,6 +90,11 @@ async function startStack(goSettings) {
       store.prepare("UPDATE settings SET value = json_set(value, ?, json('true')) WHERE key = 'bot'").run(`$.bots."${combo}".enabled`);
       store.close();
     },
+    addFund() { // as the route of the first funds stores it, which needs a key
+      const store = new DatabaseSync(db);
+      store.exec("PRAGMA busy_timeout = 5000; INSERT INTO instruments (symbol, name, market, source, provider_symbol, kind) VALUES ('ALP/SPY', 'S&P 500 fund (SPY, Alpaca, one exchange)', 'funds', 'alpaca', 'SPY', 'etf')");
+      store.close();
+    },
     halt(halted) {
       const store = new DatabaseSync(db);
       store.exec('PRAGMA busy_timeout = 5000');
@@ -164,7 +169,7 @@ const badge = (page, name) => page.locator('a.card.inst').filter({ hasText: name
 // The tabs with their cards. A locator by role finds nothing in a hidden tab, so a check opens the tab of its card first.
 const AREAS = {
   Bots: ['Paper bots'], Alerts: ['Signal alerts per market', 'Alerts and notifications'], Models: ['Chat and model', 'Prediction model', 'Voice'],
-  Providers: ['Alpaca'], Filter: ['Signal filter and news'], Theme: ['Theme'],
+  Providers: ['Alpaca', 'Alpaca prices'], Filter: ['Signal filter and news'], Theme: ['Theme'],
 };
 const tabNamed = (page, name) => page.getByRole('tab', { name, exact: true });
 // the tab is the only selected one and the only one in the tab order, and the page shows exactly its cards
@@ -2605,6 +2610,277 @@ await scenario('a change of the Alpaca connection hides no change of another tab
   await botBox(page, 'WTICO/USD M5').click();
   await says(cardOf(page), 'alert', 'Not saved. Another tab or client changed the settings.');
 }, BOTS_OFF);
+
+const pricesOf = (page) => page.getByRole('group', { name: 'Alpaca prices', exact: true });
+const addFunds = (page) => pricesOf(page).getByRole('button', { name: 'Add first funds', exact: true });
+const FUNDS = [['ALP/GLD', 'Gold fund (GLD, Alpaca, one exchange)'], ['ALP/QQQ', 'Nasdaq 100 fund (QQQ, Alpaca, one exchange)'],
+  ['ALP/SPY', 'S&P 500 fund (SPY, Alpaca, one exchange)'], ['ALP/USO', 'Oil fund (USO, Alpaca, one exchange)']].map(([symbol, name]) => ({ symbol, name }));
+const NO_KEY = ['off', 'no_key', 'No Alpaca key is connected.'];
+const REFUSED = ['fault', 'key_refused', 'Alpaca refused the key. Connect a new key of the test account.'];
+const WORKS = ['ok', null, 'Prices of one exchange (IEX), without delay. One exchange shows only a small part of the trades.'];
+const SILENT = ['fault', 'timeout', 'Alpaca gives no usable answer right now. The program tries again within one minute.'];
+const ADDED = 'Charts and prices work now. Signal alerts for these markets are not available yet.';
+const NO_SIGNALS = 'Signals for this market are not available yet, because the program does not store its bars. The chart and the price work without them.';
+// The prepared answers of the card "Alpaca prices". add answers a click, and without it the click stores the funds.
+const prepareSources = async (context, [state, reason]) => {
+  const fake = { state, reason, instruments: [], clicks: 0, add: undefined };
+  await context.route('**/api/v1/sources', (route) => route.fulfill(fake.down ? { status: 500, json: { error: 'store down' } }
+    : { json: { sources: [{ id: 'alpaca', name: 'Alpaca, one exchange', state: fake.state, reason: fake.reason, since: null, delay: 0, instruments: fake.instruments }] } }));
+  await context.route('**/api/v1/sources/alpaca/first-instruments', (route) => {
+    fake.clicks++;
+    if (fake.add) return fake.add(route);
+    fake.instruments = FUNDS;
+    return route.fulfill({ json: { ok: true, instruments: FUNDS } });
+  });
+  return fake;
+};
+
+await scenario('the card Alpaca prices names each state and follows a change of the key', 390, async ({ stack, open, context }) => {
+  const key = await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, NO_KEY);
+  const page = await open('/settings#providers');
+  const card = pricesOf(page);
+  for (const [state, reason, text] of [NO_KEY, REFUSED, SILENT, WORKS]) {
+    Object.assign(fake, { state, reason });
+    await page.reload();
+    await shows(card, text);
+    assert.equal(await addFunds(page).count(), state === 'ok' ? 1 : 0, `the button in the state ${state}`);
+  }
+  assert.equal(await card.getByRole('link').count(), 0, 'links to funds that nobody added');
+  // no reload from here on
+  await page.evaluate(() => { window.kept = true; });
+  key.answers.push(stores(stack, key, DISCONNECTED));
+  await alpacaOf(page).getByRole('button', { name: 'Disconnect', exact: true }).click();
+  [fake.state, fake.reason] = NO_KEY;
+  await pressIn(removeDialog(page), 'Disconnect');
+  await shows(card, NO_KEY[2]);
+  [fake.state, fake.reason] = WORKS;
+  key.answers.push(found(), stores(stack, key, CONNECTED));
+  await checkKey(page);
+  await pressIn(connectDialog(page), 'Connect');
+  await shows(card, WORKS[2]);
+  assert.equal(await page.evaluate(() => window.kept), true, 'the page was loaded again');
+  assert.equal(fake.clicks, 0, 'funds were added without a click');
+  fake.down = true;
+  await page.reload();
+  await shows(card, 'State unknown. Reload the page to try again.');
+}, BOTS_OFF);
+
+await scenario('one click adds the four funds, and a second click changes nothing', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  const page = await open('/settings#providers');
+  const card = pricesOf(page);
+  const links = () => card.getByRole('link').evaluateAll((all) => all.map((a) => [a.textContent, a.getAttribute('href')]));
+  const want = FUNDS.map(({ symbol, name }) => [name, `/instruments/${symbol.toLowerCase().replace('/', '-')}`]);
+  for (const click of [1, 2]) {
+    await addFunds(page).click();
+    await says(card, 'status', ADDED);
+    assert.equal(fake.clicks, click);
+    assert.deepEqual(await links(), want);
+  }
+
+  const later = 'Alpaca gives no usable answer right now. Try again later.';
+  fake.add = (route) => { [fake.state, fake.reason] = SILENT; return refuses(409, 'source_not_working', later)(route); };
+  await addFunds(page).click();
+  await says(card, 'alert', `Not added. ${later}`);
+  await shows(card, SILENT[2]);
+  assert.equal(await addFunds(page).count(), 0, 'the button stays while the source does not work');
+  assert.deepEqual(await links(), want, 'the links go away with a fault');
+});
+
+await scenario('the Settings page refuses signals and a bot of a fund with the reason', 390, async ({ stack, open }) => {
+  stack.addFund();
+  const before = (await stack.stored()).settings;
+  const page = await open('/settings#alerts');
+  const box = pairBox(page, 'ALP/SPY M5');
+  await box.click();
+  await says(watchersOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
+  await ticked(box, false);
+  await tabNamed(page, 'Bots').click();
+  await addBot(page, 'ALP/SPY', 'M5');
+  await says(cardOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
+  assert.deepEqual((await stack.stored()).settings, before);
+  await fits(page);
+}, BOTS_OFF);
+
+// 60 bars of a session that ended long before the answer
+const FUND_BARS = Array.from({ length: 60 }, (_, i) => {
+  const open = 500 + Math.sin(i / 6) * 4;
+  return { time: new Date(Date.UTC(2026, 11, 29, 16, 5 * i)).toISOString(), open, high: open + 1, low: open - 1, close: open + (i % 3 ? 0.6 : -0.5), volume: 100, complete: true };
+});
+const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', time: '2026-12-30T16:00:00Z', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
+// The routes of a fund at the address of the seeded instrument, because the console server knows only that address.
+const prepareFund = async (context, fund) => {
+  const at = '**/api/v1/instruments/smoke-test';
+  await context.route(`${at}?*`, (route) => route.fulfill({ json: {
+    symbol: 'ALP/SPY', slug: 'smoke-test', name: FUNDS[2].name, market: 'funds', granularity: 'M5', granularities: [{ granularity: 'M5', candles: 0, last: null }], candles: [], signals: [], trades: [], agents: [],
+    botState: { configured: false, enabled: false, halted: false, strategyName: null, strategyRef: null, openPosition: null }, botDecisions: {} } }));
+  await context.route(at, (route) => route.fallback({ url: `${route.request().url()}?granularity=M5` }));
+  await prepareCandles(context, 'smoke-test', fund);
+  await context.route(`${at}/news?*`, (route) => route.fulfill({ json: { items: [] } }));
+};
+// The live and price answers of the funds at the addresses that fit slug. fund.asked holds the asked timeframes, and
+// while fund.loading is above 0, a live answer says that the first read goes on.
+const prepareCandles = async (context, slug, fund) => {
+  fund.asked = [];
+  await context.route(`**/api/v1/instruments/${slug}/live?*`, (route) => {
+    const granularity = new URL(route.request().url()).searchParams.get('granularity');
+    fund.asked.push(granularity);
+    if (fund.loading > 0) { fund.loading--; return refuses(503, 'candles_loading', 'the candles of ALP/SPY M5 are still loading')(route); }
+    if (granularity === 'H1') return refuses(400, 'no_timeframe', 'the kind etf has no timeframe H1; choose M1, M5, M15 or M30')(route);
+    return route.fulfill({ json: { source: 'provider', symbol: 'ALP/SPY', granularity, fetchedAt: '2026-12-30T01:00:00Z', candles: FUND_BARS, supertrend: [], signals: [], quote: { last: FUND_BARS.at(-1).close } } });
+  });
+  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: FUND_PRICE } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
+};
+const prepareDesk = (context, funds) => context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: {
+  instruments: funds.map((fund) => ({ market: 'funds', granularities: [], live: false, stale: false, signals: 0, trades: 0, wins: 0, realized: 0, agents: [], ...fund })) } }));
+const resolution = (page) => page.getByRole('combobox', { name: 'Candle resolution', exact: true });
+const showAll = (page) => page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
+const noError = async (page) => assert.deepEqual(await page.locator('main :is(.msg.err, [role=alert])').filter({ hasText: /\S/ }).allInnerTexts(), [], 'the page shows an error');
+
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
+  await scenario(`the page and the tile of a fund look right in an open and a closed market at a height of ${height} px`, width, async ({ open, context }) => {
+    const fund = { open: false };
+    await prepareFund(context, fund);
+    await prepareDesk(context, [{ ...FUNDS[2], slug: 'smoke-test' }]);
+    const seen = async (page, part) => {
+      await noError(page);
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await fits(page);
+        await page.screenshot({ path: join(OUT, `settings-fund-${part}-${width}-${colorScheme}.png`) });
+      }
+    };
+    const page = await open('/instruments/smoke-test');
+    await page.setViewportSize({ width, height });
+    await page.locator('.chart-card svg[role=img]').waitFor();
+    await page.locator('.chart-aside').getByText(/^market closed · last candle /).waitFor();
+    await page.getByRole('heading', { name: FUNDS[2].name, exact: true }).waitFor();
+    await seen(page, 'page-closed');
+    fund.open = true;
+    await page.locator('.chart-aside').getByText(/spread 0\.04$/).waitFor();
+    assert.equal(await page.locator('.chart-aside').getByText('market closed').count(), 0);
+    await seen(page, 'page-open');
+    // the real api refuses the pair
+    await alertsBox(page).click();
+    await says(alertsOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
+    await ticked(alertsBox(page), false);
+    await fits(page);
+
+    fund.open = false;
+    await page.goto(BASE);
+    await showAll(page);
+    const tile = page.locator('.tile').filter({ hasText: FUNDS[2].name });
+    await shows(tile, 'Market closed');
+    await tile.locator('svg[role=img]').waitFor();
+    await tile.scrollIntoViewIfNeeded();
+    await seen(page, 'tile-closed');
+    fund.open = true;
+    await shows(tile, '501.02');
+    assert.equal(await tile.getByText('Market closed').count(), 0);
+    await seen(page, 'tile-open');
+  });
+
+  await scenario(`the Desk shows the four funds in an open and a closed market at a height of ${height} px`, width, async ({ open, context }) => {
+    const fund = { open: false };
+    await prepareCandles(context, 'alp-*', fund);
+    await prepareDesk(context, FUNDS.map((f) => ({ ...f, slug: f.symbol.toLowerCase().replace('/', '-') })));
+    const page = await open('/');
+    await page.setViewportSize({ width, height });
+    await showAll(page);
+    const four = async (locator) => { await locator.nth(3).waitFor(); assert.equal(await locator.count(), 4); };
+    for (const state of ['closed', 'open']) {
+      fund.open = state === 'open';
+      await four(page.locator('.tile').getByText(fund.open ? '501.02' : 'Market closed', { exact: true }));
+      await four(page.locator('.tile svg[role=img]'));
+      await noError(page);
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await fits(page);
+        await page.screenshot({ path: join(OUT, `settings-fund-desk-${state}-${width}-${colorScheme}.png`), fullPage: true });
+      }
+    }
+    await resolution(page).selectOption('H1');
+    await four(page.locator('.tile').getByText('This market has no H1 candles. M1 to M30 work.', { exact: true }));
+    await fits(page);
+    await page.screenshot({ path: join(OUT, `settings-fund-desk-h1-${width}.png`), fullPage: true });
+  });
+}
+
+await scenario('the tile and the page of a fund wait for the first read and ask again soon', 390, async ({ open, context }) => {
+  const fund = { open: true, loading: 2 };
+  await prepareFund(context, fund);
+  await prepareDesk(context, [{ ...FUNDS[2], slug: 'smoke-test' }]);
+  const page = await open('/');
+  const first = page.waitForResponse((r) => r.url().includes('/live?'));
+  await showAll(page);
+  assert.equal((await first).status(), 503);
+  const strip = page.getByRole('img', { name: /^M5 candles, last / });
+  // the candles come 4 s after the first answer, so at the next price the tile has taken over that answer
+  await page.waitForResponse('**/instruments/smoke-test/price');
+  await page.getByRole('status', { name: 'Loading M5 candles', exact: true }).waitFor();
+  await strip.waitFor(); // within 10 s, and the normal pace is 30 s
+  assert.deepEqual(fund.asked, ['M5', 'M5', 'M5']);
+
+  Object.assign(fund, { loading: 2, asked: [] });
+  const second = page.waitForResponse((r) => r.url().includes('/live?'));
+  await page.goto(`${BASE}/instruments/smoke-test`);
+  assert.equal((await second).status(), 503);
+  await page.waitForResponse('**/instruments/smoke-test/price');
+  await page.getByText('connecting to live data…', { exact: true }).waitFor();
+  await lacks(page.locator('main'), 'Live data unavailable');
+  await page.locator('.chart-card svg[role=img]').waitFor();
+  assert.deepEqual(fund.asked, ['M5', 'M5', 'M5']);
+});
+
+await scenario('a tile asks no more for a timeframe that its market does not have', 390, async ({ open, context }) => {
+  const fund = { open: true };
+  await prepareFund(context, fund);
+  await prepareDesk(context, [{ ...FUNDS[2], slug: 'smoke-test' }]);
+  const page = await context.newPage();
+  await page.clock.install();
+  await page.goto(BASE);
+  await showAll(page);
+  await resolution(page).selectOption('H1');
+  await shows(page.locator('.tile'), 'This market has no H1 candles. M1 to M30 work.');
+  for (let i = 0; i < 2; i++) {
+    await page.clock.fastForward(31_000); // jumps over the 30 s interval
+    await page.waitForResponse('**/instruments/smoke-test/price');
+  }
+  assert.equal(fund.asked.filter((g) => g === 'H1').length, 1, 'the tile asks again');
+  await resolution(page).selectOption('M15');
+  await page.getByRole('img', { name: /^M15 candles, last / }).waitFor();
+});
+
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
+  await scenario(`the card Alpaca prices is readable at a height of ${height} px`, width, async ({ open, context }) => {
+    await prepareAlpaca(context, CONNECTED);
+    const fake = await prepareSources(context, NO_KEY);
+    const page = await open('/settings#providers');
+    await page.setViewportSize({ width, height });
+    const picture = async (part) => {
+      await pricesOf(page).scrollIntoViewIfNeeded();
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await fits(page);
+        await page.screenshot({ path: join(OUT, `settings-prices-${part}-${width}-${colorScheme}.png`) });
+      }
+    };
+    for (const [part, [state, reason, text]] of Object.entries({ 'no-key': NO_KEY, refused: REFUSED, silent: SILENT, works: WORKS })) {
+      Object.assign(fake, { state, reason });
+      await page.reload();
+      await shows(pricesOf(page), text);
+      await picture(part);
+    }
+    assert.ok((await addFunds(page).boundingBox()).height >= 32, 'the button is too low');
+    await addFunds(page).click();
+    await says(pricesOf(page), 'status', ADDED);
+    await picture('added');
+    const [key, prices] = [await alpacaOf(page).boundingBox(), await pricesOf(page).boundingBox()];
+    assert.ok(key.y < prices.y, 'the prices stand above the key');
+  });
+}
 
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [320, 568]]) {
   await scenario(`the tabs, the card Alpaca and its dialogs fit at a height of ${height} px`, width, async ({ open, context }) => {

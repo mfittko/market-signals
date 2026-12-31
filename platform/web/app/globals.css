@@ -296,6 +296,7 @@ a:is(.bot-on, .chip), a.chips > *, label.chip { border-radius: var(--radius); } 
 .settings-tabs button { min-height: 44px; padding: 0 8px; background: transparent; color: var(--text); border: 1px solid var(--border); }
 .settings-tabs button[aria-selected=true] { color: var(--accent); border-color: var(--accent); }
 .settings-page .bot-fields button:not(.ghost) { border: 1px solid var(--accent); font-weight: 500; } /* the size of the ghost button, so a draft moves nothing */
+.source-funds { display: flex; flex-wrap: wrap; column-gap: 24px; margin: 0; padding: 0; list-style: none; } .source-funds a { display: inline-flex; align-items: center; min-height: 44px; }
 /* a label and its unit share one line above the field */
 .settings-page .filter-form label { display: block; } .settings-page .filter-form label > :is(input, select) { display: block; width: 100%; margin-top: 3px; }
 @media (min-width: 561px) {
