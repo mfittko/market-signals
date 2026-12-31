@@ -122,15 +122,23 @@ func inSession(kind string, bar time.Duration, t time.Time) bool {
 // ErrNoTimeframe marks a timeframe that the kind of an instrument never has.
 var ErrNoTimeframe = errors.New("has no timeframe")
 
-// barLength is the length of a timeframe that a new source has for kind. A clock hour of a fund or a stock would mix two
-// sessions.
+// Timeframes are all timeframes of a fund or a stock, shortest first. A clock hour would mix two sessions. Each other kind
+// has no fixed list and gets nil.
+func Timeframes(kind string) []string {
+	if !hasSessions(kind) {
+		return nil
+	}
+	return []string{"M1", "M5", "M15", "M30"}
+}
+
+// barLength is the length of a timeframe that a new source has for kind.
 func barLength(kind, granularity string) (time.Duration, error) {
 	bar, err := domain.GranularityDuration(granularity)
 	if err != nil {
 		return 0, err
 	}
-	if hasSessions(kind) {
-		if !slices.Contains([]string{"M1", "M5", "M15", "M30"}, granularity) {
+	if frames := Timeframes(kind); frames != nil {
+		if !slices.Contains(frames, granularity) {
 			return 0, fmt.Errorf("the kind %s %w %s; choose M1, M5, M15 or M30", kind, ErrNoTimeframe, granularity)
 		}
 	} else if granularity[0] == 'M' && bar >= time.Hour || bar >= 24*time.Hour {

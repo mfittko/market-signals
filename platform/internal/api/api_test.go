@@ -810,6 +810,36 @@ func TestInstrumentListsAWatchedTimeframeBeforeItsFirstCandle(t *testing.T) {
 	}
 }
 
+func TestInstrumentListsEachTimeframeOfAFundWithoutCandles(t *testing.T) {
+	hs, st := setup(t)
+	if _, err := st.DB.ExecContext(t.Context(), `INSERT INTO instruments (symbol,name,market,source,provider_symbol,kind) VALUES
+		('ALP/SPY','Fund','funds','alpaca','SPY','etf'), ('XAG/USD','Silver','commodities','oanda',NULL,'cfd')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ address, chosen, list string }{
+		{"alp-spy", "M5", "M1 M5 M15 M30"},
+		{"alp-spy?granularity=M15", "M15", "M1 M5 M15 M30"},
+		{"alp-spy?granularity=H0", "M5", "M1 M5 M15 M30"},
+		{"alp-spy?granularity=H1", "M5", "M1 M5 M15 M30"},
+		{"xag-usd", "M5", ""},
+		{"xag-usd?granularity=M15", "M15", "M15"},
+	} {
+		code, d := call(t, "GET", hs.URL+"/api/v1/instruments/"+c.address, "", "", nil)
+		var list []string
+		gs, _ := d["granularities"].([]any)
+		for _, g := range gs {
+			g := g.(map[string]any)
+			if g["candles"] != float64(0) || g["last"] != nil {
+				t.Errorf("%s: a timeframe with candles: %v", c.address, g)
+			}
+			list = append(list, g["granularity"].(string))
+		}
+		if got := strings.Join(list, " "); code != 200 || d["granularity"] != c.chosen || got != c.list {
+			t.Errorf("%s: %d with %v and the list %q, want %s and %q", c.address, code, d["granularity"], got, c.chosen, c.list)
+		}
+	}
+}
+
 // The live route itself is covered on the store in live_store_test.go; this test needs no candle provider.
 func TestNewsForOneInstrument(t *testing.T) {
 	hs, st := setup(t)

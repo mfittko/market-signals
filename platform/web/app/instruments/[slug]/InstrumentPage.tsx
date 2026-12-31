@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { api, money, type InstrumentDetail } from '@/lib/api';
+import { api, LOADING_RETRY_MS, money, noSignals, type ApiError, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { BotBadge, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
@@ -100,8 +100,9 @@ function InstrumentView() {
   }, [report, slug, symbol, name, granularity, unreadable]);
   const { tick, newsTick } = useLive(undefined, slug);
   const [tab, setTab] = useState<(typeof TABS)[number]>('signals');
-  const w = useWatchers(true);
-  const { reload } = w, unread = !w.watched;
+  const quiet = noSignals(symbol ?? slug); // the api refuses alerts, agents and predictions here, so the page offers none
+  const w = useWatchers(!quiet);
+  const { reload } = w, unread = !quiet && !w.watched;
   // A page that opened while the api was down holds no settings. Held settings stay, because an edit is based on their revision.
   useEffect(() => { if (tick > 0 && unread) void reload(); }, [tick, unread, reload]);
   const alerts = useRef<HTMLDivElement>(null);
@@ -110,6 +111,7 @@ function InstrumentView() {
   const [liveData, setLive] = useState<Live | null>(null);
   const [liveErr, setLiveErr] = useState<string | null>(null);
   const [price, setPrice] = useState<Price | null>(null);
+  const [closed, setClosed] = useState(false); // the api knows that the market is closed; only a market with a calendar says so
   const pollRange = useRef<PollRange | null>(null);
   const [news, setNews] = useState<NewsItem[]>([]);
   const [newsErr, setNewsErr] = useState<string | null>(null);
@@ -161,13 +163,17 @@ function InstrumentView() {
   // (the last live candles, or the imported history when no live poll has succeeded yet).
   useEffect(() => {
     if (!gran) return;
-    let dead = false;
+    let dead = false, soon: ReturnType<typeof setTimeout> | undefined;
     const pull = async () => {
       if (document.visibilityState !== 'visible') return;
       try {
         const r = await api<Live>(`/instruments/${slug}/live?granularity=${gran}`);
         if (!dead) { setLive({ ...r, granularity: gran }); setLiveErr(null); }
-      } catch (e) { if (!dead) setLiveErr(e instanceof Error ? e.message : String(e)); }
+      } catch (e) {
+        if (dead) return;
+        if ((e as ApiError).code === 'candles_loading') { clearTimeout(soon); soon = setTimeout(pull, LOADING_RETRY_MS); return; } // the card stays as it is
+        setLiveErr(e instanceof Error ? e.message : String(e));
+      }
     };
     setLive(null); setLiveErr(null); // a new timeframe starts at "connecting", never at the old one's failure
     void pull();
@@ -179,7 +185,7 @@ function InstrumentView() {
     };
     const t = setInterval(refresh, POLL_MS);
     document.addEventListener('visibilitychange', refresh);
-    return () => { dead = true; clearInterval(t); document.removeEventListener('visibilitychange', refresh); };
+    return () => { dead = true; clearInterval(t); clearTimeout(soon); document.removeEventListener('visibilitychange', refresh); };
   }, [slug, gran, load]);
 
   // Near-live price every 2s while the tab is visible. It moves the forming candle of the latest
@@ -192,8 +198,8 @@ function InstrumentView() {
       busy = true;
       try {
         const r = await api<Price>(`/instruments/${slug}/price`);
-        if (!dead && Number.isFinite(r.mid)) setPrice(r);
-      } catch { if (!dead) setPrice(null); } // back to the 15s live data
+        if (!dead && Number.isFinite(r.mid)) { setPrice(r); setClosed(false); }
+      } catch (e) { if (!dead) { setPrice(null); setClosed((e as ApiError).code === 'market_closed'); } } // back to the 15s live data
       finally { busy = false; }
     };
     void pull();
@@ -245,10 +251,10 @@ function InstrumentView() {
       <div className="top inst-top">
         <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><GoBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}
-          <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">
+          {quiet ? <span className="muted small">Signal alerts, agents and predictions are not available yet for this market.</span> : <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">
             <label className="chip" style={{ minHeight: 40 }} title="This market is checked for flips, and you get an alert when the filter passes one. Clear the box to stop the flip and volume impulse alerts. A paper bot that is on or holds a position here keeps working."><input type="checkbox" checked={w.alerting?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
             <SaveNote saving={w.saving} reload={w.reload} card={alerts} />
-          </div></div>
+          </div>}</div>
         <div className="seg" role="group" aria-label="Granularity">
           {d.granularities.map((g) => <button key={g.granularity} aria-pressed={g.granularity === d.granularity} onClick={() => pick(g.granularity)}>{g.granularity}{w.alerting?.has(`${d.symbol}|${g.granularity}`) && <span title="Signal alerts on" aria-label="alerts on"> ●</span>}</button>)}
         </div>
@@ -262,7 +268,7 @@ function InstrumentView() {
           {connecting ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
             ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>live data unavailable · last update {liveAt}</span>
-            : `${old ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price && price.spread !== null ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
+            : `${closed && newest ? `market closed · last candle ${when(newest.time)}` : old ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price && price.spread !== null ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
         </span>}>
         {t && !connecting && <AlertLine t={t} kind={kind} alert={alert} now={lastPrice} />}
         {connecting ? (
@@ -326,8 +332,10 @@ function InstrumentView() {
         </div>
 
         <div className="grid">
-          <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.candles.at(-1)?.time} />
-          <AgentsPanel symbol={d.symbol} granularity={d.granularity} agents={d.agents} onChange={load} />
+          {!quiet && <>
+            <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.candles.at(-1)?.time} />
+            <AgentsPanel symbol={d.symbol} granularity={d.granularity} agents={d.agents} onChange={load} />
+          </>}
           <Card title="News" aside={<span className="muted small">last 72h{!newsErr && ` · ${relevantNews.length}`}{escalations > 0 && ` · ${escalations} escalation${escalations === 1 ? "" : "s"}`}</span>}>
             {newsErr ? <p className="msg err" role="alert">Headlines cannot be loaded: {newsErr}</p> : shownNews.length === 0 ? <div className="empty">{pendingNews > 0 ? `Translating and sorting ${pendingNews} headlines…` : news.length > 0 ? 'No headlines on this market.' : 'No cached headlines.'}</div> : (
               <ul className="news">

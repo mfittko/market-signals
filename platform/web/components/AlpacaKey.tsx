@@ -15,8 +15,9 @@ function refusal(e: ApiError): string {
 }
 
 // The connection of the Alpaca test account. The first request only checks the key, and the operator then confirms the
-// account in a dialog. The secret and the token leave their fields after each try, and nothing keeps them.
-export function AlpacaKey() {
+// account in a dialog. The secret and the token leave their fields after each try, and nothing keeps them. changed runs
+// after each request that can have changed the stored key.
+export function AlpacaKey({ changed }: { changed: () => void }) {
   const [state, setState] = useState<State | null>(); // undefined before the answer and null after a failed read
   const [account, setAccount] = useState<Account>(); // the account that the dialog shows
   const [note, setNote] = useState<{ ok: boolean; text: string }>();
@@ -49,6 +50,7 @@ export function AlpacaKey() {
     if (!answer || proof === 'changed') {
       clear(); // before the read, which can take long
       if (!answer) for (const dialog of [confirm, remove]) dialog.current?.close();
+      changed();
       await read();
     }
     setBusy(false);

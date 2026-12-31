@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { api, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
 import { pairOf, pausesOf } from '@/lib/bots';
 import { LABELS, loadSettings, operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
@@ -8,6 +8,7 @@ import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { AlertsCard, CardSave, DesignCard, FilterCard, GRANS, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
 import { AlpacaKey } from '@/components/AlpacaKey';
+import { AlpacaPrices } from '@/components/AlpacaPrices';
 import { SettingsTabs } from '@/components/SettingsTabs';
 
 type LlmSettings = {
@@ -37,6 +38,7 @@ export default function SettingsPage() {
     if (ok) setEpoch((n) => n + 1); // a failed read keeps the drafts
     return ok;
   }, [load]);
+  const [keyChange, keyChanged] = useReducer((n: number) => n + 1, 0); // the card of the prices follows the card of the key
   // the Reload button of the page for a failed first read: it goes away on success, so the heading takes the focus
   const [recovered, setRecovered] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -57,7 +59,8 @@ export default function SettingsPage() {
       <SettingsTabs cards={[
         // these two cards show the held settings, and a new key would drop their message and focus
         ['bots', <GoBotsCard bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} epoch={epoch} />],
-        ['providers', <AlpacaKey />],
+        ['providers', <AlpacaKey changed={keyChanged} />],
+        ['providers', <AlpacaPrices keyChange={keyChange} />],
         ['alerts', <WatchersCard reload={reloadAll} />],
         ['theme', <DesignCard />],
         ['models', <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>],
