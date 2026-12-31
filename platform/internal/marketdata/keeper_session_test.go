@@ -567,6 +567,66 @@ func slowNewSources(t *testing.T, took time.Duration) {
 	})
 }
 
+// brokenFund is a store that cannot read the newest bar of a fund.
+type brokenFund struct{ *fakeStore }
+
+func (s brokenFund) Newest(ctx context.Context, inst, gran string) (time.Time, bool, error) {
+	if strings.HasPrefix(inst, "ALP/") {
+		return time.Time{}, false, errors.New("no read")
+	}
+	return s.fakeStore.Newest(ctx, inst, gran)
+}
+
+// oanda takes 50 s of each tick, so no new source gets a request.
+func TestAFundThatWaitsInEveryTickBecomesStale(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := testutil.RowDB(func(_ string, args []driver.NamedValue) []driver.Value {
+			if len(args) > 0 && args[0].Value == "ALP/SPY" {
+				return []driver.Value{SourceAlpaca, "SPY", "etf"}
+			}
+			return nil
+		})
+		defer d.Close()
+		var ticks []string
+		feeds := NewFeeds(d, minuteSource{50 * time.Second, &ticks}, fund{bars: func(context.Context, int, time.Time) ([]Candle, error) {
+			t.Error("the fund is asked")
+			return nil, nil
+		}})
+		store := newStore(map[string]any{"watchers": "XAU/USD|M1,ALP/SPY|M5"})
+		store.bars["ALP/SPY|M5"] = []time.Time{time.Date(2000, 1, 3, 14, 30, 0, 0, time.UTC)}
+		newKeeper := func(s Store) *Keeper {
+			return &Keeper{Store: s, Feeds: feeds, Log: slog.New(slog.DiscardHandler), Health: &FeedHealth{}}
+		}
+		k := newKeeper(store)
+		check := func(name string, k *Keeper, hour, minute int, failing, stale []string) {
+			t.Helper()
+			time.Sleep(time.Until(time.Date(2000, 1, 3, hour, minute, 5, 0, time.UTC)))
+			tick(t, k)
+			if h := k.Health.Load(); !slices.Equal(h.Failing, append([]string{"XAU/USD|M1"}, failing...)) || !slices.Equal(h.Stale, stale) {
+				t.Errorf("%s: failing %v, stale %v, want %v and %v", name, h.Failing, h.Stale, failing, stale)
+			}
+		}
+		pair := []string{"ALP/SPY|M5"}
+		check("three missing bars", k, 14, 50, nil, nil)
+		check("four missing bars", k, 14, 55, nil, pair)
+		check("a new keeper", newKeeper(store), 14, 56, nil, pair)
+		check("a failed store read", newKeeper(brokenFund{store}), 14, 57, pair, nil)
+		check("after the close", k, 21, 0, nil, nil)
+		store.vals["watchers"] = "XAU/USD|M1,ALP/SPY|H1"
+		check("a timeframe that a fund never has", newKeeper(store), 21, 1, []string{"ALP/SPY|H1"}, nil)
+	})
+}
+
+func TestABotKeyAloneCausesNoRequestToANewSource(t *testing.T) {
+	d := newFundDay(t, "M5", 0, "2026-12-15 16:00:00")
+	d.store.vals["watchers"] = "ALP/QQQ|M5"
+	d.store.vals["bot"] = map[string]any{"bots": map[string]any{"ALP/SPY|M5": map[string]any{"enabled": false}}}
+	d.want("the watched pair", d.run("2026-12-15 16:01:00", nil), "12-15 16:00")
+	if len(d.store.bars["ALP/QQQ|M5"]) == 0 || len(d.stored()) != 0 {
+		t.Errorf("%d bars of the watched pair and %d of the bot key", len(d.store.bars["ALP/QQQ|M5"]), len(d.stored()))
+	}
+}
+
 func TestTheTimeOfTheLastGoodAnswerIsWallTime(t *testing.T) {
 	d := newFundDay(t, "M5", 0, "2026-12-15 16:02:00")
 	d.clock = time.Now().Add(time.Until(d.clock)) // the same time, with the monotonic reading of the real clock

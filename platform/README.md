@@ -1291,7 +1291,8 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
   No prediction, flip message or filter call starts on such a pair.
 - All new sources together get at most 30 s per sweep. After a slow part of `oanda` they get less, so their time ends 5 s
   before the next sweep is due. A request starts only while 10 s of this time are left. The other pairs wait for the next
-  sweep, which starts with the pair that has waited longest. A pair that waits keeps its last state in health.
+  sweep, which starts with the pair that has waited longest. A pair that waits keeps its last
+  fault in health, and each sweep judges by its newest stored bar whether it is stale.
 - `settings.NoSignals` names the markets of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
   new default pair and a bot on them with `settings.ErrNoSignals`. This covers the settings routes and the cards of the
   copilot, and the Settings page shows the text. The market page offers no signal alerts, no agent and no prediction there,
@@ -1340,8 +1341,8 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - When the newest bar is missing in a good answer, the keeper asks once more in the next round, because a source can deliver a
   bar late. It also goes on in the next round when a source cuts a long answer. After an error it asks again in each round,
   also at night, and the pair is failing until the next good answer. The pair is stale while more than 3 of the newest
-  bars of the running session are missing. While the market is closed, no pair becomes stale. A pair that still waits for its
-  turn keeps its last state until then.
+  bars of the running session are missing. While the market is closed, no pair becomes stale. Each round judges
+  this also for a pair that still waits for its turn. Such a pair keeps its last fault until then.
 - `Feeds` calculates the start of the wanted number of session bars, and the source returns all bars from there on.
   `Feeds` drops the bars outside the session, off the time grid or without a price above 0, and the bars that are not
   complete. After that, it keeps the newest wanted bars. A bar is complete when its end plus the delay of the source is not
@@ -1578,7 +1579,7 @@ store read fails) gets the stale-store error
 
 - Combos are the `watchers` pairs (or `instrument` and `granularity`, by default BCO/USD M5, when no entry has an
   instrument), the `bot.bots` keys, every stored pair, and the M1 and own pair of every open
-  shadow position. Of another source than `oanda`, only the watched pairs and the `bot.bots` keys count. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
+  shadow position. Of another source than `oanda`, only the watched pairs count, and a `bot.bots` key alone does not. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
   `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers`, `instrument`, `granularity`
   and `bot.bots` from the Go settings store on each sweep, so a console change reaches it at the next sweep.
   A pair whose prices are off gets no request, see [Prices that are off](#prices-that-are-off).

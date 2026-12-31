@@ -67,13 +67,12 @@ type Keeper struct {
 	requested  bool                    // a request went out in this tick
 }
 
-// sessionPair is what the keeper remembers of a pair of a new source while each tick has it. err, behind and changed are the
-// findings of its last step, which stay while it waits.
+// sessionPair is what the keeper remembers of a pair of a new source while each tick has it. err and changed are the findings
+// of its last step, which stay while it waits. Each tick judges anew whether the pair is stale.
 type sessionPair struct {
 	asked   time.Time // the time, less the delay, that its good answers cover
 	turn    int       // the number of its last step; the pair with the lowest one has waited longest
 	err     error
-	behind  bool
 	changed bool // its source gives the stored bars on another price basis
 }
 
@@ -126,7 +125,7 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	k.requested = false
 	var failing, stale, changed []string
 	var limited context.Context // for the new sources; it starts after the pairs of oanda
-	pairs, feeds := k.sweep(ctx, combos(vals, stored), WatchedPairs(vals))
+	pairs, feeds := k.sweep(ctx, combos(vals, stored), settings.WatchedPairs(vals))
 	for _, combo := range pairs {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -136,7 +135,7 @@ func (k *Keeper) Tick(ctx context.Context) error {
 		if err != nil || inst == "" {
 			continue
 		}
-		var behind, waits bool
+		var behind, logged bool
 		f := feeds[inst]
 		switch {
 		case f.err != nil:
@@ -152,23 +151,26 @@ func (k *Keeper) Tick(ctx context.Context) error {
 				defer cancel()
 			}
 			p := k.sessions[combo]
-			// a pair without the time for a whole request waits for the next tick
+			// a pair without the time for a whole request waits for the next tick and keeps its last fault
 			if end, _ := limited.Deadline(); time.Until(end) < sourceLimit {
-				waits = true
+				behind, err = k.waitingStale(ctx, f, gran, bar, now) // ctx, because limited can be over
+				if p.err != nil {
+					err, logged = p.err, true
+				}
 			} else {
 				k.turns++
 				p.turn = k.turns
-				p.behind, p.err = k.keepSession(limited, p, f, gran, bar, now)
+				behind, p.err = k.keepSession(limited, p, f, gran, bar, now)
+				err = p.err
 			}
-			if err = p.err; p.changed {
-				changed = append(changed, combo)
+			if p.changed {
+				changed, behind = append(changed, combo), false
 			}
-			behind = p.behind && !p.changed
 		}
 		if k.left(combo, err) {
 			continue
 		}
-		if err != nil && !waits && ctx.Err() == nil {
+		if err != nil && !logged && ctx.Err() == nil {
 			k.Log.Error("candle keep failed", "combo", combo, "err", err)
 		}
 		switch {
@@ -291,14 +293,32 @@ func (k *Keeper) keepSession(ctx context.Context, p *sessionPair, f feed, gran s
 			p.asked = ended
 		}
 	}
+	return sessionStale(kind, bar, newest, ended), nil
+}
+
+// waitingStale is behind of keepSession for a pair that waits for its turn. It reads the store and sends no request.
+func (k *Keeper) waitingStale(ctx context.Context, f feed, gran string, bar time.Duration, now time.Time) (bool, error) {
+	if _, err := barLength(f.in.Kind, gran); err != nil {
+		return false, err
+	}
+	newest, _, err := k.Store.Newest(ctx, f.in.Symbol, gran)
+	if err != nil {
+		return false, err
+	}
+	delay, _ := f.source.Delay(f.in.Kind)
+	return sessionStale(f.in.Kind, bar, newest, now.Add(-delay)), nil
+}
+
+// sessionStale reports whether more than staleBars bars of the session that runs at the time ended are missing after newest.
+func sessionStale(kind string, bar time.Duration, newest, ended time.Time) bool {
 	oldest := barsBack(kind, bar, staleBars+1, ended)
 	if hasSessions(kind) {
 		// bars that the last session left out are no fault at night and in the first bars of the next one
 		if open, _, _ := session(ended); !marketOpen(kind, ended) || oldest.Before(open) {
-			return false, nil
+			return false
 		}
 	}
-	return newest.Before(oldest), nil
+	return newest.Before(oldest)
 }
 
 // basisChanged reports whether the source changed the prices of the stored bars, for example after a split. It has when each
