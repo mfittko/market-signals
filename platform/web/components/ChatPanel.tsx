@@ -231,7 +231,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
         onFill(ev, at, signal, (done) => { fills[i] = { ...line, done }; update({ fills: [...fills] }); });
       } else if (ev.type === 'tool') {
         if (ev.state === 'running') tools.push(ev);
-        else tools[tools.length - 1] = ev;
+        else tools[tools.findIndex((t) => t.name === ev.name && t.state === 'running')] = ev; // calls can end in another order
         update({ tools: [...tools] });
       } else if (ev.type === 'delta') {
         content += ev.text;

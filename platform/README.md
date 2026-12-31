@@ -895,6 +895,29 @@ route stores no message. Its model call has the call site `suggestions` in the s
 - The fixed questions show until the first reply. An error is not shown, and the present questions stay. A reply that arrives
   while the keyboard focus is on a question is dropped.
 
+### Tool calls of an answer
+
+The model can make tool calls in seven of the at most eight rounds of an answer (`internal/chat/rounds.go`,
+`internal/chat/tools.go`). The system text asks it to request all the sources that it needs in one reply.
+
+- Calls that only read run at the same time when they directly follow each other: `market_prediction`, `fxempire_articles`,
+  `sentinel_news`, `truthsocial_posts`, `live_rates` and `price_distance`. Every other call waits for the calls before it, and
+  the calls after it wait for it. So a read after `open_page` uses the opened chart. A new tool keeps its order until its name
+  is in `readTools`.
+- The model gets the results in the order of its calls.
+- The first 4 calls of a reply run. Each further one gets a refusal that asks for it in the next reply.
+- A call has 45 seconds, and `live_rates` has 30. When only this limit ends, or when a read panics, the model reads "tool
+  unavailable" for this call and keeps the other results. A panic also writes one line `chat tool panic` with its stack. A
+  panic in the shared run of `market_prediction` writes the line `prediction panic` with its stack in place of it. A change
+  that reached its limit still counts as the one change of the answer, because it can be stored.
+- After a stop, a typed answer ends at once, also while reads run. In a voice answer, the calls that run end first, and no later
+  call starts.
+- In `sentinel_news.mjs`, GDELT, NewsAPI.ai and GNews start with the other sources and have 3.5 seconds each. The other sources
+  have 15 seconds. The sentinel briefing uses the same limits.
+- The log has one line `chat step` for each round and each call that ran: `kind` (`round` or `call`), `name` (the tool, or `chat` or
+  `voice` for a round), `ms`, `size` (the bytes of the text) and, for a round, `calls`. It holds no question, argument, result
+  or error text. After a stop of a typed answer, the calls that still run write no line.
+
 ### Map of the pages
 
 `internal/chat/pages.json` is the only list of the pages that the copilot can open. The copilot also knows the page
@@ -1101,7 +1124,7 @@ Messages of the api:
   `stop` ends an answer.
 - With `voiceInterrupt` on, speech ends an answer as `stop` does. Both end the present answer and the questions that wait.
   The text so far is stored with `(interrupted)` at its end, and a card that was already made appears. Each waiting question still
-  gets its event `question`, and its stored answer is only `(interrupted)`. A tool that runs ends first, and the later tool calls
+  gets its event `question`, and its stored answer is only `(interrupted)`. The tools that run end first, and the later tool calls
   of that round do nothing. The next question waits for this end.
 - The api finds the language of a question by umlauts and two short lists of words, and it uses the voice Johanna for German and
   Dennis for English. A question without a clear language keeps the language of the answer before. The first one is English.
