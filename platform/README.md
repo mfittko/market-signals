@@ -316,9 +316,11 @@ Each change of a console page meets this standard, phones that are held sideways
      instrument page have the corner `--radius`. The bot mark inside a Desk tile or a list row may be round, because the
      mark is only a part of the larger link.
    - A design in `web/app/designs.css` may replace these tokens of `web/app/globals.css`: the colours, the type
-     families, `--radius`, `--radius-card`, `--fs-small` and `--menu`. `--menu` always equals the height of the menu in
-     one row, because the copilot beside the page starts there. A design may also set its own text sizes from 12 px up. It
-     sets no height of a control.
+     families, `--radius`, `--radius-card`, `--fs-small`, `--menu` and `--price-row`. `--menu` always equals the height of
+     the menu in one row, because the copilot beside the page starts there. `--price-row` is the smallest height of the
+     price row of a Desk tile. A design with a larger price sets it to the measured height of the row with a price, so that
+     nothing moves when the price arrives. A design may also set its own text sizes from 12 px up. It sets no height of a
+     control.
 
 A landscape phone is a screen that is at most 500 px high and at least 560 px wide. These places hold the
 limits: the media query for landscape phones near the end of `web/app/globals.css`, the query of the login page (`.login`)
