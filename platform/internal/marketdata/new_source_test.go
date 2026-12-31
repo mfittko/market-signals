@@ -162,6 +162,47 @@ func TestARequestToANewSourceEndsAfterTenSeconds(t *testing.T) {
 	}
 }
 
+func TestAForgottenPriceNeverComesBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mid, wait, calls := 500.0, time.Duration(0), 0
+		src := &PriceSource{Feeds: fundFeeds(t, fund{every: 10 * time.Second, quote: func(context.Context) (Price, error) {
+			calls++
+			p := Price{Mid: mid, Time: time.Now().Format(time.RFC3339)}
+			time.Sleep(wait)
+			return p, nil
+		}})}
+		want := func(price float64, asked int, prev ...float64) {
+			t.Helper()
+			p, err := src.Price(t.Context(), "ALP/SPY")
+			if err != nil || p.Mid != price || calls != asked || (p.PrevMid != nil) != (len(prev) == 1) || p.PrevMid != nil && *p.PrevMid != prev[0] {
+				t.Errorf("%+v with the last change %v, %v after %d requests, want %v %v after %d", p, p.PrevMid, err, calls, price, prev, asked)
+			}
+		}
+		time.Sleep(time.Until(time.Date(2000, 1, 3, 15, 0, 0, 0, time.UTC))) // a session
+		want(500, 1)
+		mid = 510
+		time.Sleep(10 * time.Second)
+		want(510, 2, 500)
+		src.Forget("ALP/SPY")
+		mid = 20
+		want(20, 3)
+
+		// a price of the old market that still loads
+		time.Sleep(10 * time.Second)
+		mid, wait = 21, 3*time.Second
+		go src.Price(t.Context(), "ALP/SPY")
+		synctest.Wait()
+		src.Forget("ALP/SPY")
+		mid, wait = 70, 0
+		want(70, 5)
+		time.Sleep(3 * time.Second)
+		want(70, 5)
+		mid = 71
+		time.Sleep(7 * time.Second)
+		want(71, 6, 70)
+	})
+}
+
 func TestAPriceOfANewSourceIsAskedOncePerQuoteEvery(t *testing.T) {
 	calls, fails := 0, false
 	clock := utc(t, "2026-12-15 20:59:30")

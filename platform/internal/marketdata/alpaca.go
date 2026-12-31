@@ -9,7 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
+	"regexp"
 	"strconv"
 	"sync"
 	"time"
@@ -37,7 +37,12 @@ const (
 
 var alpacaPaths = map[string]string{"bars": "/v2/stocks/bars", "price": "/v2/stocks/snapshots"}
 
+// alpacaTickers are the first funds.
 var alpacaTickers = []string{"SPY", "QQQ", "GLD", "USO"}
+
+// AlpacaTicker is the form of a ticker that may enter a request to Alpaca. It holds no comma, slash, space or &, so a
+// request always asks for one symbol.
+var AlpacaTicker = regexp.MustCompile(`^[A-Z]{1,5}(\.[A-Z]{1,3})?$`)
 
 var alpacaTimeframes = map[string]string{"M1": "1Min", "M5": "5Min", "M15": "15Min", "M30": "30Min"}
 
@@ -161,7 +166,7 @@ func (c *AlpacaClient) Price(ctx context.Context, feed, ticker string) (AlpacaPr
 
 // get sends r and its further pages. read takes one body and returns the token of the next page, or a reason.
 func (c *AlpacaClient) get(ctx context.Context, r alpacaRequest, q url.Values, read func([]byte) (token, reason string)) error {
-	if r.feed != "iex" || !slices.Contains(alpacaTickers, r.ticker) {
+	if r.feed != "iex" || !AlpacaTicker.MatchString(r.ticker) {
 		return AlpacaError{Reason: alpacaBadAnswer}
 	}
 	q.Set("feed", r.feed)
@@ -292,7 +297,7 @@ func (c *AlpacaClient) fault(r alpacaRequest, key alpacaKey, reason string) erro
 		return c.limit
 	}
 	e := AlpacaError{Reason: reason}
-	if reason == alpacaTimedOut || reason == alpacaUnreachable || reason == alpacaServerError {
+	if reason == alpacaTimedOut || reason == alpacaUnreachable { // a server error can come from one symbol only
 		r = alpacaRequest{}
 	}
 	if key == c.key {
