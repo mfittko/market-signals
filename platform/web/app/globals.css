@@ -173,6 +173,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .desk-page .tool { font-family: inherit; padding: 2px 8px; }
 .desk-page .fav { font-size: 22px; }
 .desk-page .inst { align-content: start; } /* a card that is stretched to the height of its row keeps its lines at the top */
+.desk-page .inst .live { align-items: end; min-height: var(--price-row, 0); } /* a design with a larger price gives the measured height, so that nothing moves when the price arrives */
 .inst .marks { display: flex; justify-content: end; gap: 6px; align-items: center; }
 .desk-page .inst .bots { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; }
 .desk-page .inst h3 { flex: 1; } /* the name gives way before the chips */
