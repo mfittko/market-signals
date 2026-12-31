@@ -61,7 +61,7 @@ lock is the single-instance guarantee for every Go job. No job kind needs its ow
 
 Go reader: none. Go owns candles in every stack: the candle keeper always runs, and every Go candle, chart,
 indicator and quote read uses the Go store, with the stale-store error when the store cannot answer. One read
-differs: the live route of a market page reads the price provider when the store has no fresh bars.
+differs: the live route of an instrument page reads the price provider when the store has no fresh bars.
 
 Verify: wait two minutes after the api start, so the keeper finishes one sweep. It ticks 5 s after each whole
 minute. Before that sweep the health route ignores the keeper. Then read `GET http://<api-host>/api/v1/health`.
@@ -165,7 +165,7 @@ Run the live commands from `platform/` of the main checkout. Check these points 
 - The console notifications are on, if you want them after the handover. Open Settings in each browser that you use.
   Under "Alerts and notifications", allow notifications and tick "Signals sent as alerts, new alert rule fires, and
   follow-through watches". The console raises a notification only while one of its tabs is open. Tick the pairs that you
-  want alerts for under "Signal alerts per market". When no pair is stored, Go still watches the default pair, which is
+  want alerts for under "Signal alerts per instrument". When no pair is stored, Go still watches the default pair, which is
   `instrument` and `granularity` of the settings, else `BCO/USD` on M5 (`platform/internal/scheduler/cadence.go`), and
   the console shows its signals.
 - The filter provider has a Go backend. This query prints `provider` and `llmFallbackProvider` from the Go store:

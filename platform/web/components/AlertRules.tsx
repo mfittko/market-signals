@@ -52,7 +52,7 @@ export function AlertRules() {
       <PhoneMessages s={settings} />
       {pairs && <details>
         <summary style={{ cursor: 'pointer' }}>Add a rule</summary>
-        <p className="small muted" style={{ margin: 0 }}>Choose a watched market. Its chart opens with the copilot. Describe the alert there, then check the draft and create it.</p>
+        <p className="small muted" style={{ margin: 0 }}>Choose a watched instrument. Its chart opens with the copilot. Describe the alert there, then check the draft and create it.</p>
         <div className="chips" style={{ columnGap: 16 }}>{pairs.map(([i, g]) => <Link key={`${i}|${g}`} style={{ lineHeight: '40px' }} href={chartLink(i, g)} onNavigate={show}>{i} {g}</Link>)}</div>
       </details>}
       <p ref={status} tabIndex={-1} role="status" className={deleted ? 'msg ok' : 'sr-only'}>{deleted}</p>
