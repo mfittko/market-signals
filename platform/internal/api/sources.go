@@ -17,18 +17,22 @@ import (
 type sourceInstrument struct {
 	Symbol string `json:"symbol"`
 	Name   string `json:"name"`
+}
+
+type listedInstrument struct {
+	sourceInstrument
 	Ticker string `json:"ticker"` // the name at the source, for example BRK.B of ALP/BRKB
 }
 
-func (s *Server) sourceInstruments(ctx context.Context, source string) ([]sourceInstrument, error) {
+func (s *Server) sourceInstruments(ctx context.Context, source string) ([]listedInstrument, error) {
 	rows, err := s.st.DB.QueryContext(ctx, `SELECT symbol, name, COALESCE(provider_symbol, symbol) FROM instruments WHERE source=$1 ORDER BY symbol`, source)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []sourceInstrument{}
+	out := []listedInstrument{}
 	for rows.Next() {
-		var in sourceInstrument
+		var in listedInstrument
 		if err := rows.Scan(&in.Symbol, &in.Name, &in.Ticker); err != nil {
 			return nil, err
 		}
@@ -41,7 +45,7 @@ func (s *Server) sourceInstruments(ctx context.Context, source string) ([]source
 func (s *Server) getSources(w http.ResponseWriter, r *http.Request) {
 	type row struct {
 		marketdata.SourceState
-		Instruments []sourceInstrument `json:"instruments"`
+		Instruments []listedInstrument `json:"instruments"`
 	}
 	out := []row{}
 	if a := s.cfg.Feeds.Alpaca(); a != nil {
