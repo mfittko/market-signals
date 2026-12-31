@@ -1522,9 +1522,8 @@ To see the first funds:
 2. Connect the test account under **Settings → Providers**.
 3. Press "Add first funds" in the card "Alpaca prices". This adds SPY, QQQ, GLD and USO as `ALP/SPY`, `ALP/QQQ`, `ALP/GLD` and
    `ALP/USO`. Nothing is added without this click. The button goes away when all four funds are there.
-4. Open a fund by its link in the card. To see the funds on the Desk, clear the box "Only with a bot or agent" there, and choose
-   the market "all" or "funds". The search box "Find an instrument" on the Desk also finds a fund, with any choice of the
-   filters.
+4. Open a fund by its link in the card. To see a fund on the Desk, enter its ticker in the box
+   "Find an instrument" there. The search finds it with any choice of the filters.
 
 A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5. The buttons above the chart
 choose another timeframe, and the address keeps it, for example `/instruments/alp-spy?granularity=M15`. The program stores no
@@ -1579,8 +1578,8 @@ While the source works, the card "Alpaca prices" has the field "Ticker". Enter f
 shows the ticker, the name and the exchange. "Add" stores the instrument, and nothing is stored before. The new instrument
 has the same charts and the same price as the first funds, and it has no signals, bots, agents, predictions or alert rules.
 The card also writes it into the favourites of the Desk in this browser, so the Desk shows it with each filter. An open Desk
-in another tab can overwrite this entry. To see the instrument then, clear the box "Only with a bot or agent" on the Desk or
-press "Show all instruments" there.
+in another tab can overwrite this entry. To see the instrument then, enter its ticker in the box "Find an instrument" on
+the Desk.
 
 "Remove" beside an instrument deletes it after a dialog, also a first fund, also without a key and during a fault. Its page
 and its price then answer 404. "Add first funds" brings a removed first fund back. The removal has three steps:
