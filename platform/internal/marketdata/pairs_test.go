@@ -56,3 +56,41 @@ func TestPGStorePairsCoverOpenPositions(t *testing.T) {
 		}
 	}
 }
+
+func TestPGStorePairsListEachStoredPairOnce(t *testing.T) {
+	d := testutil.DB(t)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := d.ExecContext(t.Context(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	check := func(step string, want ...string) {
+		t.Helper()
+		got, err := marketdata.PGStore{DB: d}.Pairs(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Sort(got); !slices.Equal(got, want) {
+			t.Errorf("%s: pairs %q, want %q", step, got, want)
+		}
+	}
+	const at, next = `'2026-01-05T10:00:00.000000Z'`, `'2026-01-05T10:05:00.000000Z'`
+	check("an empty database")
+	exec(`INSERT INTO candles VALUES ('B/USD', 'M5', ` + at + `, 1, 1, 1, 1, 1), ('B/USD', 'M5', ` + next + `, 1, 1, 1, 1, 1)`)
+	check("one pair", "B/USD|M5")
+	exec(`INSERT INTO candles VALUES ('C/USD', 'M5', ` + at + `, 1, 1, 1, 1, 1), ('A/USD', 'H1', ` + at + `, 1, 1, 1, 1, 1),
+		('B/USD', 'M15', ` + at + `, 1, 1, 1, 1, 1), ('B/USD', 'H4', ` + at + `, 1, 1, 1, 1, 1)`)
+	stored := []string{"A/USD|H1", "B/USD|H4", "B/USD|M15", "B/USD|M5", "C/USD|M5"}
+	check("several pairs", stored...)
+
+	exec(`INSERT INTO agents (id, name, instrument, granularity, runtime, allowed_tools) VALUES ('a', 'a', 'C/USD', 'M5', 'mock', '[]');
+		INSERT INTO sessions (id, agent_id) VALUES (1, 'a');
+		INSERT INTO snapshots (id, idem_key, instrument, granularity, event, source, payload, digest) VALUES (1, 'k', 'C/USD', 'M5', 'flip', 'engine', '{}', 'x');
+		INSERT INTO runs (id, agent_id, session_id, snapshot_id, trigger) VALUES (1, 'a', 1, 1, 'flip');
+		INSERT INTO shadow_positions (agent_id, run_id, instrument, granularity, side, notional, entry_price, entry_time, initial_stop, stop)
+			VALUES ('a', 1, 'C/USD', 'M5', 'long', 1, 1, ` + at + `, 1, 1)`)
+	check("an open position", "A/USD|H1", "B/USD|H4", "B/USD|M15", "B/USD|M5", "C/USD|M1", "C/USD|M5")
+	exec(`DELETE FROM candles`)
+	check("an open position without candles", "C/USD|M1", "C/USD|M5")
+}

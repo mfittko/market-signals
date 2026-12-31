@@ -330,14 +330,14 @@ func TestNewestUsesTheWholeKeyOfTheSpreads(t *testing.T) {
 					t.Fatal(err)
 				}
 				plan = append(plan, detail)
-				candles = candles || strings.Contains(detail, "SEARCH candles USING")
+				candles = candles || strings.Contains(detail, "SEARCH candles USING COVERING INDEX")
 				spreads = spreads || strings.Contains(detail, "candle_spreads") && strings.Contains(detail, "time=?")
 			}
 			if err := rows.Err(); err != nil {
 				t.Fatal(err)
 			}
 			if !candles || !spreads {
-				t.Errorf("want a key search of candles and the whole key of candle_spreads, got plan %q", plan)
+				t.Errorf("want a search of candles in the covering index alone and the whole key of candle_spreads, got plan %q", plan)
 			}
 		})
 	}

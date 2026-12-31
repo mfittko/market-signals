@@ -1,0 +1,1 @@
+- Platform: the status, the Desk, the chart of a bot, the candle keeper and the alert rules read far fewer pages of the database, so they depend less on a busy disk. The migrations 017 and 018 add seven indexes and change no row. The first start after the update takes some seconds longer (#901)
