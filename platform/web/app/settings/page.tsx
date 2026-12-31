@@ -317,7 +317,7 @@ function AddBot({ loading, add }: { loading: boolean; add: (pair: string) => voi
     </form>
     {/* a plain link, because only a native change of the hash opens another tab; the tab takes the focus, as the link goes out of view */}
     <p className="small muted">A new bot starts switched off. Before you switch it on, choose its <Link href="/strategies">strategy</Link> and tick its pair under <a
-      href="/settings#alerts" onClick={() => document.getElementById('settings-tab-alerts')?.focus()}>"Signal alerts per market"</a>.</p>
+      href="/settings#alerts" onClick={() => document.getElementById('settings-tab-alerts')?.focus()}>"Signal alerts per instrument"</a>.</p>
   </>;
 }
 

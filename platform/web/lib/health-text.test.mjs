@@ -16,16 +16,30 @@ test('each known fault reads as one plain sentence', () => {
     ['worker_missing', 'no online worker offers runtime llm', 'Some agents cannot run, because no worker is online for them.'],
     ['model_cap_reached', 'model spend $5.00 of the $5.00 daily cap', 'The daily model budget is used up, so model calls stop until 00:00 UTC.'],
     ['feed_unreachable', 'the candle keeper could not fetch or store XAU/USD|M5', 'Gold gets no new prices since 13:05.'],
-    ['feed_unreachable', 'the candle keeper has not finished a sweep for over 5 minutes', 'The price feed has stopped for all markets.'],
-    ['feed_unreachable', 'the candle keeper could not fetch or store XAU/USD|M5; the candle keeper has not finished a sweep for over 5 minutes', 'The price feed has stopped for all markets.'],
+    ['feed_unreachable', 'the candle keeper has not finished a sweep for over 5 minutes', 'The price feed has stopped for all instruments.'],
+    ['feed_unreachable', 'the candle keeper could not fetch or store XAU/USD|M5; the candle keeper has not finished a sweep for over 5 minutes', 'The price feed has stopped for all instruments.'],
     ['feed_age', 'stored candles are more than 3 bars behind for XAU/USD|M5, XAU/USD|H1, XAG/USD|M15', 'Gold gets no new prices since 13:05, Silver since 12:50.'],
     ['monitor_overdue', 'the position monitor has not judged', 'Open positions are not checked right now, so a stop or target can be missed.'],
-    ['cycle_deadline', 'H1, M5: the last cycle passed its deadline', 'The last market check took too long for H1, M5.'],
-    ['cycle_hook_error', 'M5: a cycle hook failed (alerts)', 'A step of the last market check failed for M5.'],
-    ['cycle_overdue', 'M5: no cycle started or finished on time', 'The market check is late for M5.'],
+    ['cycle_deadline', 'H1, M5: the last cycle passed its deadline', 'The last check of the instruments took too long for H1, M5.'],
+    ['cycle_hook_error', 'M5: a cycle hook failed (alerts)', 'A step of the last check of the instruments failed for M5.'],
+    ['cycle_overdue', 'M5: no cycle started or finished on time', 'The check of the instruments is late for M5.'],
     ['calendar_ends', 'the trading calendar of US funds and stocks ends on 2029-12-31; install a version with the next dates', 'The trading calendar of US funds and stocks needs its next dates, so install a newer version.'],
   ]) assert.deepEqual(lines([fault(name, detail)]), [want], name);
   assert.deepEqual(lines([], true), ['Paper trading is halted, so the bots open no new trades.']);
+});
+
+test('a changed price basis shows the sentence of the api and stops no other row', () => {
+  const basis = 'The prices of ALP/USO M5 have changed their basis, for example after a split. Remove the instrument in Settings and add it again.';
+  const pair = 'the candle keeper could not fetch or store XAU/USD|M5';
+  const sweep = 'the candle keeper has not finished a sweep for over 5 minutes';
+  for (const [detail, want, stopped] of [
+    [basis, basis, false],
+    [`${pair}; ${basis}`, `Gold gets no new prices since 13:05. ${basis}`, true],
+    [`${sweep}; ${basis}`, `The price feed has stopped for all instruments. ${basis}`, true],
+  ]) {
+    assert.deepEqual(lines([fault('feed_unreachable', detail)]), [want]);
+    assert.equal(priceStopped({ symbol: 'XAG/USD', stale: true }, [fault('feed_unreachable', detail)]), stopped, detail);
+  }
 });
 
 test('a failing alert filter and an unknown fault show the detail of the api', () => {

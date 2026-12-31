@@ -305,7 +305,7 @@ func TestASweepBringsNothingOfARemovedInstrumentBack(t *testing.T) {
 		d, n := testutil.DB(t), newStocks()
 		connectStocks(t, d)
 		s := stockServer(d, n, io.Discard)
-		keeper := &marketdata.Keeper{Store: marketdata.PGStore{DB: d}, Feeds: s.cfg.Feeds, Log: slog.New(slog.DiscardHandler), NewSources: true, Health: &marketdata.FeedHealth{}}
+		keeper := &marketdata.Keeper{Store: marketdata.PGStore{DB: d}, Feeds: s.cfg.Feeds, Log: slog.New(slog.DiscardHandler), Health: &marketdata.FeedHealth{}}
 		sweep := func() {
 			if err := keeper.Tick(t.Context()); err != nil {
 				t.Error(err)
