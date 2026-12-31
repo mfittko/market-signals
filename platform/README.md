@@ -250,7 +250,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 Run everything:
 
 ```sh
-(cd platform && go test -p 1 -race -count=1 ./...)   # every test opens its own SQLite file
+(cd platform && go test -p 1 -race -count=1 -timeout 15m ./...)   # every test opens its own SQLite file
 ```
 
 The Go tests need no database service and no env file. Each test opens a migrated SQLite file under its own
