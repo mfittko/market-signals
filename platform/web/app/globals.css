@@ -201,7 +201,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .line > * { min-width: 0; } .line > strong { overflow-wrap: anywhere; } .line strong { font-weight: 600; } .line .signal strong { color: var(--text); }
 .line .mid { text-align: right; } .line .num { font-weight: 600; } .line .mid.muted { font-size: var(--fs-small); }
 /* an old price: its time stands beside it in a tile and below it in the list, and no row grows */
-.desk-page .inst .price.old { font-size: inherit; line-height: inherit; white-space: nowrap; }
+.desk-page .tile .inst .price.old { font-size: inherit; line-height: inherit; white-space: nowrap; }
 .line .mid.old { line-height: 1.2; } .line .old .small { display: block; white-space: nowrap; }
 .line .marks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; } .line .marks > * { white-space: normal; }
 .lines .warnings { grid-column: 7; padding-right: 12px; } .lines .warnings:empty { display: none; }

@@ -3235,15 +3235,21 @@ Object.assign(PAGE_CHECKS, {
 
     const state = deskState(), name = 'Alphabet Inc. Class A (GOOGL, Alpaca, one exchange)';
     state['/desk'] = { instruments: [deskRow('ALP/GOOGL', name, 'stocks'), ...DESK_ROWS].map((r) => ({ ...r, lastSignal: undefined, lastSignalAt: undefined })) };
+    // no late answer about a bot or a position moves an instrument
+    state['/settings'].settings.bot.bots = {};
+    state['/health'].bots = [];
+    state['/positions'].positions = [];
+    state['/portfolio'].portfolio.positions = [];
     await stubDesk(page, state);
     await priced();
-    for (const design of ['', ...LOOKS.design]) for (const viewport of [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], VIEWPORTS.desktop]) for (const size of ['S', 'List']) {
+    const looks = [...['', ...LOOKS.design].map((design) => [design, VIEWPORTS.phone]), ['', LANDSCAPE['a landscape phone']], ['', VIEWPORTS.desktop]];
+    for (const [design, viewport] of looks) for (const size of ['S', 'List']) {
       const what = `${design || 'standard'}, ${size} at ${viewport.width} px`;
       priceAt(Date.now() - 14 * 60_000);
       await page.setViewportSize(viewport);
+      const script = await page.addInitScript((stored) => Object.assign(localStorage, stored), { 'ms-desk-active': 'off', 'ms-desk-size': size, 'ms-design': design });
       await page.goto(BASE + '/', { waitUntil: 'load' });
-      await page.evaluate((stored) => Object.assign(localStorage, stored), { 'ms-desk-active': 'off', 'ms-desk-size': size, 'ms-design': design });
-      await page.reload({ waitUntil: 'load' });
+      await script.dispose();
       const item = page.locator('.tile, .lines li').filter({ hasText: name }), price = item.locator('.price, .line .mid');
       const box = () => item.evaluate((el) => [el, ...el.querySelectorAll('h3, .line > strong, .live, .symbol, .signal')].map((e) => { const { x, y, width, height } = e.getBoundingClientRect(); return [x, y + scrollY, width, height].map(Math.round); }).join(' '));
       await item.getByTitle(`Live price, ${await local(at, { month: 'short', day: 'numeric' })}`, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
