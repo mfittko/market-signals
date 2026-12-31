@@ -1377,8 +1377,9 @@ setting `oandaOff` holds the choice, `true` or `false`. No stored value, or one 
   OANDA is off, no bot can be switched on. Both writes are refused with `409` and `prices_in_use`.
 - After "Switch on", the state is `unknown` until a sweep ends that is newer than the switch.
 - Nothing is deleted. Alert rules wait for data and can expire. Alpaca, the news and the daily index test go on.
-- `GET /api/v1/health` has the field `oandaOff`. It reports no feed fault for OANDA while it is off, and the Desk says that it
-  is off.
+- `GET /api/v1/health` has the field `oandaOff`, and the Desk says that OANDA is off. While it is off, health reports no feed
+  fault for an instrument without prices. It still reports a fault for an instrument that gets its prices because a position is
+  open, and when no sweep has ended for more than 5 minutes.
 
 ### Prices that are off
 

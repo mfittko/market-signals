@@ -22,12 +22,14 @@ const clock = (iso: string) => {
 };
 
 function sentence({ state, checkedAt, failing, stale, offSince }: Source): string {
-  if (offSince) return `OANDA is switched off since ${clock(offSince)}.`;
+  const off = offSince && `OANDA is switched off since ${clock(offSince)}.`;
+  if (off && state !== 'fault') return off;
   if (!checkedAt) return 'OANDA prices were not checked yet.';
   const at = clock(checkedAt);
   if (state === 'unknown') return `The last check ended at ${at}. No newer one has ended.`;
   if (state === 'ok') return `OANDA prices were checked at ${at}. No problem was found.`;
   return [
+    off, // an open position still gets its prices, so they can fail while OANDA is off
     failing.length && `At ${at}, the program could not load or store prices for ${named(failing)}. It tries again by itself.`,
     stale.length && `At ${at}, the prices of ${named(stale)} were late.`,
   ].filter(Boolean).join(' ');
@@ -68,13 +70,16 @@ export function OandaPrices({ reload }: { reload: () => Promise<boolean> }) {
   const revision = data?.revision; // a change of the bots or the watched pairs changes the uses, so the card reads again
   useEffect(() => {
     let latest = 0; // only the newest read counts
+    const asking = () => !!card.current?.querySelector('dialog[open]'); // a failed read would remove the open dialog
     const read = async () => {
       const n = ++latest;
       const next = await api<Source>('/sources/oanda', { signal: AbortSignal.timeout(15_000) }).catch(() => null);
-      if (n === latest) setSource(next?.state ? next : null); // api() answers {} for a page of a proxy
+      if (n !== latest) return;
+      if (next?.state) setSource(next); // api() answers {} for a page of a proxy
+      else if (!asking()) setSource(null);
     };
     void read();
-    const readVisible = () => { if (document.visibilityState === 'visible' && !card.current?.querySelector('dialog[open]')) void read(); }; // a failed read would remove the open dialog
+    const readVisible = () => { if (document.visibilityState === 'visible' && !asking()) void read(); };
     const id = setInterval(readVisible, READ_MS);
     document.addEventListener('visibilitychange', readVisible); // a returning tab shows the new state at once
     return () => { latest++; clearInterval(id); document.removeEventListener('visibilitychange', readVisible); };

@@ -3178,6 +3178,8 @@ await scenario('the card OANDA prices names each state and the number of instrum
     [{ state: 'fault', failing: [WTI] }, OANDA_FAILS],
     [{ state: 'fault', stale: [WTI] }, 'At 14:05, the prices of WTI M1 were late.'],
     [{ state: 'fault', failing: [WTI], stale: GOLD }, `${OANDA_FAILS} At 14:05, the prices of Gold M5, Gold H1 were late.`],
+    [{ state: 'fault', failing: [WTI], stale: GOLD, offSince: '2026-12-31T14:00:00Z' },
+      `OANDA is switched off since 14:00. ${OANDA_FAILS} At 14:05, the prices of Gold M5, Gold H1 were late.`],
     [{ state: 'unknown', failing: [WTI] }, 'The last check ended at 14:05. No newer one has ended.'],
     [{ state: 'unknown', checkedAt: '2026-12-30T14:05:06Z' }, 'The last check ended at 14:05 on Dec 30. No newer one has ended.'],
   ]) {
@@ -3430,6 +3432,30 @@ await scenario('the open dialog of the OANDA switch stays while the state cannot
   assert.equal(fake.reads, reads, 'the card reads the state behind the dialog');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await dialog.waitFor({ state: 'hidden' });
+  await page.clock.fastForward(31_000);
+  await shows(card, OANDA_LOST);
+}, GO_SETTINGS, IN_UTC);
+
+await scenario('the dialog of the OANDA switch stays open when a read from before it fails', 390, async ({ open, context }) => {
+  const fake = await prepareOanda(context);
+  const page = await open('/settings#providers');
+  const card = oandaOf(page), dialog = offDialog(page);
+  await shows(card, OANDA_WORKS);
+  const late = Promise.withResolvers();
+  await context.route('**/api/v1/sources/oanda', async (route) => { await late.promise; await route.fulfill(fake.lost); }, { times: 1 });
+  const asked = page.waitForRequest('**/api/v1/sources/oanda');
+  await page.clock.fastForward(31_000);
+  await asked;
+  await turnOf(page, 'Switch off').click();
+  await dialog.waitFor();
+  const ends = page.waitForResponse('**/api/v1/sources/oanda');
+  late.resolve();
+  await (await ends).finished();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await dialog.isVisible(), 'the failed read closes the dialog');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  fake.answer = undefined;
   await page.clock.fastForward(31_000);
   await shows(card, OANDA_LOST);
 }, GO_SETTINGS, IN_UTC);
