@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -246,6 +249,59 @@ func TestTickJudgesThePositionWithTheGoAccount(t *testing.T) {
 				t.Fatalf("want %s at %v: %+v %s", tc.reason, tc.exit, p, logs.String())
 			}
 		})
+	}
+}
+
+// One position was open before the store got the choice, and a run in progress opens the other one after it.
+func TestAgentPositionsGetTheirPricesAndTheirStopsWhileOandaIsOff(t *testing.T) {
+	r := newRig(t, &domain.Plan{})
+	testutil.StoreSettings(t, r.st.DB, map[string]any{"watchers": "BCO/USD|M5", "oandaOff": true, "oandaHidden": []any{"WTICO/USD", "XAU/USD"}})
+	openLong(t, r.st, "a2", "XAU/USD", &domain.Plan{})
+	now := time.Now().UTC()
+	if err := ledger.Seed(r.ctx, r.st.DB, 1000, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.DB.Exec("UPDATE shadow_positions SET entry_time=?", db.TS(now.Truncate(time.Minute).Add(-2*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	asked := map[string]bool{}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		q := req.URL.Query()
+		asked[q.Get("instrument")+"|"+q.Get("granularity")] = true
+		step, low := time.Minute, 97.0 // the stop is 98
+		if q.Get("granularity") == "M5" {
+			step, low = 5*time.Minute, 99
+		}
+		var rows []string
+		for i := 310; i > 0; i-- {
+			l := 99.0
+			if i == 1 {
+				l = low
+			}
+			rows = append(rows, fmt.Sprintf(`{"time":%q,"complete":true,"volume":10,"mid":{"o":"100","h":"101","l":"%v","c":"100"}}`,
+				now.Truncate(step).Add(-time.Duration(i)*step).Format(marketdata.EngineTime), l))
+		}
+		fmt.Fprintf(w, `{"candles":[%s]}`, strings.Join(rows, ","))
+	}))
+	defer up.Close()
+	k := &marketdata.Keeper{Store: marketdata.PGStore{DB: r.st.DB}, Feeds: marketdata.NewFeeds(r.st.DB, marketdata.Oanda{Client: up.Client(), CandlesURL: up.URL}),
+		Log: slog.New(slog.DiscardHandler), Pause: time.Nanosecond}
+	if err := k.Tick(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]bool{"WTICO/USD|M1": true, "WTICO/USD|M5": true, "XAU/USD|M1": true, "XAU/USD|M5": true}; !maps.Equal(asked, want) {
+		t.Errorf("the keeper asked for %v, want %v", asked, want)
+	}
+	r.svc.Feed = EngineFeed{DB: r.st.DB, Now: func() time.Time { return now }}
+	r.tick()
+	ps, err := r.st.ListPositions(r.ctx, "", 5)
+	if err != nil || len(ps) != 2 {
+		t.Fatal(ps, err)
+	}
+	for _, p := range ps {
+		if p.Status != "closed" || p.ExitReason != "stop" || p.ExitPrice == nil || *p.ExitPrice != 98 {
+			t.Errorf("%s: %+v", p.Instrument, p)
+		}
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 // The source names. Two data feeds that must not mix are two sources.
@@ -142,7 +144,42 @@ func NewFeeds(d *sql.DB, sources ...Source) *Feeds {
 	return f
 }
 
-// find returns the instrument of symbol and its source. It refuses a source that this set does not have.
+// PricesOff is the refusal of a request to oanda by a choice of the operator. Its text ends without a full stop.
+type PricesOff string
+
+const (
+	InstrumentHidden PricesOff = "This instrument is hidden and gets no prices. Show it in Settings, tab Providers"
+	OandaOff         PricesOff = "OANDA is switched off. Switch it on in Settings, tab Providers"
+)
+
+func (e PricesOff) Error() string { return string(e) }
+
+// IsPricesOff reports whether err is a PricesOff.
+func IsPricesOff(err error) bool {
+	_, off := errors.AsType[PricesOff](err)
+	return off
+}
+
+// Allowed returns the PricesOff of an instrument of oanda, or nil when it gets prices. A failed or slow read of the choice
+// also gives nil, because a fault of the store must never cut off the prices of an open position.
+func (f *Feeds) Allowed(ctx context.Context, symbol string) error {
+	if f.db == nil || IsNewSource(symbol) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, lookupTime)
+	defer cancel()
+	switch key, err := settings.Blocked(ctx, f.db, symbol); {
+	case err != nil:
+	case key == settings.OandaOff:
+		return OandaOff
+	case key == settings.OandaHidden:
+		return InstrumentHidden
+	}
+	return nil
+}
+
+// find returns the instrument of symbol and its source. It refuses a source that this set does not have, and an instrument
+// of oanda whose prices are off. Every request passes it.
 func (f *Feeds) find(ctx context.Context, symbol string) (Instrument, Source, error) {
 	in, err := LookupInstrument(ctx, f.db, symbol)
 	if err != nil {
@@ -152,7 +189,10 @@ func (f *Feeds) find(ctx context.Context, symbol string) (Instrument, Source, er
 	if s == nil {
 		return in, nil, fmt.Errorf("this program has no price source %q for %s; %s", in.Source, symbol, removePairAdvice)
 	}
-	return in, s, nil
+	if in.Source == SourceOanda {
+		err = f.Allowed(ctx, symbol)
+	}
+	return in, s, err
 }
 
 // IsNewSource reports whether symbol belongs to a source other than oanda, by its reserved prefix.

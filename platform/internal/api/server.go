@@ -892,7 +892,7 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 	default:
 		payload, err = s.operatorSnapshot(r.Context(), agent)
 	}
-	if errors.Is(err, marketdata.ErrStale) {
+	if errors.Is(err, marketdata.ErrStale) || marketdata.IsPricesOff(err) {
 		s.failRead(w, err)
 		return
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -43,12 +44,12 @@ func envelope(m map[string]any, status string) {
 // operatorSnapshot freezes the current view for one agent. Only COMPLETE candles enter the snapshot; the forming
 // candle is excluded and the quote is labelled so it can never pass as a completed-bar price. The chart fields and
 // the indicators come from a fresh store with at least 120 bars (the engine chart window); otherwise it returns
-// marketdata.Stale. The portfolio (required), the trader memories and the sentinel news block (both optional) come from
+// marketdata.Stale, or a marketdata.PricesOff. The portfolio (required), the trader memories and the sentinel news block (both optional) come from
 // the Go store.
 func (s *Server) operatorSnapshot(ctx context.Context, a queue.Agent) (json.RawMessage, error) {
 	cs := marketdata.Owned(ctx, s.st.DB, a.Instrument, a.Granularity, 300, 2)
 	if len(cs) < 120 {
-		return nil, marketdata.Stale(a.Instrument, a.Granularity)
+		return nil, cmp.Or(s.cfg.Feeds.Allowed(ctx, a.Instrument), marketdata.Stale(a.Instrument, a.Granularity))
 	}
 	book, err := tools.GoPortfolio(ctx, s.st.DB)
 	if err != nil {

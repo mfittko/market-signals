@@ -47,6 +47,9 @@ const BotModelCalls = "botModelCalls"
 // OandaHidden is the list of the OANDA instruments that the operator hides. See Hidden.
 const OandaHidden = "oandaHidden"
 
+// OandaOff switches the prices of OANDA off. See Off and Blocked.
+const OandaOff = "oandaOff"
+
 // FilterModel is the own model of the alert filter, an object with provider and model. The provider openai stands for the
 // stored API key and base URL. Unset means the model of the chat.
 const FilterModel = "filterModel"
@@ -83,6 +86,7 @@ var schema = func() map[string]spec {
 		"instruments":               {check: text},
 		"granularity":               {check: text},
 		OandaHidden:                 {check: symbols},
+		OandaOff:                    {check: boolean},
 		"watchers":                  {check: text},
 		"mutedPairs":                {check: text}, // the pairs without flip and impulse messages, a list like watchers
 		"freshBars":                 {check: integer(0, math.MaxInt32)},
