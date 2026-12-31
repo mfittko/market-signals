@@ -16,6 +16,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -157,6 +158,116 @@ func TestEveryReaderAsksOnlyTheSourceOfTheInstrument(t *testing.T) {
 				if n := fund.calls.Load(); (n > 0) != (c.symbol == spy.Symbol && c.known && !forming) {
 					t.Errorf("%s: %d requests to the source of the fund", name, n)
 				}
+			}
+		})
+	}
+}
+
+// priceFund is a test source with M5 bars that all close at price.
+type priceFund struct {
+	fundFeed
+	now   time.Time
+	price float64
+	froms []time.Time // the first bar of each request
+}
+
+func (f *priceFund) Bars(_ context.Context, _ marketdata.Instrument, _ string, _ int, from time.Time) (out []marketdata.Candle, _ error) {
+	f.froms = append(f.froms, from)
+	for at := from; !at.After(f.now); at = at.Add(5 * time.Minute) {
+		out = append(out, marketdata.Candle{Time: at, Open: f.price, High: f.price, Low: f.price, Close: f.price})
+	}
+	return out, nil
+}
+
+func TestALateCorrectionOfAFundKeepsItsFlipAndItsTrade(t *testing.T) {
+	st, ctx := queue.NewDB(testutil.DB(t)), t.Context()
+	addInstrument(t, st.DB, spy)
+	seedAccount(t, st)
+	testutil.StoreSettings(t, st.DB, map[string]any{"watchers": spy.Symbol + "|M5"})
+	source := &priceFund{now: time.Date(2026, 12, 15, 21, 0, 5, 0, time.UTC), price: 500}
+	k := &marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Feeds: marketdata.NewFeeds(st.DB, source), Log: slog.New(slog.DiscardHandler),
+		Now: func() time.Time { return source.now }, NewSources: true}
+	read := func(q string) (out string) {
+		t.Helper()
+		if err := st.DB.QueryRowContext(ctx, q).Scan(&out); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		return out
+	}
+	step := func(want string) {
+		t.Helper()
+		if err := k.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(`SELECT json_group_array(DISTINCT close) FROM (SELECT close FROM candles WHERE instrument='ALP/SPY' ORDER BY time DESC LIMIT 3)`); got != want {
+			t.Errorf("the last bars close at %s, want %s", got, want)
+		}
+	}
+	step(`[500.0]`)
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO signals (instrument,granularity,time,kind,signal,price,verdict,notified)
+		VALUES ('ALP/SPY','M5','2026-12-15T20:55:00.000000Z','supertrend-flip','buy',500,'alert',1)`); err != nil {
+		t.Fatal(err)
+	}
+	id, err := ledger.Open(ctx, st.DB, "open", ledger.OpenInput{Instrument: spy.Symbol, Side: "long", Notional: 100, Price: 500, Leverage: 1, Stop: 490}, source.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Close(ctx, st.DB, "close", id, 500, "exit", source.now); err != nil {
+		t.Fatal(err)
+	}
+	booked := func() string {
+		return read(`SELECT json_group_array(json_array(time, signal, price, verdict, notified)) FROM signals`) +
+			read(`SELECT json_group_array(json_array(entry_price, stop, units)) FROM ledger_positions`) +
+			read(`SELECT json_group_array(json_array(close_time, close_price, close_reason, realized)) FROM ledger_trades`)
+	}
+	before := booked()
+	source.now, source.price = source.now.Add(15*time.Minute), 510
+	step(`[510.0]`)
+	if after := booked(); after != before {
+		t.Errorf("the correction changed the flip or the trade:\n%s\n%s", before, after)
+	}
+}
+
+func TestANewKeeperOnTheSameDatabaseAsksForAFundOnce(t *testing.T) {
+	for name, c := range map[string]struct{ now, newest time.Time }{
+		"by day":   {time.Date(2026, 12, 15, 16, 2, 5, 0, time.UTC), time.Date(2026, 12, 15, 15, 55, 0, 0, time.UTC)},
+		"by night": {time.Date(2026, 12, 16, 3, 0, 5, 0, time.UTC), time.Date(2026, 12, 15, 20, 55, 0, 0, time.UTC)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, ctx := testutil.DB(t), t.Context()
+			addInstrument(t, d, spy)
+			testutil.StoreSettings(t, d, map[string]any{"watchers": spy.Symbol + "|M5"})
+			source := &priceFund{now: c.now, price: 500}
+			store := marketdata.PGStore{DB: d}
+			// run ticks a new keeper n times, one minute apart, and returns the stored bars
+			run := func(n int) (bars string) {
+				t.Helper()
+				k := &marketdata.Keeper{Store: store, Feeds: marketdata.NewFeeds(d, source), Log: slog.New(slog.DiscardHandler),
+					Now: func() time.Time { return source.now }, NewSources: true}
+				for range n {
+					if err := k.Tick(ctx); err != nil {
+						t.Fatal(err)
+					}
+					source.now = source.now.Add(time.Minute)
+				}
+				if err := d.QueryRowContext(ctx, `SELECT json_group_array(json_array(granularity, time, open, high, low, close))
+					FROM (SELECT * FROM candles WHERE instrument='ALP/SPY' ORDER BY granularity, time)`).Scan(&bars); err != nil {
+					t.Fatal(err)
+				}
+				return bars
+			}
+			before := run(1)
+			if newest, ok, err := store.Newest(ctx, spy.Symbol, "M5"); err != nil || !ok || !newest.Equal(c.newest) {
+				t.Fatalf("the newest stored bar is %s, %t, %v, want %s", newest, ok, err, c.newest)
+			}
+			source.froms = nil
+			after := run(2)
+			// a request from two bars before the newest one proves that the new keeper read it from the database
+			if len(source.froms) != 1 || !source.froms[0].Equal(c.newest.Add(-10*time.Minute)) {
+				t.Errorf("the new keeper asked from %v, want one request from two bars before %s", source.froms, c.newest)
+			}
+			if after != before {
+				t.Errorf("the new keeper changed the stored bars:\n%s\n%s", before, after)
 			}
 		})
 	}
