@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -260,6 +261,9 @@ func TestVoiceConversation(t *testing.T) {
 				thread = *q.ThreadID
 			}
 			asked = append(asked, q.text+" "+q.Page+" "+q.TZ+" "+thread)
+			if !strings.Contains(q.system, allSources) {
+				t.Errorf("the system text is %q", q.system)
+			}
 		}
 		if want := []string{"Wie weit ist es, marked? desk Europe/Berlin none", "WTI? portfolio Europe/London thread", "Open the alerts page, please. portfolio Europe/London thread", "Gold? portfolio Europe/London thread"}; !slices.Equal(asked, want) {
 			t.Errorf("questions %q", asked)
@@ -314,6 +318,46 @@ func TestVoiceQuestionKeepsItsPage(t *testing.T) {
 		if q := r.asked[1]; q.Page != "strategies" || q.ID != "Trend A" {
 			t.Errorf("asked with %q %q", q.Page, q.ID)
 		}
+	})
+}
+
+func TestVoiceInterruptionLetsTheRunningReadsFinish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newVoiceRig(t, &testutil.VoiceDouble{Answers: [][]event{{created, said("I look."), called("1", "fxempire_articles", `{}`),
+			called("2", "live_rates", `{"market":"indices","slugs":"dax"}`), called("3", "run_action", `{"action":"switch_alert_rule","rule":1,"on":false}`),
+			called("4", "truthsocial_posts", `{}`), completed}}}, nil)
+		tool := make(chan struct{})
+		var finished atomic.Int32
+		read := func(ctx context.Context) error {
+			<-tool
+			if ctx.Err() == nil {
+				finished.Add(1)
+			}
+			return ctx.Err()
+		}
+		r.tools.Articles = func(ctx context.Context, _, _ int) (string, error) { return "", read(ctx) }
+		r.tools.Rates = func(ctx context.Context, _ string) ([]byte, error) { return []byte("{}"), read(ctx) }
+		r.tools.Archive = func(context.Context) ([]byte, error) { t.Error("a later read ran"); return nil, nil }
+		c := r.dial(voiceStart)
+		c.until("ready")
+		r.speak("WTI?")
+		c.until("tool")
+		synctest.Wait()
+		r.double.Out <- speechStarted
+		synctest.Wait()
+		close(tool)
+		var ended []any
+		for _, e := range c.until("done") {
+			if e["state"] == "done" {
+				ended = append(ended, e["name"])
+			} else if e["type"] == "done" && e["reply"] != "I look. (interrupted)" {
+				t.Errorf("reply %q", e["reply"])
+			}
+		}
+		if finished.Load() != 2 || len(ended) != 2 || slices.Contains(ended, any("run_action")) || len(r.ran) != 0 {
+			t.Errorf("%d reads finished, marks ended %v, actions %q", finished.Load(), ended, r.ran)
+		}
+		c.conn.CloseNow()
 	})
 }
 

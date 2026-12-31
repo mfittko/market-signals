@@ -193,6 +193,24 @@ scenario('an answer continues over two quick page changes, and each question car
   expect(sent).toEqual(want);
 });
 
+scenario('each running tool call has its own mark, and it ends when this call ends', async (page) => {
+  const chats = await holdChats(page);
+  await openCopilotOn(page, '/portfolio');
+  await ask(page, 'What is new?');
+  const tool = (state, ...names) => names.map((name) => ({ type: 'tool', name, state }));
+  const marks = conversation(page).getByRole('list', { name: 'Tools used', exact: true }).getByRole('listitem');
+  await chats.send(0, { type: 'turn', id: 'go:message:1' }, ...tool('running', 'sentinel_news', 'fxempire_articles', 'fxempire_articles'));
+  await expect(marks).toHaveText(['sentinel_news running', 'fxempire_articles running', 'fxempire_articles running'], { timeout: WAIT_MS });
+  await chats.send(0, ...tool('done', 'fxempire_articles'));
+  await expect(marks).toHaveText(['sentinel_news running', 'fxempire_articles done', 'fxempire_articles running']);
+  await expect(conversation(page).getByText(/^Fetching data… \d+s$/)).toBeVisible();
+  await chats.send(0, ...tool('done', 'sentinel_news'));
+  await expect(marks).toHaveText(['sentinel_news done', 'fxempire_articles done', 'fxempire_articles running']);
+  await chats.send(0, ...tool('done', 'fxempire_articles'));
+  await expect(marks).toHaveText(['sentinel_news done', 'fxempire_articles done', 'fxempire_articles done']);
+  await expect(conversation(page).getByText(/^Reading the results… \d+s$/)).toBeVisible();
+});
+
 const suggestions = (page) => copilot(page).getByRole('group', { name: 'Questions about this page', exact: true }).getByRole('button');
 
 scenario('the copilot names the data of each page, and a tap or a double click on a suggestion sends it once and keeps the typed text', async (page) => {

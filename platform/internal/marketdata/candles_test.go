@@ -217,6 +217,22 @@ func TestUpsertFailedBatchWritesNothing(t *testing.T) {
 	sameCandles(t, "after the failed batch", stored(t, pool), []Candle{kept})
 }
 
+func TestABarOfANewSourceNeedsItsInstrument(t *testing.T) {
+	pool, bar := testutil.DB(t), []Candle{{Time: time.Date(2026, 9, 30, 15, 0, 0, 0, time.UTC), Open: 1, High: 1, Low: 1, Close: 1, Complete: true}}
+	wrote := func(symbol string, want int) {
+		t.Helper()
+		if n, err := Upsert(t.Context(), pool, symbol, "M5", bar); err != nil || n != want {
+			t.Errorf("%s: %d rows, %v, want %d", symbol, n, err, want)
+		}
+	}
+	wrote("ALP/SPY", 0)
+	wrote(testInstrument, 1) // oanda stores without a row, as before
+	if _, err := pool.Exec(`INSERT INTO instruments (symbol, name, market, source, provider_symbol, kind) VALUES ('ALP/SPY', 'S&P 500 fund', 'funds', 'alpaca', 'SPY', 'etf')`); err != nil {
+		t.Fatal(err)
+	}
+	wrote("ALP/SPY", 1)
+}
+
 func TestUpsertStoresNonFiniteVolumeAsNull(t *testing.T) {
 	pool := testutil.DB(t)
 	upsert(t, pool, []Candle{{Time: time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC), Open: 1, High: 1, Low: 1, Close: 1,

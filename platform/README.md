@@ -252,6 +252,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | Without a key, no request asks Alpaca for prices, and health shows no new fault | `api/sources_test.go` `TestAnInstallationWithoutAKeySendsNothing` |
 | Only an active US stock or fund that Alpaca confirmed is stored, and at most 16 beside the first funds, which keeps the request limit | `api/tickers_test.go` `TestOnlyAnActiveStockOrFundIsStored`, `TestTheLimitOfAddedMarketsHoldsForTwoRequestsAtOnce`, `TestTwentyAlpacaMarketsKeepTheRequestLimit` |
 | A symbol that is used again after a removal shows no bar and no price of the old instrument | `api/tickers_test.go` `TestASymbolThatIsUsedAgainShowsNothingOfTheOldMarket` |
+| The removal of an instrument closes its open position once, deletes its bars and signals together or not at all, and a running sweep brings nothing back | `api/remove_test.go`, `marketdata/candles_test.go` `TestABarOfANewSourceNeedsItsInstrument` |
 | No bot, prediction, agent run, flip message or filter call starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot` |
 | A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
 | A stored Alpaca order is placed once, also after a crash at any point, a late arrival or a restore | `alpaca/send_test.go` `TestACrashNeverDoublesOrLosesTheOrder`, `TestAnOrderThatArrivesLateIsNotDoubled`, `TestOneAccountGetsOneTestOrder` |
@@ -511,6 +512,13 @@ The first source that knows the model gives its price, in USD per million tokens
   Without internet, the copy counts. After a restart, the copy counts until the first good read.
 - Store an own price for a dear model without a known price, else the daily limit stops it too late. Store one also when the
   highest price of the list is too high for your provider. `PATCH /api/v1/settings` replaces the whole table.
+- `GET /api/v1/model-price?model=<name>` answers the price that the ledger uses for this name now, for example
+  `{"inputPerMTok": 0.3, "outputPerMTok": 1.2, "source": "litellm"}`. `source` is `own`, `litellm` or `careful`. A blank name or
+  a name with more than 200 characters gets HTTP 400.
+- Under **Settings → Models**, the cards "Chat and model" and "Model of the alert filter" show this price and its source in one
+  line below the name of the model. The line follows the name in the field before the save. The text "assumed" beside a new name
+  means that no list knows it, for example after a typing error. "Chat and model" shows the line for `openai` and
+  `openai-compatible`. The other card shows it when the filter has its own model through that connection.
 
 LiteLLM publishes the list under the MIT license, see [`LICENSE.litellm`](internal/spend/LICENSE.litellm). Write a new copy before
 a release, because the bound compares with it. Run this from the root of the repository, then run the Go tests of
@@ -918,6 +926,29 @@ route stores no message. Its model call has the call site `suggestions` in the s
 - The fixed questions show until the first reply. An error is not shown, and the present questions stay. A reply that arrives
   while the keyboard focus is on a question is dropped.
 
+### Tool calls of an answer
+
+The model can make tool calls in seven of the at most eight rounds of an answer (`internal/chat/rounds.go`,
+`internal/chat/tools.go`). The system text asks it to request all the sources that it needs in one reply.
+
+- Calls that only read run at the same time when they directly follow each other: `market_prediction`, `fxempire_articles`,
+  `sentinel_news`, `truthsocial_posts`, `live_rates` and `price_distance`. Every other call waits for the calls before it, and
+  the calls after it wait for it. So a read after `open_page` uses the opened chart. A new tool keeps its order until its name
+  is in `readTools`.
+- The model gets the results in the order of its calls.
+- The first 4 calls of a reply run. Each further one gets a refusal that asks for it in the next reply.
+- A call has 45 seconds, and `live_rates` has 30. When only this limit ends, or when a read panics, the model reads "tool
+  unavailable" for this call and keeps the other results. A panic also writes one line `chat tool panic` with its stack. A
+  panic in the shared run of `market_prediction` writes the line `prediction panic` with its stack in place of it. A change
+  that reached its limit still counts as the one change of the answer, because it can be stored.
+- After a stop, a typed answer ends at once, also while reads run. In a voice answer, the calls that run end first, and no later
+  call starts.
+- In `sentinel_news.mjs`, GDELT, NewsAPI.ai and GNews start with the other sources and have 3.5 seconds each. The other sources
+  have 15 seconds. The sentinel briefing uses the same limits.
+- The log has one line `chat step` for each round and each call that ran: `kind` (`round` or `call`), `name` (the tool, or `chat` or
+  `voice` for a round), `ms`, `size` (the bytes of the text) and, for a round, `calls`. It holds no question, argument, result
+  or error text. After a stop of a typed answer, the calls that still run write no line.
+
 ### Map of the pages
 
 `internal/chat/pages.json` is the only list of the pages that the copilot can open. The copilot also knows the page
@@ -1124,7 +1155,7 @@ Messages of the api:
   `stop` ends an answer.
 - With `voiceInterrupt` on, speech ends an answer as `stop` does. Both end the present answer and the questions that wait.
   The text so far is stored with `(interrupted)` at its end, and a card that was already made appears. Each waiting question still
-  gets its event `question`, and its stored answer is only `(interrupted)`. A tool that runs ends first, and the later tool calls
+  gets its event `question`, and its stored answer is only `(interrupted)`. The tools that run end first, and the later tool calls
   of that round do nothing. The next question waits for this end.
 - The api finds the language of a question by umlauts and two short lists of words, and it uses the voice Johanna for German and
   Dennis for English. A question without a clear language keeps the language of the answer before. The first one is English.
@@ -1326,6 +1357,8 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
   never fire, so `POST` and `PUT /api/v1/alert-rules` answer 400, and the copilot shows no card for such a rule. A stored
   rule can still be listed, muted and deleted. A chart and a price stay possible.
 - The `feed` of a bot decision is the source of its instrument.
+- `marketdata.Upsert` stores a bar of a new source only while its instrument has a row, so a sweep that still runs brings
+  nothing of a [removed instrument](#add-a-stock-or-fund-by-its-ticker) back.
 
 The rules below hold only for new sources. The requests, bars, prices and waits of `oanda` do not change.
 
@@ -1506,7 +1539,7 @@ the time of the price.
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/sources` | `sources`, a list with the source `alpaca`: `id`, `name`, `state` (`ok`, `fault`, `off`), `reason`, `since`, `delay` in seconds, and its `instruments` with `symbol`, `name` and `ticker`. The ticker is the name at Alpaca, for example `BRK.B` of `ALP/BRKB`. `reason` is null for `ok`, else one of the reasons above. `since` is null when the start of the state is not known. |
+| `GET /api/v1/sources` | `sources`, a list with the source `alpaca`: `id`, `name`, `state` (`ok`, `fault`, `off`), `reason`, `since`, `delay` in seconds, and its `instruments` with `symbol`, `name`, `ticker` and, while a paper position is open, `closing`. The ticker is the name at Alpaca, for example `BRK.B` of `ALP/BRKB`. `reason` is null for `ok`, else one of the reasons above. `since` is null when the start of the state is not known. |
 | `POST /api/v1/sources/alpaca/first-instruments` | Adds the four funds in one transaction and answers `instruments`. While the source does not work, it answers 409 with `source_not_working`, stores nothing and names the recovery: connect a key, or try again later. |
 
 - The state is the result of the newest request with the stored key. When none exists, the route asks for
@@ -1550,10 +1583,25 @@ in another tab can overwrite this entry. To see the instrument then, clear the b
 press "Show all instruments" there.
 
 "Remove" beside an instrument deletes it after a dialog, also a first fund, also without a key and during a fault. Its page
-and its price then answer 404. The program stores no bars, signals or agents of such an instrument, so nothing else is
-deleted. A chat of the instrument stays in the store. "Add first funds" brings a removed first fund back.
+and its price then answer 404. "Add first funds" brings a removed first fund back. The removal has three steps:
 
-The routes need the login when one is configured, and no operator token. No token is needed, because they move no money.
+1. The api checks that no bot of the instrument is on and that a pair of another instrument is watched. The default pair
+   counts as watched while no other pair is.
+2. It closes each open paper position at the last stored close of its pair, with the reason `removed`. A position whose pair
+   has no stored bar closes at its last mark. The dialog names the prices.
+3. One transaction repeats the checks and makes sure that no paper position is open. It takes the pairs out of the watched
+   and the muted list, removes the entries of bots that are off and the leverage of the instrument, and deletes the
+   instrument with its candles, spreads, signals, signal snapshots and rechecks.
+
+The card reads the list again before the dialog opens, so the dialog also names a position that was opened later. When this
+read fails, an instrument with a known position stays. An instrument without a known position can still be removed, and the
+dialog then names no position.
+
+Decisions, trades and chats of the instrument stay. When the program stops between the steps 2 and 3, the position is closed
+and the instrument is still there. Press "Remove" again to finish the work. No position is closed twice.
+
+The routes need the login when one is configured, and no operator token. No token is needed, because they send no order to
+Alpaca. A removal can close paper positions, which changes the paper balance.
 
 | Route | Answer |
 |---|---|
@@ -1561,8 +1609,12 @@ The routes need the login when one is configured, and no operator token. No toke
 | The same with `"confirm": true` | Asks Alpaca again, stores the instrument and answers `ok` and `instruments`. An instrument that exists gives the same answer without a request and stays as it is. |
 | `DELETE /api/v1/sources/alpaca/instruments/{ticker}` | Removes the instrument and answers `ok` and `instruments`. An instrument that does not exist gives the same answer. |
 
+An entry of `instruments` also has `closing` while the instrument has an open paper position. It lists the price at which a
+removal closes each position.
+
 A ticker has 1 to 5 letters, then optionally a dot and 1 to 3 letters. The api removes outer spaces and accepts small
-letters. A refused request changes nothing:
+letters. A refused request changes nothing, with one exception: when a bot is switched on or a position is opened during a
+removal, the positions that it closed before stay closed.
 
 | Refusal | Status and code | Recovery |
 |---|---|---|
@@ -1572,6 +1624,7 @@ letters. A refused request changes nothing:
 | Without `confirm`: the instrument exists | 409 `instrument_exists` | Open it in the list. |
 | Another instrument has the symbol: `ABC.U` and `ABCU` both give `ALP/ABCU` | 409 `symbol_taken` | Remove the instrument that the text names. |
 | 16 instruments are added | 409 `instrument_limit` | Remove one of them. |
+| Removal: a bot of the instrument is on, only its pairs are watched, or a position was opened during the removal | 409 `instrument_in_use` | Switch the bot off, watch another pair first, or remove the instrument again. The text names the cause. |
 | No connected account | 409 `alpaca_not_connected` | Connect a test account. |
 | Alpaca refused the key | 422 `alpaca_key_refused` | Create a key in the test account. |
 | Too many requests, or no usable answer within 10 seconds | 502 `alpaca_unreachable` | Try again later. |

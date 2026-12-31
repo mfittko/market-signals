@@ -85,7 +85,7 @@ No command restores the files of the Node engine. If `data/settings.json` is los
 
 ## Testing
 
-Node unit tests of the skills, the platform shell scripts and the console helpers. They make no calls to outside services, with one exception: the test of the `--json` payload in `test/sentinel-news.test.mjs` runs the news CLI without `SENTINEL_NEWS_OFFLINE`, so it reads the free public news sources. It uses no paid provider.
+Node unit tests of the skills, the platform shell scripts and the console helpers. They make no calls to outside services.
 
 ```sh
 npm test

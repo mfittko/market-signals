@@ -1,8 +1,11 @@
 package prediction
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -124,6 +127,42 @@ func TestSharedPredictionCancellation(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestSharedPredictionPanicReachesEachWaiter(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+	synctest.Test(t, func(t *testing.T) {
+		var s Service
+		release := make(chan struct{})
+		errs := make(chan error, 2)
+		for range 2 {
+			go func() {
+				_, err := s.share(t.Context(), "pair", func(context.Context) (*Run, error) {
+					<-release
+					panic("broken")
+				})
+				errs <- err
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		for range 2 {
+			if err := <-errs; err != errPanic {
+				t.Fatal(err)
+			}
+		}
+		if want := new(Run); len(s.inflight) != 0 {
+			t.Fatal("orphaned prediction")
+		} else if got, err := s.share(t.Context(), "pair", func(context.Context) (*Run, error) { return want, nil }); got != want || err != nil {
+			t.Fatal("no new prediction after the panic", err)
+		}
+	})
+	if out := logs.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, "error=broken") || !strings.Contains(out, "store_test.go") {
+		t.Fatal("expected one line with the stack of the panic", out)
 	}
 }
 

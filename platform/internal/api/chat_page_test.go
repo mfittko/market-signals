@@ -208,13 +208,14 @@ func TestChatPageData(t *testing.T) {
 	s.cfg.SchemaNewer = true
 	seedPages(t, s, 2, "")
 	seedExec(t, s, `UPDATE alert_rules SET muted=1, reason='muted by the copilot' WHERE id=1`)
+	seedExec(t, s, `UPDATE ledger_trades SET close_reason='removed' WHERE position_id=1`)
 	seedExec(t, s, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ('Draft',1,'inactive','chat','2025-01-01T00:00:00.000000Z',0,0,0)`)
 	system := []string{`"bots":[{"pair":"EUR/USD|M5","state":"on"},{"pair":"GBP/USD|M5","state":"off"},{"pair":"USD/JPY|M5","state":"paused"}]`,
 		`"faults":[{"detail":"no online worker offers runtime claude-code","name":"worker_missing"},` +
 			`{"detail":"a newer version of the program changed the database; this older version can fail until the newer one runs again","name":"schema_newer"}]`,
 		`"killSwitchOn":false`, `"modelSpend":{"capUsd":5,"todayUsd":0}`, `"runsQueued":0`, `"workersOnline":1`}
 	paper := []string{`"startingBalance":1000`, `"tradeCount":2`, `"winCount":2`, `"openPositions":[{"entry_price":1.25,"entry_time":"2026-01-01T09:00:00Z"`,
-		`"closedTrades":[{"close_price":2,"close_reason":"target","close_time":"2026-01-01T00:02:00Z"`, `"realized":2`,
+		`"closedTrades":[{"close_price":2,"close_reason":"target","close_time":"2026-01-01T00:02:00Z"`, `"realized":2`, `"close_price":1,"close_reason":"removed"`,
 		`"agentPositionsOutsideTheAccount":[{"entryPrice":1.5`, `"needsAttention":true`}
 	runs := []string{`"runs":[{"agent":"Agent","check":"passed"`, `"id":2,"instrument":"EUR/USD","proposal":{"action":"open","side":"long","notional":100,"stop":1.5},"status":"succeeded"`}
 	list := `"strategies":[{"activeVersion":1,"agents":0,"archived":false,"bots":0,"name":"Strategy 2","updatedAt":"2026-01-01T00:02:00Z"}`
