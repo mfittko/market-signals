@@ -3367,6 +3367,7 @@ await scenario('the button for the first funds stays beside four stocks, and the
   assert.equal(await pricesOf(page).getByRole('link').count(), 0);
 }, BOTS_OFF);
 
+const IN_USE = 'This instrument cannot be removed now. ALP/BRKB, Paper bot M5: Switch the bot off.';
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
   await scenario(`the ticker field, the list and both dialogs are readable at a height of ${height} px`, width, async ({ open, context }) => {
     await prepareAlpaca(context, CONNECTED);
@@ -3405,11 +3406,8 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await seen('remove', leaveDialog(page));
     await page.keyboard.press('Escape');
     await focusShows(removeOf(page, 'BRK.B'));
-    // the card knows of a position since its last read, and the dialog shows the price of now
+    // each position opens after the last read of the card, and the dialog names it all the same
     const stock = fake.instruments.at(-1);
-    stock.closing = [186.5];
-    await page.reload();
-    await removeOf(page, 'BRK.B').waitFor();
     for (const [closing, text] of [[[187.2], 'The open paper position closes at 187.20, the last stored price.'], [[187.2, 1188.0625], 'The open paper positions close at 187.20 and 1188.0625, the last stored prices.']]) {
       stock.closing = closing;
       await removeOf(page, 'BRK.B').press('Enter');
@@ -3419,9 +3417,7 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
       await focusShows(removeOf(page, 'BRK.B'));
     }
     delete stock.closing;
-    await page.reload();
-    await removeOf(page, 'BRK.B').waitFor();
-    // WebKit scrolls to a focused control in a later task, and here the dialog opens before that
+    // the button is not on the screen when the click comes
     await removeOf(page, 'BRK.B').evaluate((el) => { el.blur(); scrollTo(0, 0); el.focus(); el.click(); });
     await leaveDialog(page).waitFor();
     await page.keyboard.press('Escape');
@@ -3439,6 +3435,13 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     };
     await resultShows('The answer was lost.');
     await seen('result');
+    fake.answers = [refuses(409, 'instrument_in_use', IN_USE)];
+    await removeOf(page, 'BRK.B').press('Enter');
+    await pressIn(leaveDialog(page), 'Remove');
+    await says(pricesOf(page), 'alert', `Not removed. ${IN_USE}`);
+    await resultShows(IN_USE);
+    assert.equal(await removeOf(page, 'BRK.B').count(), 1);
+    await seen('in-use');
     // the results of "Find" and "Add" are on the screen, also when the field stands at its lower edge
     const fieldLow = () => tickerField(page).evaluate((el) => el.scrollIntoView({ block: 'end' }));
     const unknown = 'Alpaca does not know this ticker. Check the spelling. Some tickers with a dot cannot be added.';
@@ -3460,22 +3463,43 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
   });
 }
 
-await scenario('a removal that is refused, or whose price cannot be read, keeps the instrument and names the way out', 390, async ({ open, context }) => {
+await scenario('a removal reads the list first, which can fail or show that the instrument is gone', 390, async ({ open, context }) => {
   await prepareAlpaca(context, CONNECTED);
   const fake = await prepareSources(context, WORKS);
-  fake.instruments = [{ ...stockOf('AAPL'), closing: [187.2] }];
+  fake.instruments = [stockOf('AAPL'), stockOf('F')];
   const page = await open('/settings#providers');
-  const inUse = 'This instrument cannot be removed now. ALP/AAPL, Paper bot M5: Switch the bot off.';
-  fake.answers = [refuses(409, 'instrument_in_use', inUse)];
+  const card = pricesOf(page);
+  await removeOf(page, 'AAPL').waitFor();
+  const read = Promise.withResolvers();
+  await context.route('**/api/v1/sources', async (route) => { await read.promise; await route.fallback(); }, { times: 1 });
   await removeOf(page, 'AAPL').click();
-  await pressIn(leaveDialog(page), 'Remove');
-  await says(pricesOf(page), 'alert', `Not removed. ${inUse}`);
-  assert.equal(await removeOf(page, 'AAPL').count(), 1);
-  fake.down = true;
-  await removeOf(page, 'AAPL').click();
-  await says(pricesOf(page), 'alert', 'Not removed, because the price of its open position could not be read. Try again.');
+  await card.getByRole('button', { name: 'Reading… AAPL', exact: true }).waitFor();
+  assert.equal(await removeOf(page, 'F').count(), 1, 'another button shows the read');
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'the dialog is open before the read ends');
+  fake.instruments = [stockOf('F')]; // another tab removes it
+  read.resolve();
+  await says(card, 'status', 'AAPL is removed already.');
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'the dialog of a removed instrument is open');
+  await focusShows(card.getByText(WORKS[2], { exact: true }));
+  const failRead = async (closing) => {
+    Object.assign(fake, { down: false, instruments: [{ ...stockOf('F'), closing }] });
+    await page.reload();
+    await removeOf(page, 'F').waitFor();
+    fake.down = true;
+    await removeOf(page, 'F').click();
+  };
+  await failRead([187.2]);
+  await says(card, 'alert', 'Not removed, because the price of its open position could not be read. Try again.');
   assert.equal(await page.locator('dialog[open]').count(), 0, 'a dialog without a price is open');
-  assert.deepEqual(fake.sent, [['DELETE', 'AAPL']]);
+  // no position is known, so a failed read does not stop the removal
+  await failRead();
+  await leaveDialog(page).getByText(`${stockOf('F').name}: its page, its chart and its price go away.`).waitFor();
+  await page.keyboard.press('Escape');
+  await focusShows(card.getByText('State unknown. The page tries again every 30 seconds.', { exact: true }));
+  await failRead();
+  await pressIn(leaveDialog(page), 'Remove');
+  await says(card, 'status', 'F is removed.');
+  assert.deepEqual(fake.sent, [['DELETE', 'F']]);
 }, BOTS_OFF);
 
 await scenario('a tile asks no more for a timeframe that its market does not have', 390, async ({ open, context }) => {

@@ -27,7 +27,8 @@ func removalSettings() map[string]any {
 	off := map[string]any{"enabled": false}
 	return map[string]any{
 		"watchers": "WTICO/USD|H1,ALP/AAPL|M5, ALP/SPY|M5,ALP/AAPL|M15", "mutedPairs": "ALP/AAPL|M5,ALP/SPY|M5", "instrument": aapl,
-		"bot": map[string]any{"riskPct": 2.0, "bots": map[string]any{"ALP/AAPL|M5": off, "ALP/SPY|M5": off}},
+		"bot": map[string]any{"riskPct": 2.0, "bots": map[string]any{"ALP/AAPL|M5": off, "ALP/SPY|M5": off},
+			"leverage": map[string]any{aapl: 2.0, "ALP/SPY": 3.0}, "watchers": "ALP/AAPL|M5,ALP/SPY|M5"},
 	}
 }
 
@@ -160,9 +161,31 @@ func TestARemovalTakesEverythingOfOneInstrument(t *testing.T) {
 		t.Errorf("SPY changed: %v, was %v", now, other)
 	}
 	wanted := map[string]any{"watchers": "WTICO/USD|H1, ALP/SPY|M5", "mutedPairs": "ALP/SPY|M5",
-		"bot": map[string]any{"riskPct": 2.0, "bots": map[string]any{"ALP/SPY|M5": map[string]any{"enabled": false}}}}
+		"bot": map[string]any{"riskPct": 2.0, "bots": map[string]any{"ALP/SPY|M5": map[string]any{"enabled": false}},
+			"leverage": map[string]any{"ALP/SPY": 3.0}, "watchers": "ALP/SPY|M5"}}
 	if got := storedValues(t, d); !reflect.DeepEqual(got, wanted) {
 		t.Errorf("settings %v, want %v", got, wanted)
+	}
+}
+
+func TestARemovalLeavesAUsableBotBlock(t *testing.T) {
+	for name, c := range map[string]struct{ stored, want map[string]any }{
+		// the schema refuses a null entry, so a write of this block would fail
+		"a bad value of another instrument": {map[string]any{"bots": map[string]any{"ALP/SPY|M5": nil}}, map[string]any{"bots": map[string]any{"ALP/SPY|M5": nil}}},
+		// a blank list without a map of bots means every pair
+		"a flat bot of this instrument only": {map[string]any{"enabled": false, "watchers": "ALP/AAPL|M5"}, map[string]any{"enabled": false, "watchers": "", "bots": map[string]any{}}},
+		"a flat bot of every pair": {map[string]any{"enabled": false, "watchers": "", "leverage": map[string]any{aapl: 2.0}},
+			map[string]any{"enabled": false, "watchers": "", "leverage": map[string]any{}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stored := removalSettings()
+			stored["bot"] = c.stored
+			d := removalStore(t, stored)
+			want(t, stockServer(d, newStocks(), io.Discard), "DELETE", addRoute+"/AAPL", "", "200")
+			if got := storedValues(t, d)["bot"]; !reflect.DeepEqual(got, any(c.want)) {
+				t.Errorf("bot %v, want %v", got, c.want)
+			}
+		})
 	}
 }
 

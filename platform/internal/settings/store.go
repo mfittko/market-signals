@@ -248,8 +248,9 @@ func Holding(uses map[string][]Use) (held []Use) {
 }
 
 // Removal returns the patch for WriteTx that takes the pairs of symbol out of the watched and the muted list and drops its
-// bots, so that the instrument can be deleted. It refuses while one of these bots is on and while no other instrument is
-// watched. With closed, the paper positions of symbol are closed already, and it also refuses while one is open.
+// bots, their leverage and its pairs of a flat bot, so that the instrument can be deleted. It refuses while one of these
+// bots is on and while no other instrument is watched. With closed, the paper positions of symbol are closed already, and
+// it also refuses while one is open.
 func Removal(ctx context.Context, q querier, symbol string, closed bool) (map[string]any, error) {
 	snap, err := Load(ctx, q)
 	if err != nil {
@@ -293,8 +294,20 @@ func Removal(ctx context.Context, q querier, symbol string, closed bool) (map[st
 		patch["instrument"] = nil // the default pair, which no list needs now
 	}
 	bot, _ := snap.Values["bot"].(map[string]any)
-	if bots, _ := bot["bots"].(map[string]any); bots != nil {
-		maps.DeleteFunc(bots, func(pair string, _ any) bool { return of(pair) }) // an empty map stays: without one, bot is a flat bot
+	before, _ := json.Marshal(bot)
+	for _, key := range []string{"bots", "leverage"} {
+		entries, _ := bot[key].(map[string]any)
+		maps.DeleteFunc(entries, func(key string, _ any) bool { return of(key) }) // an empty map of bots stays: without one, bot is a flat bot
+	}
+	if csv, _ := bot["watchers"].(string); strings.TrimSpace(csv) != "" {
+		csv = strings.Join(slices.DeleteFunc(strings.Split(csv, ","), of), ",")
+		bot["watchers"] = csv
+		if strings.TrimSpace(csv) == "" && bot["bots"] == nil {
+			bot["bots"] = map[string]any{} // a blank list would give a flat bot every pair
+		}
+	}
+	// a block without a change stays out: a bad value of another instrument in an older store would refuse the write
+	if after, _ := json.Marshal(bot); string(after) != string(before) {
 		patch["bot"] = bot
 	}
 	return patch, nil

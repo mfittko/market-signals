@@ -56,7 +56,7 @@ function openFrom(control: HTMLElement, dialog: HTMLDialogElement | null) {
 // each change of the key, and the card then reads its state again.
 export function AlpacaPrices({ keyChange }: { keyChange: number }) {
   const [source, setSource] = useState<Source | null>(); // undefined before the answer and null after a failed read
-  const [busy, setBusy] = useState<'find' | 'funds' | 'change'>();
+  const [busy, setBusy] = useState<'find' | 'funds' | 'change' | 'leave'>();
   const [note, setNote] = useState<{ ok: boolean; text: string }>();
   const [asset, setAsset] = useState<Asset>(); // what the dialog shows
   const [leaving, setLeaving] = useState<Market>(); // the market that the other dialog removes
@@ -146,21 +146,22 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     setNote({ ok: true, text: `${ticker} is added. ${stored && setFavourite(stored.symbol, true) ? 'The Desk shows it under Favourites.' : 'To see it on the Desk, clear the box "Only with a bot or agent" or press "Show all instruments" there.'}` });
   };
 
-  // Opens the dialog of a removal. The list can be old, so the closing price of a position is read again before.
+  // Opens the dialog of a removal. The list can be old, so it is read again before: a position can be new or have another
+  // closing price. Without an answer the list goes away, but an instrument without a known position can still be removed.
   const leave = async (control: HTMLElement, market: Market) => {
     if (busy) return;
-    let now: Market | undefined = market;
-    if (market.closing) {
-      setBusy('change'); setNote(undefined);
-      now = (await read())?.instruments.find((m) => m.symbol === market.symbol);
-      setBusy(undefined);
-      if (!now) return setNote({ ok: false, text: 'Not removed, because the price of its open position could not be read. Try again.' });
-      if (!control.checkVisibility()) return; // a dialog of a hidden tab would block the page
-    }
+    setBusy('leave'); setNote(undefined); setLeaving(market);
+    const list = (await read())?.instruments;
+    setBusy(undefined);
+    const now = list ? list.find((m) => m.symbol === market.symbol) : market;
+    if (!now) return setNote({ ok: true, text: `${market.ticker} is removed already.` });
+    if (!list && market.closing) return setNote({ ok: false, text: 'Not removed, because the price of its open position could not be read. Try again.' });
+    if (!line.current?.checkVisibility()) return; // a dialog of a hidden tab would block the page
     flushSync(() => setLeaving(now));
-    openFrom(control, remove.current);
+    openFrom(control.isConnected ? control : line.current, remove.current);
   };
 
+  const labelOf = (m: Market) => busy === 'leave' && leaving?.symbol === m.symbol ? 'Reading…' : 'Remove';
   const markets = source?.instruments ?? [];
   const works = source?.state === 'ok';
   return (
@@ -182,7 +183,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
         {markets.length > 0 && <ul className="source-funds">{markets.map((m) => (
           <li key={m.symbol}>
             <Link href={`/instruments/${slugOf(m.symbol)}`}>{m.name}</Link>
-            <button type="button" className="ghost" aria-label={`Remove ${m.ticker}`} onClick={(e) => void leave(e.currentTarget, m)}>Remove</button>
+            <button type="button" className="ghost" aria-label={`${labelOf(m)} ${m.ticker}`} onClick={(e) => void leave(e.currentTarget, m)}>{labelOf(m)}</button>
           </li>))}</ul>}
       </Card>
       <ConfirmDialog ref={confirm} title="Add this instrument?" confirmLabel="Add" busy={!!busy} onConfirm={() => { if (asset) void change(asset.ticker, true, () => post({ ticker: asset.ticker, confirm: true })); }}

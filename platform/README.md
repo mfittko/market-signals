@@ -1522,8 +1522,12 @@ and its price then answer 404. "Add first funds" brings a removed first fund bac
 2. It closes each open paper position at the last stored close of its pair, with the reason `removed`. A position whose pair
    has no stored bar closes at its last mark. The dialog names the prices.
 3. One transaction repeats the checks and makes sure that no paper position is open. It takes the pairs out of the watched
-   and the muted list, removes the entries of bots that are off, and deletes the instrument with its candles, spreads,
-   signals, signal snapshots and rechecks.
+   and the muted list, removes the entries of bots that are off and the leverage of the instrument, and deletes the
+   instrument with its candles, spreads, signals, signal snapshots and rechecks.
+
+The card reads the list again before the dialog opens, so the dialog also names a position that was opened later. When this
+read fails, an instrument with a known position stays. An instrument without a known position can still be removed, and the
+dialog then names no position.
 
 Decisions, trades and chats of the instrument stay. When the program stops between the steps 2 and 3, the position is closed
 and the instrument is still there. Press "Remove" again to finish the work. No position is closed twice.
