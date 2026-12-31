@@ -241,6 +241,8 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | An Alpaca key is stored only after the test system accepted it and the operator confirmed its account | `api/alpaca_test.go` |
 | Without a connected Alpaca account, the watch loop sends no request and stores nothing | `alpaca/loop_test.go` `TestWithoutAnAccountTheLoopReadsOnlyTheSettings` |
 | A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
+| A stored Alpaca order is placed once, also after a crash at any point, a late arrival or a restore | `alpaca/send_test.go` `TestACrashNeverDoublesOrLosesTheOrder`, `TestAnOrderThatArrivesLateIsNotDoubled`, `TestOneAccountGetsOneTestOrder` |
+| No Alpaca order leaves during a stop or a difference, after an incomplete round, for another or a blocked account, after a disconnect or after its last time | `alpaca/send_test.go` `TestAnOrderWaitsForEachCondition`, `TestAChangeDirectlyBeforeTheOrderStopsIt`, `TestNoOrderLeavesWhileTheDifferenceChanges`, `TestNoOrderLeavesForAnotherAccount`, `TestAnOrderDoesNotLeaveAfterItsLastTime` |
 | A failed ledger operation writes nothing | `ledger/ledger_test.go` `TestInjectedErrorLeavesLedgerUnchanged` |
 | A repeated ledger idempotency key books nothing twice; a key reused for another position is refused | `ledger/ledger_test.go` `TestSameKeyBooksOnce`, `TestKeyBoundToTarget` |
 | A second close of a position is refused by the UNIQUE key and leaves one trade | `ledger/ledger_test.go` `TestSecondCloseRefusedByUniqueKey` |
@@ -432,8 +434,8 @@ has no effect. The command that copied `data/settings.json` into the store exist
 ## Alpaca test account
 
 The console can connect one test account of Alpaca, which holds test money only. While an account is connected, the api
-[watches it](#watch-of-the-alpaca-account). At present the program only reads this account and sends no order. Without a
-connected account, the watch loop sends no request to Alpaca.
+[watches it](#watch-of-the-alpaca-account). The api can also [place one test order](#test-order-at-alpaca), but no route or
+button can store this order yet. Without a connected account, the watch loop sends no request to Alpaca.
 
 To connect the account:
 
@@ -450,7 +452,7 @@ Three locks keep the program away from real money:
 |---|---|
 | Address | The client has one fixed address, `https://paper-api.alpaca.markets`. A guard in front of the network refuses every other scheme, host and port. The client follows no redirect and uses no proxy. No setting or variable changes the address. |
 | Key | A key is stored only after the test address accepted it in the same request. `PATCH /api/v1/settings` refuses the three values. |
-| Account | You confirm the account once. The api stores it only when the key still belongs to the confirmed account. |
+| Account | You confirm the account once. The api stores it only when the key still belongs to the confirmed account. Directly before an order, the api reads the account again. If the key now belongs to another account, no order leaves. |
 
 Limits of the test account:
 
@@ -503,9 +505,11 @@ account. To continue, look at both sides, disconnect, and connect a new test acc
 
 These cases also cause a stop:
 
-- You restore a backup that is older than an order. The restored record does not hold this order.
-- Two installations use the same account. Each one knows only its own orders, so an order of one is a difference for the
-  other. Use one test account per installation.
+- You restore a backup that is older than an order. The restored record does not hold this order, or does not hold that it
+  was sent.
+- Two installations use the same account. Each one knows only the orders that it sent, so an order of one is a difference
+  for the other. When both send the test order in the same moment, neither sees the order of the other in time, and both
+  requests have the same ID. Use one test account per installation.
 
 While an account is connected, `GET /api/v1/alpaca` also answers these fields. The first five come from memory. They are
 empty after a start of the api until the next round.
@@ -527,6 +531,56 @@ empty after a start of the api until the next round.
 | The key belongs to another account | Disconnect, and connect the account again. |
 
 A stop and a failed round do not appear in health.
+
+### Test order at Alpaca
+
+The order is fixed in the code: buy 1 share of `SPY`, market order, valid for the day. No route or button can store it yet.
+The watch loop is its only sender (`internal/alpaca/send.go`). The order changes nothing in the own paper book.
+
+The ID of the order is a hash over the `id` of the account. So an account gets one test order, also after a restore, and a
+repeated try uses the same ID.
+
+| `state` | Meaning |
+|---|---|
+| `waiting` | The order is stored, and Alpaca has not confirmed it. |
+| `known` | Alpaca has the order. `status` holds its status. |
+| `refused` | Alpaca refused the order, and it does not exist there. |
+| `expired` | The order was not placed within 2 minutes after it was stored. |
+
+A `refused` or `expired` order can be stored again. It then waits for 2 more minutes with the same ID. A `waiting` or
+`known` order does not change when it is stored again.
+
+While an order waits, each round begins with a question to Alpaca for its ID:
+
+1. Alpaca has the order with the same content, and our record holds a time of sending: the order becomes `known`.
+2. Alpaca has the order in another way: this is a difference. Another copy of the program sent the order, or our database
+   is older than the order.
+3. Alpaca does not know the order, but it was sent less than 30 seconds ago: the loop waits, because the request can still
+   be on its way.
+4. Alpaca does not know the order, and the 2 minutes are over: the order becomes `expired`.
+5. Alpaca does not know the order: the loop checks the conditions below, stores the time of sending and sends the order.
+
+Only the documented error answer with a code that begins with 404 means that Alpaca does not know the order. Any other
+answer sends nothing. After an unclear answer to the order, for example a timeout, the next try also starts with the
+question, and not before 30 seconds have passed.
+
+An order leaves only when the round read everything and found no difference, no stop is open, and the account is the
+confirmed one, has the status `ACTIVE` or `PAPER_ONLY` and is not blocked. The transaction that stores the time of sending
+checks the connection, the stop and the 2 minutes again. Otherwise the order waits, and `reason` names the cause:
+
+| `reason` | Recovery |
+|---|---|
+| An open stop refuses new orders | Look at both sides, disconnect, and connect a new test account. |
+| The account differs from our record | Look at both sides. The order leaves when the difference is gone within the 2 minutes. |
+| Alpaca takes no orders for this account | Check the account in the Alpaca dashboard, then send the order again. |
+| A text of the table for `failure` above | The recovery of that table |
+| The order was not placed in time | Remove the last cause, which the text names, and send the order again. |
+| Another text, with the state `refused` | It is the message of Alpaca, with at most 300 characters and without the key. Correct its cause, then send the order again. |
+
+An order that waits keeps its last reason, and a `known` order loses it. When the key is refused or
+belongs to another account, or Alpaca gives no usable answer, the order stays `waiting` also after the 2 minutes, because
+the program cannot learn whether it exists. It does not leave, and it becomes `known` or `expired` after the next usable
+answer.
 
 ## Completed-bar market rules
 

@@ -177,7 +177,7 @@ type plane struct {
 	// pullback blocks until its context ends; nil unless MS_PULLBACK_JOURNAL and MS_PULLBACK_START are set
 	pullback func(context.Context)
 	reviews  func(context.Context) // the weekly strategy review; blocks until its context ends
-	alpaca   func(context.Context) // the watch of the Alpaca test account; blocks until its context ends
+	alpaca   func(context.Context) // the watch of the Alpaca test account, which also sends its waiting order; blocks until its context ends
 	// stopStreams ends the long-lived event streams and the voice session when shutdown starts; nil when the handler has none.
 	stopStreams func()
 	// waitSession blocks until the voice session has stored its last row or its context ends; nil when the handler has none.
