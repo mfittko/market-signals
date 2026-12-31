@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom';
 import { api, slugOf, type ApiError } from '@/lib/api';
 import { Card, ConfirmDialog } from '@/components/ui';
 
-type Market = { symbol: string; name: string; ticker: string };
+type Market = { symbol: string; name: string; ticker: string; closing?: number[] }; // closing: where a removal closes each open position
 type Source = { id: string; state: 'ok' | 'fault' | 'off'; reason: string | null; instruments: Market[] };
 type Asset = { ticker: string; name: string; exchange: string };
 const RETRY_MS = 30_000; // the api asks Alpaca again one minute after a fault
@@ -18,6 +18,12 @@ const sentence = ({ state, reason }: Source) =>
     : state === 'ok' ? 'Prices of one exchange (IEX), without delay. One exchange shows only a small part of the trades.'
       : reason === 'key_refused' ? 'Alpaca refused the key. Connect a new key of the test account.'
         : 'Alpaca gives no usable answer right now. The program tries again within one minute.';
+
+const closes = (prices: number[] = []) => {
+  const text = prices.map((p) => p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 5, useGrouping: false })).join(' and ');
+  if (!text) return '';
+  return prices.length === 1 ? `The open paper position closes at ${text}, the last stored price. ` : `The open paper positions close at ${text}, the last stored prices. `;
+};
 
 // The reason of a refusal, or '' when the api may have stored the change: without an answer, and after a server error
 // without a code.
@@ -140,6 +146,21 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     setNote({ ok: true, text: `${ticker} is added. ${stored && setFavourite(stored.symbol, true) ? 'The Desk shows it under Favourites.' : 'To see it on the Desk, clear the box "Only with a bot or agent" or press "Show all instruments" there.'}` });
   };
 
+  // Opens the dialog of a removal. The list can be old, so the closing price of a position is read again before.
+  const leave = async (control: HTMLElement, market: Market) => {
+    if (busy) return;
+    let now: Market | undefined = market;
+    if (market.closing) {
+      setBusy('change'); setNote(undefined);
+      now = (await read())?.instruments.find((m) => m.symbol === market.symbol);
+      setBusy(undefined);
+      if (!now) return setNote({ ok: false, text: 'Not removed, because the price of its open position could not be read. Try again.' });
+      if (!control.checkVisibility()) return; // a dialog of a hidden tab would block the page
+    }
+    flushSync(() => setLeaving(now));
+    openFrom(control, remove.current);
+  };
+
   const markets = source?.instruments ?? [];
   const works = source?.state === 'ok';
   return (
@@ -161,11 +182,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
         {markets.length > 0 && <ul className="source-funds">{markets.map((m) => (
           <li key={m.symbol}>
             <Link href={`/instruments/${slugOf(m.symbol)}`}>{m.name}</Link>
-            <button type="button" className="ghost" aria-label={`Remove ${m.ticker}`} onClick={(e) => {
-              if (busy) return;
-              flushSync(() => setLeaving(m));
-              openFrom(e.currentTarget, remove.current);
-            }}>Remove</button>
+            <button type="button" className="ghost" aria-label={`Remove ${m.ticker}`} onClick={(e) => void leave(e.currentTarget, m)}>Remove</button>
           </li>))}</ul>}
       </Card>
       <ConfirmDialog ref={confirm} title="Add this instrument?" confirmLabel="Add" busy={!!busy} onConfirm={() => { if (asset) void change(asset.ticker, true, () => post({ ticker: asset.ticker, confirm: true })); }}
@@ -174,7 +191,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
       </ConfirmDialog>
       <ConfirmDialog ref={remove} title="Remove this instrument?" confirmLabel="Remove" busy={!!busy}
         onConfirm={() => { if (leaving) void change(leaving.ticker, false, () => api(`/sources/alpaca/instruments/${encodeURIComponent(leaving.ticker)}`, { method: 'DELETE', signal: AbortSignal.timeout(LIMIT_MS) })); }}>
-        {leaving?.name}: its page, its chart and its price go away. You can add it again at any time.
+        {leaving?.name}: its page, its chart and its price go away. Its signals and candles are deleted. {closes(leaving?.closing)}Decisions and trades stay. You can add it again at any time.
       </ConfirmDialog>
     </div>
   );

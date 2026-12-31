@@ -298,6 +298,36 @@ func TestAHangingAlpacaPausesAlthoughEachCallerGivesUp(t *testing.T) {
 	})
 }
 
+func TestAForgottenCallFailsAndTheNextOneAsksAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &alpacaFake{answer: func(int, *http.Request) (*http.Response, error) {
+			time.Sleep(2 * time.Second)
+			return alpacaAnswer(200, alpacaSnapshot), nil
+		}}
+		s, _ := alpacaSource(f)
+		var forgotten, next error
+		var wg sync.WaitGroup
+		wg.Go(func() { _, forgotten = s.Quote(t.Context(), spyFund) })
+		synctest.Wait()
+		s.Forget("AAPL") // another instrument changes nothing
+		s.Forget("SPY")
+		wg.Go(func() { _, next = s.Quote(t.Context(), spyFund) })
+		wg.Wait()
+		if e, _ := errors.AsType[SourceError](forgotten); e.Reason != "unknown_symbol" || next != nil || f.count() != 2 {
+			t.Errorf("the forgotten call: %v, the next one: %v, %d requests", forgotten, next, f.count())
+		}
+		wantState(t, s, "ok", "")
+
+		wg.Go(func() { _, next = s.Quote(t.Context(), spyFund) })
+		synctest.Wait()
+		s.Forget("AAPL")
+		wg.Wait()
+		if next != nil {
+			t.Errorf("a call of SPY after the removal of AAPL: %v", next)
+		}
+	})
+}
+
 func TestTheResultOfAReplacedKeyIsNoState(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &alpacaFake{answer: func(_ int, r *http.Request) (*http.Response, error) {

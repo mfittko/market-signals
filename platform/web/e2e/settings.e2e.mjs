@@ -3400,9 +3400,27 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await focusShows(tickerField(page));
     await removeOf(page, 'BRK.B').press('Enter');
     await leaveDialog(page).waitFor();
+    const gone = `${stockOf('BRK.B', long).name}: its page, its chart and its price go away. Its signals and candles are deleted. `;
+    await shows(leaveDialog(page), `${gone}Decisions and trades stay. You can add it again at any time.`);
     await seen('remove', leaveDialog(page));
     await page.keyboard.press('Escape');
     await focusShows(removeOf(page, 'BRK.B'));
+    // the card knows of a position since its last read, and the dialog shows the price of now
+    const stock = fake.instruments.at(-1);
+    stock.closing = [186.5];
+    await page.reload();
+    await removeOf(page, 'BRK.B').waitFor();
+    for (const [closing, text] of [[[187.2], 'The open paper position closes at 187.20, the last stored price.'], [[187.2, 1188.0625], 'The open paper positions close at 187.20 and 1188.0625, the last stored prices.']]) {
+      stock.closing = closing;
+      await removeOf(page, 'BRK.B').press('Enter');
+      await shows(leaveDialog(page), `${gone}${text} Decisions and trades stay. You can add it again at any time.`);
+      await seen(`remove-position-${closing.length}`, leaveDialog(page));
+      await page.keyboard.press('Escape');
+      await focusShows(removeOf(page, 'BRK.B'));
+    }
+    delete stock.closing;
+    await page.reload();
+    await removeOf(page, 'BRK.B').waitFor();
     // WebKit scrolls to a focused control in a later task, and here the dialog opens before that
     await removeOf(page, 'BRK.B').evaluate((el) => { el.blur(); scrollTo(0, 0); el.focus(); el.click(); });
     await leaveDialog(page).waitFor();
@@ -3441,6 +3459,24 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await seen('added');
   });
 }
+
+await scenario('a removal that is refused, or whose price cannot be read, keeps the instrument and names the way out', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  fake.instruments = [{ ...stockOf('AAPL'), closing: [187.2] }];
+  const page = await open('/settings#providers');
+  const inUse = 'This instrument cannot be removed now. ALP/AAPL, Paper bot M5: Switch the bot off.';
+  fake.answers = [refuses(409, 'instrument_in_use', inUse)];
+  await removeOf(page, 'AAPL').click();
+  await pressIn(leaveDialog(page), 'Remove');
+  await says(pricesOf(page), 'alert', `Not removed. ${inUse}`);
+  assert.equal(await removeOf(page, 'AAPL').count(), 1);
+  fake.down = true;
+  await removeOf(page, 'AAPL').click();
+  await says(pricesOf(page), 'alert', 'Not removed, because the price of its open position could not be read. Try again.');
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'a dialog without a price is open');
+  assert.deepEqual(fake.sent, [['DELETE', 'AAPL']]);
+}, BOTS_OFF);
 
 await scenario('a tile asks no more for a timeframe that its market does not have', 390, async ({ open, context }) => {
   const fund = { open: true };
