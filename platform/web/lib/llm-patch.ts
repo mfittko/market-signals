@@ -13,6 +13,7 @@ export type StoredModel = {
   provider?: string; model?: string; models?: Models; OPENAI_BASE_URL?: string; OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: string;
   [key: string]: unknown;
 };
+export const DEFAULT_MODEL = 'gpt-5.4-mini'; // Go uses it for openai without a model name
 // What the alert filter uses while it has no model of its own.
 export function sharedFilterModel(s: StoredModel): string {
   const provider = activeProvider(s);
@@ -22,7 +23,7 @@ export function sharedFilterModel(s: StoredModel): string {
   if (provider !== 'openai' && provider !== 'openai-compatible') return `The provider ${provider} is not supported, so every call of the filter to it fails.`;
   if (!s.OPENAI_API_KEY) return `No API key is stored, so every call of the filter to ${provider} fails.`;
   if (provider === 'openai-compatible' && !(model && s.OPENAI_BASE_URL?.trim())) return 'No model or no base URL is stored, so every call of the filter to openai-compatible fails.';
-  return `The filter uses ${provider} with the model ${model || 'gpt-5.4-mini'}.`;
+  return `The filter uses ${provider} with the model ${model || DEFAULT_MODEL}.`;
 }
 
 // The patch the Chat and model card saves. A cleared model or token limit is sent as null, which removes the stored value.

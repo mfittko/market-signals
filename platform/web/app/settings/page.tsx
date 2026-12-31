@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useReducer, useRef, 
 import { api, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
 import { pairOf, pausesOf } from '@/lib/bots';
 import { LABELS, loadSettings, operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
-import { activeProvider, llmPatch, withFlatModel, type StoredModel } from '@/lib/llm-patch';
+import { activeProvider, DEFAULT_MODEL, llmPatch, withFlatModel, type StoredModel } from '@/lib/llm-patch';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { AlertsCard, CardSave, DesignCard, FilterCard, FilterModelCard, GRANS, ModelPrice, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
 import { AlpacaKey } from '@/components/AlpacaKey';
@@ -15,7 +15,6 @@ import { SettingsTabs } from '@/components/SettingsTabs';
 type LlmSettings = StoredModel & { maxCompletionTokens?: number };
 const PROVIDERS = ['openai-compatible', 'openai', 'anthropic', 'claude-code', 'pi', 'none'];
 const NO_GO_BACKEND = ['pi', 'anthropic']; // FlipJudge.backend in internal/api/flip_judge.go refuses each call of these
-const DEFAULT_MODEL = 'gpt-5.4-mini'; // Go uses it for openai without a model name
 const MASK = '•••';
 
 export default function SettingsPage() {
