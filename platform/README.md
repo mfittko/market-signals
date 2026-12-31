@@ -1527,9 +1527,9 @@ To see the first funds:
    "Find an instrument" there. The search finds it with any choice of the filters.
 
 A fund has a chart in M1, M5, M15 and M30 and a price. From a Desk tile, the page opens with the
-timeframe of the tile. In all other cases, and when the fund does not have this timeframe, it opens with M5. The buttons
-above the chart choose another timeframe, and the address keeps it, for example `/instruments/alp-spy?granularity=M15`. The program stores no
-bar of a fund.
+timeframe of the tile. Without a timeframe in the address, and when the fund does not have this timeframe, it opens with M5.
+The buttons above the chart choose another timeframe, and the address keeps it, for example
+`/instruments/alp-spy?granularity=M15`. The program stores no bar of a fund.
 
 The price `mid` of an Alpaca instrument is always the last trade, and `time` is the time of this trade. `bid`, `ask` and
 `spread` come from the newest quote, so the page shows a wide spread beside the price. They are `null` when a side is missing

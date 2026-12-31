@@ -2237,7 +2237,7 @@ Object.assign(PAGE_CHECKS, {
     await page.getByRole('region', { name: 'Favourites' }).waitFor({ timeout: SETTLE_CAP_MS });
     await expectNames(page, ['Germany 40', 'Silver', 'US Nasdaq 100', 'WTI Crude Oil', 'Gold']);
   },
-  'a failed health read keeps the place and the link of a paused bot until a read reports no pause, and the tile then opens the chosen timeframe':async (page) => {
+  'a failed health read keeps the place and the link of a paused bot until a read reports no pause, and the tile then opens the chosen timeframe': async (page) => {
     await page.clock.install();
     const state = deskState();
     const health = state['/health'];
