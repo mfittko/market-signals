@@ -1334,13 +1334,31 @@ bar of a fund.
   hangs also causes the pause of all requests.
 - Two installations with the same key share its request limit.
 
+The owner check sends each field of the data client with your key. It asks only for SPY, QQQ, GLD and USO, so it does not
+test a ticker with a dot:
+
+```bash
+bash platform/scripts/alpaca-fields.sh
+```
+
+It asks for the key ID and the secret, sends up to 19 requests and stores nothing. It shows the HTTP status, the number of rows,
+"more pages" and the error code. It shows no key and no price, and the key does not appear in the list of running programs.
+
+| Result | Meaning |
+|---|---|
+| Each `iex` line and both page lines: HTTP 200 with rows | The fields are accepted. |
+| "more pages" on a line `bars` | The window needs more than one page. The client reads up to three. |
+| Each line with `sip` or `delayed_sip`: HTTP 403 or 422 | Normal for an account without these feeds. The program does not use them yet, and the first funds need only the `iex` lines. |
+| HTTP 400 on any line | A field or value is wrong. Report the line before you add the funds. |
+
 #### Add a stock or fund by its ticker
 
 While the source works, the card "Alpaca prices" has the field "Ticker". Enter for example AAPL and press "Find". A dialog
 shows the ticker, the name and the exchange. "Add" stores the instrument, and nothing is stored before. The new instrument
 has the same charts and the same price as the first funds, and it has no signals, bots, agents, predictions or alert rules.
 The card also writes it into the favourites of the Desk in this browser, so the Desk shows it with each filter. An open Desk
-in another tab can overwrite this entry. The instrument then shows after "Show all instruments".
+in another tab can overwrite this entry. To see the instrument then, clear the box "Only with a bot or agent" on the Desk or
+press "Show all instruments" there.
 
 "Remove" beside an instrument deletes it after a dialog, also a first fund, also without a key and during a fault. Its page
 and its price then answer 404. The program stores no bars, signals or agents of such an instrument, so nothing else is
@@ -1376,22 +1394,6 @@ minute, which has one more window for each. The free plan of Alpaca allows 200.
 A name with the word ETF, ETN or Fund puts the instrument into the market "funds" of the Desk, and each other one stands
 under "stocks". When a company changes its ticker, its instrument shows no price any more, or later the prices of another
 company that gets the old ticker. Remove the instrument and add it again with the new ticker.
-
-The owner check sends each field and value of the data client once with your key:
-
-```bash
-bash platform/scripts/alpaca-fields.sh
-```
-
-It asks for the key ID and the secret, sends up to 19 requests and stores nothing. It shows the HTTP status, the number of rows,
-"more pages" and the error code. It shows no key and no price, and the key does not appear in the list of running programs.
-
-| Result | Meaning |
-|---|---|
-| Each `iex` line and both page lines: HTTP 200 with rows | The fields are accepted. |
-| "more pages" on a line `bars` | The window needs more than one page. The client reads up to three. |
-| Each line with `sip` or `delayed_sip`: HTTP 403 or 422 | Normal for an account without these feeds. The program does not use them yet, and the first funds need only the `iex` lines. |
-| HTTP 400 on any line | A field or value is wrong. Report the line before you add the funds. |
 
 ## Candle keeper
 

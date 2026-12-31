@@ -137,7 +137,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     }
     if (field.current) field.current.value = '';
     const stored = marketIn(answer?.instruments) ?? marketIn(now?.instruments);
-    setNote({ ok: true, text: `${ticker} is added. ${stored && setFavourite(stored.symbol, true) ? 'The Desk shows it under Favourites.' : 'To see it on the Desk, press "Show all instruments" there.'}` });
+    setNote({ ok: true, text: `${ticker} is added. ${stored && setFavourite(stored.symbol, true) ? 'The Desk shows it under Favourites.' : 'To see it on the Desk, clear the box "Only with a bot or agent" or press "Show all instruments" there.'}` });
   };
 
   const markets = source?.instruments ?? [];

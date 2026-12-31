@@ -3177,7 +3177,29 @@ await scenario('the card names the way to a new market when the browser stores n
   const page = await open('/settings#providers');
   await findTicker(page, 'AAPL');
   await pressIn(addDialog(page), 'Add');
-  await says(pricesOf(page), 'status', 'AAPL is added. To see it on the Desk, press "Show all instruments" there.');
+  await says(pricesOf(page), 'status', 'AAPL is added. To see it on the Desk, clear the box "Only with a bot or agent" or press "Show all instruments" there.');
+}, BOTS_OFF);
+
+await scenario('leaving the tab Providers during a ticker search opens no hidden dialog', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  const page = await open('/settings#providers');
+  const card = pricesOf(page);
+  const answer = Promise.withResolvers();
+  fake.answers = [async (route) => { await answer.promise; await route.fulfill({ json: { asset: { ticker: 'AAPL', name: 'Apple Inc. Common Stock', exchange: 'NASDAQ' } } }); }];
+  await findTicker(page, 'AAPL');
+  await card.getByRole('button', { name: 'Searching…', exact: true }).waitFor();
+  await tabNamed(page, 'Theme').click();
+  answer.resolve();
+  const left = 'Not added, because you left this tab during the search. Press "Find" again.';
+  await page.locator('[role=alert]').filter({ hasText: left }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'a hidden dialog is open');
+  await page.getByRole('button', { name: 'Dark', exact: true }).click(); // a modal dialog would block this click
+  await page.getByRole('button', { name: 'Dark', exact: true, pressed: true }).waitFor();
+  await tabNamed(page, 'Providers').click();
+  await says(card, 'alert', left);
+  await findTicker(page, 'AAPL');
+  await addDialog(page).waitFor();
 }, BOTS_OFF);
 
 await scenario('a refused ticker shows its reason, and a lost answer shows what the api stored', 390, async ({ open, context }) => {
