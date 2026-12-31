@@ -376,7 +376,7 @@ const PAGE_CHECKS = {
     await row(/^traded.* 0 agents · 1 bot no trades$/).waitFor({ timeout: SETTLE_CAP_MS });
     expect(await row('free').count() === 0, 'the strategy without a bot is under In use');
     // the page opens the first strategy in use
-    await page.getByText('Used by 1 bot. Archive unlocks when none use it. Switch each bot off or change its strategy under Paper bots in Settings.', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByText('Used by 1 bot. A saved text is active there at once. Archive unlocks when none use it. Switch each bot off or change its strategy under Paper bots in Settings.', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     const target = await page.getByRole('link', { name: 'Paper bots in Settings', exact: true }).getAttribute('href');
     expect(target === '/settings#bots', `the link opens ${target}`);
     expect(await page.getByRole('button', { name: 'Archive', exact: true }).isDisabled(), 'Archive is enabled while a bot uses the strategy');
@@ -2235,11 +2235,12 @@ Object.assign(PAGE_CHECKS, {
     await page.getByRole('region', { name: 'Favourites' }).waitFor({ timeout: SETTLE_CAP_MS });
     await expectNames(page, ['Germany 40', 'Silver', 'US Nasdaq 100', 'WTI Crude Oil', 'Gold']);
   },
-  'a failed health read keeps the place and the link of a paused bot until a read reports no pause': async (page) => {
+  'a failed health read keeps the place and the link of a paused bot until a read reports no pause, and the tile then opens the chosen timeframe':async (page) => {
     await page.clock.install();
     const state = deskState();
     const health = state['/health'];
     await openDesk(page, state);
+    await page.getByRole('combobox', { name: 'Candle resolution', exact: true }).selectOption('H1');
     const reads = async (label, names, href) => {
       await page.clock.fastForward(60_000);
       await deskTile(page, 'Silver').getByText(label, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
@@ -2250,7 +2251,7 @@ Object.assign(PAGE_CHECKS, {
     delete state['/health'];
     await reads('Bot state unknown · M15', ['Silver', 'US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Germany 40'], '/instruments/xag-usd?granularity=M15');
     state['/health'] = { ...health, bots: [{ combo: 'XAG/USD|M15', pause: null }] };
-    await reads('Bot on · M15', ['US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Silver', 'Germany 40'], '/instruments/xag-usd');
+    await reads('Bot on · M15', ['US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Silver', 'Germany 40'], '/instruments/xag-usd?granularity=H1');
   },
   'the Desk shows its tiles while the first settings read hangs': async (page) => {
     await stubDesk(page, { ...deskState(), hang: '/settings' });
@@ -2752,7 +2753,8 @@ Object.assign(PAGE_CHECKS, {
     expect(await view('M').getAttribute('aria-pressed') === 'true' && await candles.isVisible(), 'without a saved choice M is not chosen, or Candles is hidden');
     await showList(page);
     const list = await see('.lines li');
-    expect(list === tiles && list.includes('["Gold","/instruments/xau-usd",true]') && list.includes('["Silver","/instruments/xag-usd?granularity=M15","/positions/7",false]'), `the rows are ${list}, the tiles are ${tiles}`);
+    // only a tile shows a timeframe, so only its link names one
+    expect(tiles.includes('"/instruments/xau-usd?granularity=M5"') && list === tiles.replaceAll('?granularity=M5', '') && list.includes('["Gold","/instruments/xau-usd",true]') && list.includes('["Silver","/instruments/xag-usd?granularity=M15","/positions/7",false]'), `the rows are ${list}, the tiles are ${tiles}`);
     expect(await candles.count() === 0 && await page.locator('.tile').count() === 0, 'the list shows Candles or a tile');
     const texts = async () => (await rows.allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
     const want = ['★ Gold XAU/USD 93.02 Last signal sell 1h ago Bot on · M5 Price data stopped', '☆ Silver XAG/USD 93.02 Last signal sell 1h ago Bot paused · M15 Agent position needs attention: open it',
@@ -3724,11 +3726,17 @@ Object.assign(PAGE_CHECKS, {
     const faults = await measureLayout(page, [{ width: 1024, height: 768 }]);
     expect(!faults.length, faults.join('; '));
   },
-  'a failed first read of the instrument page and of the position page shows the error page': async (page) => {
-    for (const path of ['/instruments/smoke-test', targets['/positions/[id]']]) {
-      (await failReads(page, path)).fails = true;
+  'a failed first read of the instrument page and of the position page shows the error page, and the link back shows there and after a good read': async (page) => {
+    for (const [path, back, href] of [['/instruments/smoke-test', '← Desk', '/'], [targets['/positions/[id]'], '← Portfolio', '/portfolio']]) {
+      const reads = await failReads(page, path), link = page.locator(`main a[href="${href}"]`).getByText(back, { exact: true });
+      reads.fails = true;
       await page.goto(BASE + path, { waitUntil: 'load' });
       await expectErrorPage(page);
+      expect(await link.count() === 1, `the error page of ${path} has no link ${back}`);
+      reads.fails = false;
+      await page.reload({ waitUntil: 'load' });
+      await page.locator('main h1').waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await link.count() === 1, `${path} has no link ${back}`);
     }
   },
 });

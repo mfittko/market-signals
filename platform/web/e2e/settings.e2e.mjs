@@ -97,6 +97,12 @@ async function startStack(goSettings) {
       store.prepare("UPDATE settings SET value = json_set(value, ?, json('true')) WHERE key = 'bot'").run(`$.bots."${combo}".enabled`);
       store.close();
     },
+    watch(pair) { // only an older store can hold a pair that the api refuses
+      const store = new DatabaseSync(db);
+      store.exec('PRAGMA busy_timeout = 5000');
+      store.prepare("UPDATE settings SET value = json_quote(json_extract(value, '$') || ', ' || ?) WHERE key = 'watchers'").run(pair);
+      store.close();
+    },
     addFund() { // as the route of the first funds stores it, which needs a key
       const store = new DatabaseSync(db);
       store.exec("PRAGMA busy_timeout = 5000; INSERT INTO instruments (symbol, name, market, source, provider_symbol, kind) VALUES ('ALP/SPY', 'S&P 500 fund (SPY, Alpaca, one exchange)', 'funds', 'alpaca', 'SPY', 'etf')");
@@ -2096,7 +2102,8 @@ for (const width of [1440, 390]) {
   }, TUNE_SETTINGS);
 }
 
-await scenario('each bot links to its own decisions, and a bot with a strategy also to that strategy', 390, async ({ open }) => {
+await scenario('each bot links to its own decisions, and a bot with a strategy also to that strategy', 390, async ({ stack, open }) => {
+  stack.strategies([...Array.from({ length: 12 }, (_, i) => [`Trend ${i}`, 1, 0]), ['Oil breakout M5', 1, 0]]); // the list is higher than the screen
   const page = await open();
   await cardOf(page).locator('.bot-links').nth(1).waitFor();
   const links = await cardOf(page).locator('.bot-links a').evaluateAll((all) => all.map((a) => [a.ariaLabel, a.textContent, a.getAttribute('href')]));
@@ -2108,6 +2115,13 @@ await scenario('each bot links to its own decisions, and a bot with a strategy a
   const low = await cardOf(page).locator('.bot-links a').evaluateAll((all) => all.map((a) => a.getBoundingClientRect().height).filter((h) => h < 44));
   assert.deepEqual(low, [], 'a link is lower than 44 px');
   await fits(page);
+  await cardOf(page).getByRole('link', { name: 'Read and edit the strategy of SMOKE/TEST M5', exact: true }).click();
+  const title = page.getByRole('heading', { name: 'Oil breakout M5 · v1 active', exact: true });
+  await title.waitFor();
+  await page.getByRole('button', { name: /^Trend 0/ }).waitFor();
+  await page.waitForTimeout(500);
+  const { y } = await title.boundingBox();
+  assert.ok(y >= 44 && y < 120, `the title of the strategy stands at ${y} px`);
 }, { ...BOTS_OFF, bot: { bots: { 'SMOKE/TEST | M5': { enabled: false, strategyName: 'Oil breakout M5' }, 'XAU/USD|H1': { enabled: false } } } });
 
 await scenario('openai needs a key and no model', 1280, async ({ stack, open }) => {
@@ -3035,17 +3049,13 @@ await scenario('after a lost answer to the click the card shows the added funds 
   }
 });
 
-await scenario('the Settings page refuses signals and a bot of a fund with the reason', 390, async ({ stack, open }) => {
+await scenario('the Settings page offers no signals and no bot of a fund, and a stored pair or bot can only be removed or switched off', 390, async ({ stack, open }) => {
   stack.addFund();
-  const before = (await stack.stored()).settings;
   const page = await open('/settings#alerts');
-  const box = pairBox(page, 'ALP/SPY M5');
-  await box.click();
-  await says(watchersOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
-  await ticked(box, false);
-  assert.deepEqual((await stack.stored()).settings, before);
+  await ready(pairBox(page, 'SMOKE/TEST M5')); // not watched, so its row comes from the list of all instruments
+  assert.equal(await pairBox(page, 'ALP/SPY M5').count(), 0, 'the table offers the fund');
 
-  // "Add bot" does not offer the fund, and a bot of an older store can only be switched off
+  stack.watch('ALP/SPY|M5');
   stack.enableBot('ALP/SPY|M5');
   await page.goto(BASE + '/settings#bots');
   await page.reload();
@@ -3059,6 +3069,14 @@ await scenario('the Settings page refuses signals and a bot of a fund with the r
   await says(cardOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
   await ticked(bot, false);
   assert.equal((await stack.stored()).settings.bot.bots['ALP/SPY|M5'].enabled, false);
+
+  await page.goto(BASE + '/settings#alerts');
+  await ticked(pairBox(page, 'ALP/SPY M5'), true);
+  await pairBox(page, 'ALP/SPY M15').click();
+  await says(watchersOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
+  await pairBox(page, 'ALP/SPY M5').click();
+  await says(watchersOf(page), 'status', 'Signal alerts for ALP/SPY M5 are off.');
+  assert.equal((await stack.stored()).settings.watchers, BOTS_OFF.watchers);
   await fits(page);
 }, BOTS_OFF);
 

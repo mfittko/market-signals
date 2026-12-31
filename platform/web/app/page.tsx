@@ -228,7 +228,7 @@ export default function Desk() {
   const shown = (rows ?? []).filter((r) => !favs.includes(r.symbol) && (query ? found(r) : (market === 'all' || r.market === market) && (!active || isActive(r))));
   shown.sort((a, b) => Number(!!pausedGran(b.symbol)) - Number(!!pausedGran(a.symbol)));
 
-  const href = (r: DeskRow) => { const paused = pausedGran(r.symbol); return `/instruments/${r.slug}${paused ? `?granularity=${encodeURIComponent(paused)}` : ''}`; };
+  const href = (r: DeskRow, tileGran?: string) => { const g = pausedGran(r.symbol) ?? tileGran; return `/instruments/${r.slug}${g ? `?granularity=${encodeURIComponent(g)}` : ''}`; };
   // shortcut: in a tile it is a button inside the card link; preventDefault keeps the click from navigating. Split the card into link + actions if more buttons arrive.
   const star = (r: DeskRow) => {
     const fav = favs.includes(r.symbol);
@@ -259,7 +259,7 @@ export default function Desk() {
     const stop = stopped(r);
     // the position links stand outside the card, because the whole card is one link
     return <div className="tile" key={r.symbol}>
-      <Link href={href(r)} className="card inst">
+      <Link href={href(r, gran)} className="card inst">
         <div className="row"><h3>{r.name}</h3>
           <span className="marks"><span className="bots"><BotBadge grans={bots?.get(r.symbol)} /></span>{star(r)}</span></div>
         <LiveRow r={r} gran={gran} height={SIZES[size].candles} />

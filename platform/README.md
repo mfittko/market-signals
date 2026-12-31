@@ -1320,7 +1320,8 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
 - `settings.NoSignals` names the markets of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
   new default pair and a bot on them with `settings.ErrNoSignals`. This covers the settings routes and the cards of the
   copilot, and the Settings page shows the text. The market page offers no signal alerts, no agent and no prediction there,
-  and says so. `noSignals` in `web/lib/api.ts` holds the same prefixes. A pair or a bot that an older store still holds
+  and says so. The Settings page lists such a market in the table of signal alerts only while a pair of it is stored.
+  `noSignals` in `web/lib/api.ts` holds the same prefixes. A pair or a bot that an older store still holds
   starts no cycle, and it can be removed or switched off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
   while an older store still watches such a market. The api adds no agent there and starts no run, also for a demo snapshot
   or an engine event. `POST /api/v1/predict` answers 400 with the same text. An alert rule there would
@@ -1496,8 +1497,9 @@ To see the first funds:
    the market "all" or "funds". The search box "Find an instrument" on the Desk also finds a fund, with any choice of the
    filters.
 
-A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5. The buttons above the chart
-choose another timeframe, and the address keeps it, for example `/instruments/alp-spy?granularity=M15`. The program stores no
+A fund has a chart in M1, M5, M15 and M30 and a price. From a Desk tile, the page opens with the
+timeframe of the tile. In all other cases, and when the fund does not have this timeframe, it opens with M5. The buttons
+above the chart choose another timeframe, and the address keeps it, for example `/instruments/alp-spy?granularity=M15`. The program stores no
 bar of a fund.
 
 The price `mid` of an Alpaca instrument is always the last trade, and `time` is the time of this trade. `bid`, `ask` and
