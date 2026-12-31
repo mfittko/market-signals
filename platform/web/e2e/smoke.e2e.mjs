@@ -2916,10 +2916,10 @@ const openMany = async (page, { size = 'M', design = '', favs = [], viewport = V
     return reply(route, ask) || route.fulfill({ json: fixture[`GET /instruments/*/${what}`] });
   });
   await page.setViewportSize(viewport);
-  // the script of a later call runs later, so its values win
-  await page.addInitScript((stored) => { try { for (const [k, v] of Object.entries(stored)) localStorage.setItem(k, v); } catch { /* about:blank */ } },
+  const script = await page.addInitScript((stored) => { for (const [k, v] of Object.entries(stored)) localStorage.setItem(k, v); },
     { 'ms-desk-active': 'off', 'ms-desk-size': size, 'ms-design': design, 'ms-desk-favs': JSON.stringify(favs) });
   await page.goto(BASE + '/', { waitUntil: 'load' });
+  await script.dispose(); // Playwright does not define the order of several init scripts, so each load has only one of this function
   await itemOf(page, 64).getByText('Bot paused · M15', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
   if (size !== 'List') await itemOf(page, 63).getByText('Open paper position', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
   await still(page);
