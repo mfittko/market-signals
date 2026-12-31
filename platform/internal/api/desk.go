@@ -224,8 +224,8 @@ func (s *Server) defaultGranularity(ctx context.Context, symbol string) (string,
 // instrument returns one instrument's chart window, signals and trades.
 func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var symbol, name, market string
-	err := s.st.DB.QueryRowContext(ctx, `SELECT symbol, name, market FROM instruments WHERE replace(lower(symbol),'/','-')=$1`, strings.ToLower(r.PathValue("slug"))).Scan(&symbol, &name, &market)
+	var symbol, name, market, kind string
+	err := s.st.DB.QueryRowContext(ctx, `SELECT symbol, name, market, kind FROM instruments WHERE replace(lower(symbol),'/','-')=$1`, strings.ToLower(r.PathValue("slug"))).Scan(&symbol, &name, &market, &kind)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown instrument"})
 		return
@@ -266,6 +266,13 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
+	// a fund lists all its timeframes, because its chart needs no stored candle; the kind of today's markets has no list
+	for _, g := range marketdata.Timeframes(kind) {
+		if !contains(grans, g) {
+			gs = append(gs, gran{Granularity: g})
+			grans = append(grans, g)
+		}
+	}
 	// a watched timeframe without candles is listed after the stored ones, so it shows before its first bar;
 	// a watcher with an empty timeframe names no tab
 	for _, p := range slices.Sorted(maps.Keys(marketdata.WatchedPairs(snap.Values))) {
@@ -276,9 +283,9 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// a timeframe without candles is chosen only when requested, and then it is listed also when it is not watched, so its
-	// page can switch it on
+	// page can switch it on; a kind with a fixed list has no other timeframe
 	chosen := r.URL.Query().Get("granularity")
-	if _, err := domain.GranularityDuration(chosen); err == nil && !contains(grans, chosen) {
+	if _, err := domain.GranularityDuration(chosen); err == nil && marketdata.Timeframes(kind) == nil && !contains(grans, chosen) {
 		gs = append(gs, gran{Granularity: chosen})
 		grans = append(grans, chosen)
 	}

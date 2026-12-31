@@ -65,6 +65,9 @@ export async function api(path: string, init?: RequestInit, schema?: z.ZodType):
   return schema ? checkContract(schema, path, res.headers.get('X-MS-Contract'), body, isJson) : body;
 }
 
+// The next live request after the code candles_loading. It joins the read that the api still runs.
+export const LOADING_RETRY_MS = 2000;
+
 // A failed api() call carries the response status, its machine-readable code and the parsed body.
 export type ApiError = Error & { status?: number; code?: string; body?: Record<string, unknown> };
 
@@ -112,3 +115,5 @@ export type ShadowPosition = {
 };
 export type PositionEvent = { id: number; at: string; kind: string; payload: Record<string, any> };
 export const slugOf = (instrument: string) => instrument.toLowerCase().replace('/', '-');
+// Whether the program stores no bars of a market, by its symbol or slug. Mirrors settings.NoSignals.
+export const noSignals = (market: string) => /^(ALP|ALA|MAS)[/-]/i.test(market);

@@ -184,6 +184,30 @@ func TestThePageAndTheTileOfAFundKeepTheRequestLimit(t *testing.T) {
 	})
 }
 
+func TestQuickChangesOfTheTimeframeKeepTheRequestLimit(t *testing.T) {
+	for _, c := range []struct{ status, code, bars int }{
+		{200, 200, 4}, // one window for each timeframe
+		{503, 503, 1}, // the first fault starts the pause of one minute
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			service := &dataService{status: c.status}
+			get := memoryServer(t, dataSource(service))
+			sleepUntil(15, 0, 10) // the next bar is due at 15:01:05
+			for range 8 {
+				for _, frame := range []string{"M1", "M5", "M15", "M30", "M15", "M5"} {
+					if code, body := get("alp-spy/live?granularity=" + frame); code != c.code {
+						t.Fatalf("%s: %d %.200s", frame, code, body)
+					}
+					time.Sleep(time.Second)
+				}
+			}
+			if bars, prices := service.count(); bars != c.bars || prices != 0 {
+				t.Errorf("status %d: %d windows and %d prices, want %d and 0", c.status, bars, prices, c.bars)
+			}
+		})
+	}
+}
+
 func TestTheRoutesOfAFundHideTheTextOfAFault(t *testing.T) {
 	for status, reason := range map[int]string{401: "key_refused", 503: "server_error"} {
 		synctest.Test(t, func(t *testing.T) {
