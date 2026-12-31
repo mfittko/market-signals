@@ -246,9 +246,10 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 	}
 	grans := []string{}
 	// the newest bar time comes from the joined row, a plain column, so SQLite reads it as a time
+	// CROSS JOIN reads the groups first and then finds each newest bar by its whole key; JOIN reads every bar twice
 	grows, err := s.st.DB.QueryContext(ctx, `SELECT g.granularity, g.n, l.time FROM
 		(SELECT granularity, count(*) AS n, max(time) AS last FROM candles WHERE instrument=$1 GROUP BY granularity) g
-		JOIN candles l ON l.instrument=$1 AND l.granularity=g.granularity AND l.time=g.last
+		CROSS JOIN candles l ON l.instrument=$1 AND l.granularity=g.granularity AND l.time=g.last
 		ORDER BY g.n DESC, g.granularity`, symbol)
 	if err != nil {
 		s.fail500(w, err)

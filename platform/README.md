@@ -73,6 +73,14 @@ shows its text, the watchdog pushes it after 10 minutes, and the copilot gets it
 is gone after a control plane with the same or a newer schema version starts. Deploy the newer version again, or restore a
 backup from before the deploy.
 
+The status, the Desk, the chart of a bot, the candle keeper and the alert rules also read while other programs keep the disk
+busy, so they read few pages of the file. The migrations 017 and 018 hold their indexes. An index with a condition or an
+expression repeats the text of its query, so a change of the query needs a new index. `TestReadsTouchFewPages` counts the pages
+of the status, the Desk, the chart and the keeper from an empty cache and fails above a limit. `candles_bar_idx` holds whole
+bars, so the candles of a rule check come from it alone; its stored spreads are extra reads. The first start with these
+migrations builds the indexes before the control plane answers. After a stop during file 018, the next start does only that
+file again.
+
 In the console:
 
 1. Start a run. The "New research run" picker lists only LLM agents that have a strategy, so it stays empty
@@ -1035,6 +1043,22 @@ the same input, tools, cards and events. The system text for voice has one more 
   WebSocket opens. After these two checks each failure is an event `error`, because browser code cannot read a refused WebSocket.
 - The key is `INWORLD_API_KEY` in the settings. `PATCH /api/v1/settings` stores it, and reads show only a mask.
 - One session runs in each api process. A new start ends the older one.
+- Three settings tune the detection of speech. The card "Voice" under **Settings → Models** stores them, "Reset" there or `null`
+  brings a default back, and `PATCH /api/v1/settings` refuses a value outside its limits:
+
+  | Key | Limits | Default | What the provider gets |
+  |---|---|---|---|
+  | `voiceSensitivity` | whole number from 10 to 90, in percent | 25 | `vad_threshold` = (100 - value) / 100. A lower value ignores more noise and echo |
+  | `voiceSilenceMs` | whole number from 96 to 2,880 | 192 | `min_end_of_turn_silence` = value, and `max_turn_silence` = the larger one of value and 800. The card has steps of 96 ms, because the documentation of the provider counts silence in these steps |
+  | `voiceInterrupt` | `true` or `false` | `true` | `interrupt_response` |
+
+  The api reads them at the start and before each answer, so a change counts from the next answer. When they cannot be read,
+  voice ends. The first two go out in `providerData.stt`, which restarts the recognition of speech at the provider. So the api
+  sends this branch only at the start, after a change, and when the provider did not confirm the session that held it.
+- When the provider answers the start with an error or closes the connection, the api opens the session once more without
+  `providerData.stt`. Voice then goes on with the values of the provider, the browser gets the event `notice`, and the api does
+  not send the branch again in this session. A refused connection, for example after a wrong key, and a provider that says
+  nothing cause no second try.
 
 Messages of the browser. A message has at most 64 KiB, and one with an unknown field or type ends the session:
 
@@ -1053,17 +1077,24 @@ Messages of the api:
 | Message | Meaning |
 |---|---|
 | `{"type":"ready"}` | the provider is ready for sound |
-| `{"type":"speech"}` | the operator began to speak. The browser drops the sound that it has not played |
-| `{"type":"question","text":...,"page":...,"id":...}` | the transcript of a question and the page that its answer uses. The operator can see another page by now. `id` is empty when the page has none. The answer starts now |
+| `{"type":"notice","text":...}` | the provider refused the sensitivity and the silence. The browser shows the text, and voice goes on |
+| `{"type":"speech"}` | the operator began to speak. The browser drops the sound that it has not played. It does not come when `voiceInterrupt` is off |
+| `{"type":"question","text":...,"page":...,"id":...,"speechInterrupts":...}` | the transcript of a question and the page that its answer uses. The operator can see another page by now. `id` is empty when the page has none. `speechInterrupts` is `voiceInterrupt` for this answer. The answer starts now. `stopped` is `true` when `voiceInterrupt` is off and `stop` already ended this answer, and it is missing in each other case. The browser then stays silent and keeps the microphone on |
 | binary | sound of the answer, 16-bit mono with 24,000 samples in each second |
 | `thread`, `turn`, `tool`, `open`, `fill`, `change`, `delta`, `card`, `done` | the events of `POST /api/v1/chat` |
 | `{"type":"error","error":...}` | the last message: the reason for the end and the recovery. The api closes the connection within 1 second |
 
-- After `speech` and after its own `stop`, the browser drops each sound until the next `question`. One piece can still be on its way.
-- Speech or `stop` during an answer ends it and the questions that wait. The text so far is stored with `(interrupted)` at its end,
-  and a card that was already made appears. Each waiting question still gets its event `question`, and its stored answer is only
-  `(interrupted)`. A tool that runs ends first, and the later tool calls of that round do nothing. The next question waits for this
-  end.
+- After `speech` and after its own `stop`, the browser drops each sound until the next `question` without `stopped`. One piece can still be on its way.
+- The browser plays the answer through an `<audio>` element, so that its echo cancellation knows the sound. When something else
+  pauses the element, the browser plays it again. If that fails, voice ends.
+- With `voiceInterrupt` off, speech ends no answer. The browser sends silence in place of the sound of the microphone while the
+  copilot thinks and speaks, and for 500 ms after the last sound. Speech that began before the question becomes the next question,
+  and its answer follows the sound of the answer before. The 20 seconds without speech start after the end of all sound. Only
+  `stop` ends an answer.
+- With `voiceInterrupt` on, speech ends an answer as `stop` does. Both end the present answer and the questions that wait.
+  The text so far is stored with `(interrupted)` at its end, and a card that was already made appears. Each waiting question still
+  gets its event `question`, and its stored answer is only `(interrupted)`. A tool that runs ends first, and the later tool calls
+  of that round do nothing. The next question waits for this end.
 - The api finds the language of a question by umlauts and two short lists of words, and it uses the voice Johanna for German and
   Dennis for English. A question without a clear language keeps the language of the answer before. The first one is English.
 - The session ends after 20 seconds without speech while it listens, after 10 seconds without sound of the microphone, after 10
@@ -1078,8 +1109,12 @@ Messages of the api:
 - When the api stops, it ends the session and waits until the rows of the open response are stored, within its 5 seconds.
 - The log has the time from the end of speech to the first sound of each answer (`firstSoundMs`), the cause of an answer that failed
   in the platform, the code of each error message of the provider, the close code when the provider closes the connection, and the
-  reason for each end. An error code of an unexpected form is logged as `unknown`. The log holds no sound, no transcript, no key and
-  no message text of the provider.
+  reason for each end. Speech that begins while an answer runs, waits or still sounds gives one line `voice detection` with its
+  length (`speechMs`) and its `result`: `words`, `no words` for an empty transcript or none within 5 seconds, or `open` when the
+  session ended before. Speech that begins again before the result belongs to the same line. The result is then
+  `no words` as soon as each start of speech in the line has an empty transcript. A transcript is matched to its speech by the
+  order of the messages only. An error code of an unexpected form is logged as `unknown`. The log holds no sound, no transcript,
+  no key and no message text of the provider.
 
 ## Follow-through watches
 

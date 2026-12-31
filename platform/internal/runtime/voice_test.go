@@ -34,6 +34,7 @@ type voiceDouble struct {
 	words          []string
 	heard          func(kind, transcript string)
 	log            func(event, code string)
+	detection      runtime.VoiceDetection
 	testutil.VoiceDouble
 }
 
@@ -54,7 +55,7 @@ func (d *voiceDouble) open(t *testing.T, record func(context.Context, runtime.Sp
 	if capReached == nil {
 		capReached = func(context.Context) (bool, error) { return false, nil }
 	}
-	s, err := runtime.VoiceConfig{Key: fakeKey, Voice: "Dennis", SampleRate: 16_000, Words: d.words, Heard: d.heard, Log: d.log, Record: record, CapReached: capReached, Transport: transport}.Open(t.Context())
+	s, err := runtime.VoiceConfig{Key: fakeKey, Voice: "Dennis", SampleRate: 16_000, Words: d.words, Heard: d.heard, Log: d.log, Record: record, CapReached: capReached, Transport: transport, Detection: d.detection}.Open(t.Context())
 	return s, func() {
 		if s != nil {
 			s.Close()
@@ -210,6 +211,45 @@ func TestVoiceAnswerWithATool(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("messages:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
+}
+
+// The sound of a waiting question must not steer the rest of the present answer.
+func TestVoiceDeletesTheSoundOfAWaitingQuestionAfterATool(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		added := func(id string, content ...any) event {
+			return event{"type": "conversation.item.added", "item": event{"id": id, "content": content}}
+		}
+		d := &voiceDouble{answers: [][]event{
+			{created, added("text", event{"type": "input_text"}), added("waiting sound", event{"type": "input_audio"}), added("spoken", event{"type": "output_audio"}),
+				added("call"), called("call-1"), done("completed", used(9, 9, 9))},
+			{created, saidAll("It is 0.0374."), done("completed", used(9, 9, 9))},
+			{created, saidAll("Yes."), done("completed", used(9, 9, 9))},
+		}}
+		s, end, err := d.open(t, nil, nil)
+		defer end()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"It is 0.0374.", "Yes."} {
+			if answer, _, err := ask(t, &runtime.VoiceAnswer{Session: s}, &copilot.ToolGateway{Pages: copilot.Pages}, "How far?"); err != nil || answer != want {
+				t.Fatalf("answer %q, want %q, err %v", answer, want, err)
+			}
+			synctest.Wait()
+		}
+		var got []any
+		for _, m := range d.Messages() {
+			switch m["type"] {
+			case "conversation.item.delete":
+				got = append(got, m["item_id"])
+			case "response.create":
+				got = append(got, "response")
+			}
+		}
+		want := []any{"response", "waiting sound", "response", "item-d", "item-e", "text", "spoken", "call", "item-h", "item-i", "response"}
+		if !slices.Equal(got, want) {
+			t.Errorf("deletions and responses %v, want %v", got, want)
 		}
 	})
 }
@@ -664,6 +704,44 @@ func TestVoiceUnconfirmedSession(t *testing.T) {
 				msg, _, err = (&runtime.VoiceAnswer{Session: s}).Chat(t.Context(), req)
 				if answer, _ := msg["content"].(string); answer != c.next || (err == nil) != (c.next != "") || d.Count("session.update") != c.updates {
 					t.Errorf("next answer %q, %d updates, err %v", answer, d.Count("session.update"), err)
+				}
+			})
+		})
+	}
+}
+
+// The provider may not have the values of a session that it did not confirm.
+func TestVoiceSendsAnUnconfirmedDetectionAgain(t *testing.T) {
+	before, after := runtime.VoiceDetection{Threshold: 0.75, Silence: 192}, runtime.VoiceDetection{Threshold: 0.5, Silence: 960}
+	for name, c := range map[string]struct {
+		detection runtime.VoiceDetection // of all three questions
+		want      []bool                 // whether each session message holds the values
+	}{
+		"changed":   {after, []bool{true, true, true}},
+		"unchanged": {before, []bool{true, false, false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				yes := []event{created, saidAll("Yes."), done("completed", used(9, 9, 9))}
+				d := &voiceDouble{detection: before, second: []event{{"type": "error"}}, answers: [][]event{yes, yes}}
+				s, stop, err := d.open(t, nil, nil)
+				defer stop()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, want := range []error{runtime.ErrVoiceAnswer, nil, nil} {
+					if _, _, err := ask(t, &runtime.VoiceAnswer{Session: s, Detection: c.detection}, nil, "Up?"); err != want {
+						t.Fatalf("err %v, want %v", err, want)
+					}
+				}
+				var got []bool
+				for _, m := range d.Messages() {
+					if m["type"] == "session.update" {
+						got = append(got, testutil.Tuning(m) != nil)
+					}
+				}
+				if !slices.Equal(got, c.want) {
+					t.Errorf("session messages with the values: %v, want %v", got, c.want)
 				}
 			})
 		})

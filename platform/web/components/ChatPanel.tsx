@@ -89,6 +89,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   const [busy, setBusy] = useState(false);
   const [dictating, setDictating] = useState(false); // a tapped suggestion would discard the recording
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState(''); // about a voice conversation that goes on
   const abort = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -250,9 +251,10 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   const talk = () => {
     const ctl = new AbortController(); // for the fields that an answer still waits to fill in
     let answer: ReturnType<typeof begin> | undefined, card: Msg['card'];
-    setError(null); voice.setWaits(false); setListed(false);
+    setError(null); setNotice(''); voice.setWaits(false); setListed(false);
     voice.start(place, threadId, (ev) => {
-      if (ev.type === 'question') { answer = begin(ev.text, ev, ctl.signal); card = undefined; voice.setWaits(false); onSay(''); }
+      if (ev.type === 'notice') setNotice(ev.text);
+      else if (ev.type === 'question') { answer = begin(ev.text, ev, ctl.signal); card = undefined; voice.setWaits(false); onSay(''); }
       else if (ev.type === 'card') card = ev;
       else if (ev.type === 'done') { answer?.update({ content: ev.reply, card }); answer = undefined; voice.setWaits(!!card); }
       else answer?.show(ev);
@@ -376,6 +378,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
         </div>}
       </div>
       {shown && voice.state && <VoiceBar voice={voice} onGone={() => returnFocus(voiceButton.current)} />}
+      {voice.state && notice && <div className="small" role="alert">{notice}</div>}
       {error && <div className="msg err" role="alert">{error}</div>}
       {text.length > 4000 && <div className="msg err" role="alert">Shorten the message to 4000 characters before sending.</div>}
       <form onSubmit={submit} className="chat-form">
