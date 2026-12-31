@@ -69,37 +69,53 @@ const shows = (region, text) => region.getByText(text, { exact: true }).waitFor(
 const fact = (page, name) => page.locator('dl.kv > div').filter({ has: page.locator('dt').getByText(name, { exact: true }) }).locator('dd');
 const factIs = (page, name, text) => fact(page, name).and(page.getByText(text, { exact: true })).waitFor();
 const fits = async (page) => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page scrolls sideways');
+const leadsToSettings = async (link) => {
+  assert.equal(await link.getAttribute('href'), '/settings#providers');
+  assert.ok((await link.boundingBox()).height >= 44, 'the link is low for a finger');
+};
 const refuses = (status, json) => (route) => route.fulfill({ status, json });
 const stores = (fake, state) => (route) => { fake.state = state; return route.fulfill({ json: { ok: true } }); };
 const WAITING = { ...EMPTY, order: order() };
 
 // [name, answer, texts on the page, whether the button is there, time]
 const OUTSIDE = '2026-01-05T21:00:00Z'; // 16:00 in New York
+const FIRST = { ...EMPTY, value: '', cash: '', lastRound: null };
+const OPENING = 'Alpaca keeps a market order that arrives outside the trading hours until the next opening. An order that waits for it is no fault.';
+const AGAIN = 'You can send the order again. The program asks Alpaca first, so it is not placed twice.';
 for (const [name, state, texts, sends, at] of [
-  ['before the first round', { ...EMPTY, value: '', cash: '', lastRound: null }, ['Test account connected, number ends with 2345', 'The first complete look at the account is still to come.'], true],
-  ['before the order', EMPTY, ['Last complete round: Jan 5, 16:30', '100000.12', '99999.123456789', 'No positions.', 'No test order yet. Each account gets one: buy 1 share of SPY at the market price.',
-    'This account fills better than a real market. It has no dividends and no slippage.', 'Alpaca keeps a market order that arrives outside the trading hours until the next opening. An order that waits for it is no fault.'], true],
+  ['before the first round', FIRST, ['Test account connected, number ends with 2345', 'The first complete check of the account is still to come.'], true],
+  ['before the order', EMPTY, ['Last complete check of the account: Jan 5, 16:30', '100000.12', '99999.123456789', 'No positions.', 'No test order yet. Each account gets one: buy 1 share of SPY at the market price.',
+    'This account fills better than a real market. It has no dividends and no slippage.'], true],
   ['no value and no number', { ...EMPTY, numberEnd: '', value: '' }, ['Test account connected', 'not given'], true],
-  ['a waiting order', { ...EMPTY, order: order({ reason: 'An invented cause.' }) }, ['buy 1 SPY, market, day', 'Stored. Alpaca has not confirmed it yet.', 'An invented cause.'], false],
-  ['accepted in the trading hours', known('accepted'), ['Alpaca has the order.', 'accepted'], false],
+  ['a waiting order', { ...EMPTY, order: order({ reason: 'An invented cause.' }) }, ['Buy 1 share of SPY at the market price, valid for one trading day', 'Stored. Alpaca has not confirmed it yet.', 'An invented cause.'], false],
+  ['order fields that it does not know', { ...EMPTY, order: order({ side: 'sell', qty: '2', type: 'limit', timeInForce: 'gtc' }) }, ['sell 2 shares of SPY limit, gtc'], false],
+  ['accepted in the trading hours', known('accepted'), ['Alpaca received the order.', 'accepted'], false],
   ['accepted outside the trading hours', known('accepted'), ['Accepted. Waits for the next session.', 'accepted'], false, OUTSIDE],
-  ['partly filled outside the trading hours', known('accepted', { filledQty: '0.4' }), ['Alpaca has the order.', '0.4'], false, OUTSIDE],
-  ['a fill', FILLED, ['Alpaca has the order.', 'filled', '512.123456789', 'Jan 5, 16:30', 'long'], false],
+  ['partly filled outside the trading hours', known('accepted', { filledQty: '0.4' }), ['Alpaca received the order.', '0.4'], false, OUTSIDE],
+  ['a fill', FILLED, ['Alpaca received the order.', 'filled', '512.123456789', 'Jan 5, 16:30', 'long'], false],
+  ...['canceled', 'expired', 'replaced'].map((status) => [`the status ${status}`, known(status), [status], false]),
   ['a rejection without a reason', known('rejected'), ['rejected', 'Alpaca gives no reason'], false],
   ['a rejection with a reason', known('rejected', { reason: 'an invented reason' }), ['an invented reason'], false],
   ['a refusal with HTML', { ...EMPTY, order: order({ state: 'refused', reason: HTML }) }, ['Alpaca refused the order.', HTML], true],
   ['an expired order', { ...EMPTY, order: order({ state: 'expired' }) }, ['The order was not placed within 2 minutes, and the program stopped trying.'], true],
-  ['a stop', STOPPED, ['No new order leaves since Jan 5, 16:00, because the account differs from our record.', DIFFERENCE, RECOVERY], false],
-  ['a failed round', { ...FILLED, failure: NO_ANSWER }, [`${NO_ANSWER} The values on this page are those of the last complete round.`, 'Last complete round: Jan 5, 16:30', '512.123456789'], false],
-  ['a failed first round', { ...EMPTY, lastRound: null, failure: NO_ANSWER }, [NO_ANSWER, 'The first complete look at the account is still to come.'], true],
+  ['a stop', STOPPED, ['The program has sent no new order since Jan 5, 16:00, because the account differs from our record.', `Difference: ${DIFFERENCE}`, RECOVERY, 'Open the test account in Settings'], false],
+  ['a failed round', { ...FILLED, failure: NO_ANSWER }, [`${NO_ANSWER} The values on this page are those of the last complete check.`, 'Last complete check of the account: Jan 5, 16:30', '512.123456789'], false],
+  ['a failed first round', { ...EMPTY, lastRound: null, failure: NO_ANSWER }, [NO_ANSWER, 'The first complete check of the account is still to come.'], true],
 ]) {
   await scenario(`the page shows ${name}`, 390, async ({ page, main }) => {
     await page.goto(PAGE);
     // a date has a comma or "at" before the time
     for (const text of texts) await main.getByText(/Jan 5, 16/.test(text) ? new RegExp(`^${text.replace('5, 16', '5\\D+16')}$`) : text, { exact: true }).first().waitFor();
     assert.equal(await button(page).count(), sends ? 1 : 0, 'the button');
+    assert.equal(await main.getByText(AGAIN, { exact: true }).count(), sends && state.order ? 1 : 0, 'the line about a second try');
+    // only a record that is `known` has a status here
+    const final = ['filled', 'canceled', 'expired', 'rejected', 'replaced'].includes(state.order?.status);
+    assert.equal(await main.getByText(OPENING, { exact: true }).count(), final ? 0 : 1, 'the sentence about the next opening');
     assert.equal(await main.locator('img, b, strong, [data-copilot]').count(), 0, 'a text of Alpaca became HTML, or the copilot can use the page');
-    if (state === STOPPED) assert.equal(await main.locator('h2').first().innerText().then((t) => t.toLowerCase()), 'stopped', 'the stop does not stand first');
+    if (state === STOPPED) {
+      assert.equal(await main.locator('h2').first().innerText().then((t) => t.toLowerCase()), 'stopped', 'the stop does not stand first');
+      await leadsToSettings(main.getByRole('link', { name: 'Open the test account in Settings', exact: true }));
+    }
     await fits(page);
   }, { state, at });
 }
@@ -107,8 +123,8 @@ for (const [name, state, texts, sends, at] of [
 await scenario('without an account the page has one sentence and a link', 390, async ({ page, main }) => {
   await page.goto(PAGE);
   await shows(main.getByRole('link', { name: 'Connect a test account in Settings', exact: true }), 'Connect a test account in Settings');
-  assert.deepEqual((await main.innerText()).split(/\n+/).filter(Boolean), ['Alpaca test account', 'Portfolio', 'No test account is connected. Connect a test account in Settings']);
-  assert.equal(await main.getByRole('link', { name: /^Connect/ }).getAttribute('href'), '/settings#providers');
+  assert.deepEqual(await main.locator('> :not(dialog)').allTextContents(), ['Alpaca test accountPortfolio', 'No test account is connected. Connect a test account in Settings']);
+  await leadsToSettings(main.getByRole('link', { name: /^Connect/ }));
   assert.equal(await main.getByRole('button').count(), 0);
 }, { state: NONE });
 
@@ -299,7 +315,7 @@ for (const [width, height] of SIZES) {
       }
     }
     await main.getByRole('link', { name: 'Alpaca test account: stopped', exact: true }).click();
-    await shows(main, DIFFERENCE);
+    await shows(main, `Difference: ${DIFFERENCE}`);
   });
 }
 
@@ -313,12 +329,20 @@ for (const [width, height] of SIZES) {
         await page.screenshot({ path: join(OUT, `alpaca-${name}-${width}-${colorScheme}.png`), fullPage: !name.startsWith('dialog') });
       }
     };
-    for (const [name, state, text] of [
+    // the message below the heading and the cards have the same distance
+    const near = async (role) => {
+      const [message, card] = [await main.getByRole(role).locator('.msg').boundingBox(), await main.locator('.card').first().boundingBox()];
+      assert.equal(Math.round(card.y - message.y - message.height), 16, `the distance below the ${role}`);
+    };
+    for (const [name, state, text, at = OPEN_HOURS] of [
       ['none', NONE, 'Alpaca test account'], ['before', EMPTY, 'No positions.'], ['waiting', WAITING, 'Stored. Alpaca has not confirmed it yet.'], ['filled', FILLED, '512.123456789'],
-      ['stop', { ...STOPPED, order: FILLED.order }, DIFFERENCE], ['failure', { ...FILLED, failure: NO_ANSWER }, 'filled'], ['unread', undefined, FAILED],
+      ['stop', { ...STOPPED, order: FILLED.order }, `Difference: ${DIFFERENCE}`], ['failure', { ...FILLED, failure: NO_ANSWER }, 'filled'], ['unread', undefined, FAILED],
+      ['first', FIRST, 'The first complete check of the account is still to come.'], ['accepted', known('accepted'), 'Accepted. Waits for the next session.', OUTSIDE],
+      ['expired', { ...EMPTY, order: order({ state: 'expired' }) }, AGAIN], ['rejected', known('rejected'), 'Alpaca gives no reason'],
       ['refused', { ...EMPTY, order: order({ state: 'refused', reason: 'x'.repeat(300) }), value: '12345678901234567890.123456789012345678' }, 'x'.repeat(300)],
     ]) {
       fake.state = state;
+      await page.clock.setSystemTime(at);
       await page.goto(PAGE);
       await shows(main, text);
       if (name === 'none') await main.getByRole('link', { name: /^Connect/ }).waitFor();
@@ -335,6 +359,12 @@ for (const [width, height] of SIZES) {
     await whole();
     assert.ok(await dialogOf(page).evaluate((el) => el.scrollHeight <= el.clientHeight), 'the dialog scrolls');
     await picture('dialog');
+    fake.answers.push((route) => route.abort());
+    await pressIn(page, 'Send order');
+    await shows(main.getByRole('alert'), LOST);
+    await near('alert');
+    await picture('lost');
+    await button(page).click();
     fake.answers.push(refuses(401, { error: 'unauthorized' }));
     await pressIn(page, 'Send order');
     await dialogOf(page).getByRole('alert').waitFor();
@@ -349,6 +379,7 @@ for (const [width, height] of SIZES) {
     await pressIn(page, 'Send order');
     await shows(main.getByRole('status'), 'The test order is stored. The program sends it within seconds.');
     await factIs(page, 'State', 'Stored. Alpaca has not confirmed it yet.');
+    await near('status');
     await picture('stored');
   });
 }

@@ -19,19 +19,22 @@ type State = { numberEnd: string } & ({ connected: false } | ({ connected: true 
 const NEXT_OPENING = 'Alpaca keeps a market order that arrives outside the trading hours until the next opening.';
 const STATES: Record<string, string> = {
   waiting: 'Stored. Alpaca has not confirmed it yet.',
-  known: 'Alpaca has the order.',
+  known: 'Alpaca received the order.',
   refused: 'Alpaca refused the order.',
   expired: 'The order was not placed within 2 minutes, and the program stopped trying.',
 };
+const FINAL = ['filled', 'canceled', 'expired', 'rejected', 'replaced']; // every other status counts as open
+const WORDS: Record<string, string> = { buy: 'Buy', market: 'at the market price', day: 'valid for one trading day' };
+const word = (sent: string) => WORDS[sent] ?? sent;
 
 // Every quantity, price and amount stays the text of the api, so it keeps every digit.
 function OrderFacts({ o }: { o: Order }) {
   const waits = o.status === 'accepted' && !/[1-9]/.test(o.filledQty) && !inTradingHours(Date.now());
-  const facts: [string, string][] = [['Order', `${o.side} ${o.qty} ${o.symbol}, ${o.type}, ${o.timeInForce}`], ['State', waits ? 'Accepted. Waits for the next session.' : STATES[o.state] ?? o.state]];
+  const facts: [string, string][] = [['Order', `${word(o.side)} ${o.qty} ${o.qty === '1' ? 'share' : 'shares'} of ${o.symbol} ${word(o.type)}, ${word(o.timeInForce)}`], ['State', waits ? 'Accepted. Waits for the next session.' : STATES[o.state] ?? o.state]];
   if (o.status) facts.push(['Status at Alpaca', o.status], ['Filled quantity', o.filledQty || '–'], ['Average price', o.averagePrice || '–'], ['Filled at', o.filledAt ? when(o.filledAt) : '–']);
   const reason = o.reason || (o.status === 'rejected' ? 'Alpaca gives no reason' : '');
   if (reason) facts.push(['Reason', reason]);
-  return <dl className="kv">{facts.map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>;
+  return <dl className="kv" style={{ marginBottom: 0 }}>{facts.map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>;
 }
 
 // The connected test account as the loop of the api saw it last. The page sends only the fixed test order, after its dialog.
@@ -95,25 +98,26 @@ export default function AlpacaPage() {
       <div>
         <div className="top" style={{ marginBottom: 0 }}><h1>Alpaca test account</h1><Link href="/portfolio">Portfolio</Link></div>
         <div ref={notes} tabIndex={-1}>
-          <div role="status">{note?.ok && <p className="msg ok">{note.text}</p>}</div>
-          <div role="alert">{note && !note.ok && <p className="msg err">{note.text}</p>}</div>
+          <div role="status">{note?.ok && <p className="msg ok" style={{ margin: '16px 0 0' }}>{note.text}</p>}</div>
+          <div role="alert">{note && !note.ok && <p className="msg err" style={{ margin: '16px 0 0' }}>{note.text}</p>}</div>
         </div>
       </div>
-      {failed && <p className="msg err">The state of the test account could not be read. The page tries again.</p>}
+      {failed && <p className="msg err" style={{ margin: 0 }}>The state of the test account could not be read. The page tries again.</p>}
       {!failed && !state && <Loading full />}
-      {!failed && state?.connected === false && <p style={{ margin: 0 }}>No test account is connected. <Link href="/settings#providers">Connect a test account in Settings</Link></p>}
+      {!failed && state?.connected === false && <p style={{ margin: 0 }}>No test account is connected. <Link className="tap" href="/settings#providers">Connect a test account in Settings</Link></p>}
       {account && <>
         {account.stop && (
           <Card title="Stopped">
-            <p className="msg err">No new order leaves since {when(account.stop.startedAt)}, because the account differs from our record.</p>
-            <p style={{ overflowWrap: 'anywhere' }}>{account.stop.difference}</p>
-            <p style={{ marginBottom: 0 }}>{account.stop.recovery}</p>
+            <p className="msg err">The program has sent no new order since {when(account.stop.startedAt)}, because the account differs from our record.</p>
+            <p style={{ overflowWrap: 'anywhere' }}>Difference: {account.stop.difference}</p>
+            <p>{account.stop.recovery}</p>
+            <p style={{ margin: 0 }}><Link className="tap" href="/settings#providers">Open the test account in Settings</Link></p>
           </Card>
         )}
         <Card title="Account">
           <p style={{ marginTop: 0 }}>Test account connected{account.numberEnd && <span className="muted">, number ends with {account.numberEnd}</span>}</p>
-          {account.failure && <p className="msg err">{account.failure}{account.lastRound && ' The values on this page are those of the last complete round.'}</p>}
-          <p>{account.lastRound ? `Last complete round: ${when(account.lastRound)}` : 'The first complete look at the account is still to come.'}</p>
+          {account.failure && <p className="msg err">{account.failure}{account.lastRound && ' The values on this page are those of the last complete check.'}</p>}
+          <p>{account.lastRound ? `Last complete check of the account: ${when(account.lastRound)}` : 'The first complete check of the account is still to come.'}</p>
           <p className="small muted" style={{ marginBottom: 0 }}>This account fills better than a real market. It has no dividends and no slippage.</p>
         </Card>
         {account.lastRound && <>
@@ -132,7 +136,8 @@ export default function AlpacaPage() {
         </>}
         <Card title="Test order">
           {account.order ? <OrderFacts o={account.order} /> : <p style={{ marginTop: 0 }}>No test order yet. Each account gets one: buy 1 share of SPY at the market price.</p>}
-          <p className="small muted" style={sendable ? undefined : { marginBottom: 0 }}>{NEXT_OPENING} An order that waits for it is no fault.</p>
+          {sendable && account.order && <p>You can send the order again. The program asks Alpaca first, so it is not placed twice.</p>}
+          {!(account.order?.state === 'known' && FINAL.includes(account.order.status)) && <p className="small muted" style={sendable ? undefined : { marginBottom: 0 }}>{NEXT_OPENING} An order that waits for it is no fault.</p>}
           {sendable && (
             <button type="button" onClick={(e) => { e.currentTarget.focus(); setNote(undefined); dialog.current?.showModal(); }}>Send test order</button>
           )}
