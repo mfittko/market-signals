@@ -399,8 +399,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   [Balance reset](../docs/job-owners.md#balance-reset).
 - `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the Settings page always switches
   each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
-  button "Add bot" stores a new bot that is off. A stored key without a schema entry, such as a `jobOwner.*` flag of an
-  older store, is not returned and changes nothing.
+  button "Add bot" stores a new bot that is off, and offers no instrument without signals, such as an Alpaca fund. Each
+  bot links to its decisions on the Evaluation page and to its strategy. A stored key without a schema entry, such as a
+  `jobOwner.*` flag of an older store, is not returned and changes nothing.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill, news triage and the suggested questions goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, from the keys `OPENAI_*`, `provider`, `models` and
   `model`), so a store change applies on the next call. The OpenAI calls of the alert filter also use this kind of
@@ -1859,8 +1860,10 @@ The scoreboard counts recorded paper trades across the whole account, one row pe
 It counts from the newest balance reset, so a trade that closed before or in that reset is left out. A
 trade belongs to the version in the snapshot of the bot decision that opened it. A manual, imported or otherwise
 unlinked trade stays unattributed. The select `Instrument and timeframe` picks the instrument and timeframe of the
-cards below it, and the page address keeps the choice. These cards are `Baselines`, `Bot decisions`,
-`Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
+cards below it, and the page address keeps the choice. The page shows the pair of its address also when that pair has no
+bot. The link "Last decision" or "Decisions" in the header of an instrument page, and "Decisions" below the name of a
+bot on the Settings page, open the card `Bot decisions` of that pair. It lists no bar without a decision. The cards of
+a pair are `Baselines`, `Bot decisions`, `Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
 show Go proposals alongside halts and resets. When the ledger refused a decision, its entry shows the stored reason
 after `Not carried out:`, for example `max 3 concurrent positions`.
 
