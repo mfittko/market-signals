@@ -791,6 +791,43 @@ func TestVoiceThatSpeechCannotInterrupt(t *testing.T) {
 	})
 }
 
+// Speech that goes on when a question arrives follows the switch of the answer to this question.
+func TestVoiceSwitchChangesBetweenTwoQuestions(t *testing.T) {
+	for _, interrupts := range []bool{true, false} { // the new value
+		for _, loading := range []bool{false, true} { // the speech ends while the question waits for its chart
+			t.Run(fmt.Sprintf("interrupts %v, loading %v", interrupts, loading), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newVoiceRig(t, &testutil.VoiceDouble{Answers: [][]event{{created, said("First."), completed}, {created, said("Second."), completed}}}, nil)
+					r.stored = map[string]any{settings.VoiceInterrupt: !interrupts}
+					c := r.dial(voiceStart)
+					c.until("ready")
+					r.speak("One?")
+					if reply := c.reply(); reply != "First." {
+						t.Errorf("first reply %q", reply)
+					}
+					r.stored = map[string]any{settings.VoiceInterrupt: interrupts}
+					if loading {
+						c.send(`{"type":"page","page":"instrument","tz":"UTC","loading":true}`)
+					}
+					synctest.Wait()
+					for _, e := range []event{speechStarted, speechStopped, speechStarted, transcript("Two?"), speechStopped} {
+						r.double.Out <- e
+						synctest.Wait()
+					}
+					want := "Second."
+					if interrupts {
+						want = "(interrupted)"
+					}
+					if reply := c.reply(); reply != want {
+						t.Errorf("second reply %q, want %q", reply, want)
+					}
+					c.conn.CloseNow()
+				})
+			})
+		}
+	}
+}
+
 func TestVoiceLogsEachDetectionDuringAnAnswer(t *testing.T) {
 	type step struct {
 		wait time.Duration
@@ -808,6 +845,8 @@ func TestVoiceLogsEachDetectionDuringAnAnswer(t *testing.T) {
 		"a late transcript":          {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {5001 * ms, transcript("Marked?")}}, false, `speechMs=300 result="no words"`},
 		"a second start":             {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {100 * ms, speechStarted}, {200 * ms, speechStopped}, {0, transcript("Marked?")}}, false, "speechMs=600 result=words"},
 		"a second start, then noise": {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {100 * ms, speechStarted}, {0, transcript("")}, {200 * ms, speechStopped}, {0, transcript("Marked?")}}, false, "speechMs=600 result=words"},
+		"noise after a second end":   {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {100 * ms, speechStarted}, {200 * ms, speechStopped}, {0, transcript("")}, {0, transcript("Marked?")}}, false, "speechMs=600 result=words"},
+		"two noises":                 {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {100 * ms, speechStarted}, {200 * ms, speechStopped}, {0, transcript("")}, {0, transcript("")}}, false, `speechMs=600 result="no words"`},
 		"the end of the session":     {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {200 * ms, nil}}, true, "speechMs=300 result=open"},
 		"the end during the speech":  {[]step{{0, speechStarted}, {300 * ms, nil}}, true, "speechMs=300 result=open"},
 		"after the answer":           {[]step{{21 * time.Second, nil}}, false, ""},

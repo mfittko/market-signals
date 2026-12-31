@@ -108,7 +108,7 @@ export function SaveNote({ saving: { note: saved, setNote, saves }, reload, card
     setNote({ ok: true, text: 'Settings reloaded.', reload: true });
     card.current?.focus({ preventScroll: true });
   };
-  return <div ref={region}>
+  return <div ref={region} className="save-note">
     <div role="status">{note?.ok && <p className="msg ok">{note.text}</p>}</div>
     <div role="alert">{note && !note.ok && <p className="msg err">{note.text}</p>}</div>
     {note?.conflict && <button type="button" ref={button} onClick={() => void again()}>Reload</button>}

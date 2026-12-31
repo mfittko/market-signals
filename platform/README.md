@@ -1011,7 +1011,8 @@ the same input, tools, cards and events. The system text for voice has one more 
   sends this branch only at the start, after a change, and when the provider did not confirm the session that held it.
 - When the provider answers the start with an error or closes the connection, the api opens the session once more without
   `providerData.stt`. Voice then goes on with the values of the provider, the browser gets the event `notice`, and the api does
-  not send the branch again in this session. A refused login and a provider that says nothing cause no second try.
+  not send the branch again in this session. A refused connection, for example after a wrong key, and a provider that says
+  nothing cause no second try.
 
 Messages of the browser. A message has at most 64 KiB, and one with an unknown field or type ends the session:
 
@@ -1064,7 +1065,8 @@ Messages of the api:
   in the platform, the code of each error message of the provider, the close code when the provider closes the connection, and the
   reason for each end. Speech that begins while an answer runs, waits or still sounds gives one line `voice detection` with its
   length (`speechMs`) and its `result`: `words`, `no words` for an empty transcript or none within 5 seconds, or `open` when the
-  session ended before. Speech that begins again before the result belongs to the same line. An error code of an unexpected
+  session ended before. Speech that begins again before the result belongs to the same line, and an empty transcript then does
+  not decide the result. A transcript is matched to its speech by the order of the messages only. An error code of an unexpected
   form is logged as `unknown`. The log holds no sound, no transcript, no key and no message text of the provider.
 
 ## Follow-through watches

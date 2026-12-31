@@ -111,6 +111,7 @@ type voiceCall struct {
 	quietFrom        time.Time   // the last speech, or the end of the sound of the last answer, which can still play
 	spokenAt         time.Time   // the last end of speech
 	detectedAt       time.Time   // the start of the speech during an answer that has no line in the log yet
+	detectedAgain    bool        // speech started again before that line
 	limit            *time.Timer // ends the session at its next limit
 }
 
@@ -376,7 +377,8 @@ func (c *voiceCall) toProvider(send func() error) error {
 	return err
 }
 
-func (c *voiceCall) begin(ctx context.Context, t *voiceTurn) error {
+// detect reads the settings for the answer of t. Speech that goes on ends the answer only when these settings say so.
+func (c *voiceCall) detect(ctx context.Context, t *voiceTurn) error {
 	detection, err := c.detection(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -385,6 +387,16 @@ func (c *voiceCall) begin(ctx context.Context, t *voiceTurn) error {
 		return errVoiceFailed
 	}
 	t.answer.Detection, c.interrupts = detection, detection.Interrupts
+	if c.speaking && c.interrupts {
+		return t.answer.Stop(ctx)
+	}
+	return nil
+}
+
+func (c *voiceCall) begin(ctx context.Context, t *voiceTurn) error {
+	if err := c.detect(ctx, t); err != nil {
+		return err
+	}
 	c.busy = true
 	t.chartTo = time.Time{}       // a later page changes only the questions that still wait
 	t.ThreadID = c.place.ThreadID // the first question starts the conversation of the later ones
@@ -495,6 +507,7 @@ func (c *voiceCall) hear(ctx context.Context, kind, transcript string) error {
 	switch kind {
 	case runtime.SpeechStarted:
 		c.speaking = true
+		c.detectedAgain = !c.detectedAt.IsZero()
 		if c.detectedAt.IsZero() && (len(c.turns) > 0 || c.quietFrom.After(now)) {
 			c.detectedAt = now
 		}
@@ -510,7 +523,7 @@ func (c *voiceCall) hear(ctx context.Context, kind, transcript string) error {
 	}
 	text, ok := chat.Question(transcript)
 	if text == "" { // a noise
-		if !c.speaking { // else the speech that goes on can still have words
+		if !c.speaking && !c.detectedAgain { // else the later speech of the same line can still have words
 			c.detected("no words")
 		}
 		return nil
@@ -537,6 +550,9 @@ func (c *voiceCall) hear(ctx context.Context, kind, transcript string) error {
 		c.push(pcm)
 	}
 	c.turns = append(c.turns, t)
+	if len(c.turns) == 1 { // no answer runs, so the settings of its own answer count, also while it waits for a chart
+		return c.detect(ctx, t)
+	}
 	if c.speaking && c.interrupts { // the operator speaks again already
 		return answer.Stop(ctx)
 	}
