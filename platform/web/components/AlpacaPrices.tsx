@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { api, slugOf, type ApiError } from '@/lib/api';
+import { loadSettings } from '@/lib/settings';
 import { Card, ConfirmDialog } from '@/components/ui';
 
 type Market = { symbol: string; name: string; ticker: string; closing?: number[] }; // closing: where a removal closes each open position
@@ -128,6 +129,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     let refusal = '', answer: { instruments?: Market[] } | undefined;
     try { answer = await send(); } catch (e) { refusal = refusalOf(e); }
     confirm.current?.close();
+    if (!adds && !refusal) void loadSettings(); // a removal can change the settings, and the next save needs their revision
     const now = await read();
     setBusy(undefined);
     if (!adds) { // the result stands below the state, far above the end of a long list

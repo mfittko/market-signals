@@ -3637,6 +3637,36 @@ await scenario('a removal reads the list first, which can fail or show that the 
   assert.deepEqual(fake.sent, [['DELETE', 'F']]);
 }, BOTS_OFF);
 
+await scenario('after a removal that changes a setting, another card saves its draft on the new revision', 390, async ({ stack, open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  fake.instruments = [stockOf('AAPL'), stockOf('F')];
+  const page = await open('/settings#filter');
+  const sent = patchesOf(page);
+  const filter = cardNamed(page, 'Signal filter and news');
+  const lost = (route) => route.abort();
+  for (const [ticker, mutedPairs, freshBars, answer] of [['AAPL', 'XAU/USD|H1', 4, (route) => route.fulfill({ json: { ok: true, instruments: fake.instruments } })], ['F', 'WTICO/USD|M5', 5, lost]]) {
+    await filter.getByLabel('Fresh flip window').fill(String(freshBars));
+    let revision;
+    fake.answers = [async (route) => { // the change of the settings, as the api stores it with the removal
+      ({ revision } = await stack.call('PATCH', '/settings', { mutedPairs, baseRevision: (await stack.stored()).revision }));
+      fake.instruments = fake.instruments.filter((m) => m.ticker !== ticker);
+      await answer(route);
+    }];
+    await tabNamed(page, 'Providers').click();
+    await removeOf(page, ticker).click();
+    await pressIn(leaveDialog(page), 'Remove');
+    await says(pricesOf(page), 'status', `${ticker} is removed.`);
+    await tabNamed(page, 'Filter').click();
+    const saved = page.waitForResponse((r) => r.request().method() === 'PATCH');
+    await saveIn(filter).click();
+    assert.equal((await saved).status(), 200, `the save after the removal of ${ticker}`);
+    assert.deepEqual(sent.at(-1), { freshBars, baseRevision: revision }, 'the save lost the draft or the new revision');
+    const { settings } = await stack.stored();
+    assert.deepEqual([settings.freshBars, settings.mutedPairs], [freshBars, mutedPairs]);
+  }
+}, BOTS_OFF);
+
 await scenario('a tile asks no more for a timeframe that its market does not have', 390, async ({ open, context }) => {
   const fund = { open: true };
   await prepareFund(context, fund);
