@@ -8,7 +8,7 @@
 // The scenarios of the filters and forms that the copilot fills in read the names and values in internal/chat/pages.json.
 //   E2E_BASE_URL         console origin (default http://127.0.0.1:13000)
 //   E2E_OUT              failure artifacts: one screenshot per failing scenario and lines appended
-//                        to failures.jsonl; nothing there is deleted, so the smoke's artifacts stay
+//                        to failures.jsonl; nothing there is deleted, so the artifacts of the swing test stay
 //   E2E_WORKER_PID_FILE  pid of the worker; the last scenario stops it
 //   PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH  another WebKit build (default: the one Playwright pins)
 // Exits non-zero on any failure. A missing browser is a failure, never a skip.
