@@ -2772,7 +2772,7 @@ await scenario('the page of a fund offers no signal alerts, no agent and no pred
 }, { ...BOTS_OFF, TYPESAFE_API_KEY: 'invented', predictionEnabled: '1' });
 
 await scenario('the Settings page and the page of a fund show why an alert rule is refused', 390, async ({ stack, open, context }) => {
-  const rule = { version: 1, instrument: 'ALP/SPY', timeframe: 'M5', conditions: [{ kind: 'close_beyond', dir: 'below', level: 500 }], cooldownBars: 5, mode: 'once', expiresAt: new Date(Date.now() + 86400_000).toISOString() };
+  const rule = { version: 1, instrument: 'ALP/SPY', timeframe: 'M5', conditions: [{ kind: 'close_beyond', dir: 'below', level: 500, threshold: 0 }], cooldownBars: 5, mode: 'once', expiresAt: new Date(Date.now() + 86400_000).toISOString() };
   // the refusal of the real api
   const answer = await fetch(`${stack.url}/alert-rules`, { method: 'POST', body: JSON.stringify(rule) });
   const { error } = await answer.json();
