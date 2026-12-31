@@ -30,7 +30,7 @@ const word = (sent: string) => WORDS[sent] ?? sent;
 // Every quantity, price and amount stays the text of the api, so it keeps every digit.
 function OrderFacts({ o }: { o: Order }) {
   const waits = o.status === 'accepted' && !/[1-9]/.test(o.filledQty) && !inTradingHours(Date.now());
-  const facts: [string, string][] = [['Order', `${word(o.side)} ${o.qty} ${o.qty === '1' ? 'share' : 'shares'} of ${o.symbol} ${word(o.type)}, ${word(o.timeInForce)}`], ['State', waits ? 'Accepted. Waits for the next session.' : STATES[o.state] ?? o.state]];
+  const facts: [string, string][] = [['Order', `${word(o.side)} ${o.qty} share of ${o.symbol} ${word(o.type)}, ${word(o.timeInForce)}`], ['State', waits ? 'Accepted. Waits for the next session.' : STATES[o.state] ?? o.state]];
   if (o.status) facts.push(['Status at Alpaca', o.status], ['Filled quantity', o.filledQty || '–'], ['Average price', o.averagePrice || '–'], ['Filled at', o.filledAt ? when(o.filledAt) : '–']);
   const reason = o.reason || (o.status === 'rejected' ? 'Alpaca gives no reason' : '');
   if (reason) facts.push(['Reason', reason]);

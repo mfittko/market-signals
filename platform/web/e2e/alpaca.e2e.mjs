@@ -88,7 +88,7 @@ for (const [name, state, texts, sends, at] of [
     'This account fills better than a real market. It has no dividends and no slippage.'], true],
   ['no value and no number', { ...EMPTY, numberEnd: '', value: '' }, ['Test account connected', 'not given'], true],
   ['a waiting order', { ...EMPTY, order: order({ reason: 'An invented cause.' }) }, ['Buy 1 share of SPY at the market price, valid for one trading day', 'Stored. Alpaca has not confirmed it yet.', 'An invented cause.'], false],
-  ['order fields that it does not know', { ...EMPTY, order: order({ side: 'sell', qty: '2', type: 'limit', timeInForce: 'gtc' }) }, ['sell 2 shares of SPY limit, gtc'], false],
+  ['order fields that it does not know', { ...EMPTY, order: order({ side: 'sell', qty: '1', type: 'limit', timeInForce: 'gtc' }) }, ['sell 1 share of SPY limit, gtc'], false],
   ['accepted in the trading hours', known('accepted'), ['Alpaca received the order.', 'accepted'], false],
   ['accepted outside the trading hours', known('accepted'), ['Accepted. Waits for the next session.', 'accepted'], false, OUTSIDE],
   ['partly filled outside the trading hours', known('accepted', { filledQty: '0.4' }), ['Alpaca received the order.', '0.4'], false, OUTSIDE],
