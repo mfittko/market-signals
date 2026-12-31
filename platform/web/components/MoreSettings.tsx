@@ -40,7 +40,7 @@ export function WatchersCard({ reload }: { reload: Reload }) {
   for (const sym of [...symbols, ...[...watched].map((c) => c.split('|')[0])]) rows.current.add(sym);
   const all = [...rows.current].sort();
   return (
-    <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per market"><Card title={`Signal alerts per market (${watched.size} watched)`}>
+    <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per instrument"><Card title={`Signal alerts per instrument (${watched.size} watched)`}>
       <p className="small muted">A ticked box means that this instrument and timeframe are checked for flips, and you get an alert when the filter passes one. Clear a box to stop its flip and volume impulse alerts. While a paper bot is on or holds a position there, the pair stays watched: the bot keeps trading, and the signals are still stored and shown.</p>
       <div className="scroll"><table>
         <thead><tr><th>Instrument</th>{GRANS.map((g) => <th key={g}>{g}</th>)}</tr></thead>

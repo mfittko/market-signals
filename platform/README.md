@@ -94,7 +94,7 @@ In the console:
    With `reuse: true` (always used by the agent), a valid stored run saves that call.
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
-   keeper). When the store has no fresh bars, the live route of a market page reads them from the price provider.
+   keeper). When the store has no fresh bars, the live route of an instrument page reads them from the price provider.
    The paper book comes from the Go paper account. The console reads the book at `GET /api/v1/portfolio` and the signal
    feed at `GET /api/v1/signals`. Every signal read uses the Go store. Each path
    below `/api/v1/engine/` answers 404. `test/engine-inventory.test.mjs` fails when the console or the Go code gets an
@@ -145,13 +145,13 @@ You supply the rest:
 2. `MS_LOGIN`, when the api listens on an address that is not loopback (see [Login](#login)).
 3. A model provider with its key, on the Settings page. The provider `claude-code` needs no key. Pushover keys are optional.
    From then on, the alert filter makes paid calls for the watched pairs ([provider table](../docs/job-owners.md#alerts)).
-4. The watched pairs, in the card "Signal alerts per market" on the Settings page, which has a box for each instrument and
+4. The watched pairs, in the card "Signal alerts per instrument" on the Settings page, which has a box for each instrument and
    timeframe, and a first strategy on the Strategies page.
-   A new copy watches BCO/USD M5. The Desk shows only markets with a bot or agent until you press "Show all instruments".
+   A new copy watches BCO/USD M5. The Desk shows only instruments with a bot or agent until you press "Show all instruments".
    The search box "Find an instrument" also finds an instrument without a bot or agent.
 5. The first bot, with "Add bot" in the card "Paper bots" on the Settings page, and an agent, with "Add agent for M5" in
    the card "Agents" on the page of an instrument. Both start switched off. Before you switch the bot on, choose its
-   strategy and tick its pair under "Signal alerts per market".
+   strategy and tick its pair under "Signal alerts per instrument".
 6. The switch for paid bot decisions, "Switch on" beside "Paid decisions" in the card "Paper bots". It is off by default
    and asks for the operator token.
 
@@ -408,8 +408,8 @@ has no effect. The command that copied `data/settings.json` into the store exist
   refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled `bot.bots` entry whose
   pair is not in the watcher list, and a write that removes the watched pair of an open Go paper position or of an
   enabled flat bot (`bot.enabled` without `bot.bots`).
-  For a market of a [price source](#price-sources) other than `oanda`, the program stores bars only for a pair that is
-  already watched. A new watched pair, a new default instrument or a bot on such a market is refused with `409` and
+  For an instrument of a [price source](#price-sources) other than `oanda`, the program stores bars only for a pair that is
+  already watched. A new watched pair, a new default instrument or a bot on such an instrument is refused with `409` and
   `market_without_signals`.
   [Write preconditions](docs/write-preconditions.md) holds the exact rule.
   Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
@@ -811,7 +811,7 @@ Pushover is on, each new fire also queues one message for the
   muted.
 - `delivery` is the status of the message of the last fire: `pending`, `sent` or `failed`. It is empty when that fire
   queued no message.
-- A rule for a market of a [price source](#price-sources) other than `oanda` is refused with 400 and is not stored.
+- A rule for an instrument of a [price source](#price-sources) other than `oanda` is refused with 400 and is not stored.
 - `reason` is `pair not watched` when the settings watch no such instrument and timeframe. The rule is stored anyway.
   Otherwise the `rules` hook sets it: `waiting for data`, a disabled condition, an invalid stored field, an impulse
   volume window that is longer than the stored history, or empty.
@@ -835,7 +835,7 @@ page that `open_page` opens in the same answer replaces this default: an opened 
 opened page leaves none. The mode and cooldown have the defaults above, and the expiry is seven days after the call. For a
 change, `conditions` replaces all stored conditions. Each other missing value stays as it is, and only an expiry in the past
 becomes seven days ahead. The API and the tool share the decoder `parseRule` in
-`internal/api/alert_rules.go` and the writes of `rules.Store`. `parseRule` also refuses a market of a
+`internal/api/alert_rules.go` and the writes of `rules.Store`. `parseRule` also refuses an instrument of a
 [price source](#price-sources) other than `oanda`.
 
 - A field error goes back to the model, which can correct the call in the same turn. The tool also refuses an instrument
@@ -1354,12 +1354,12 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
   before the next sweep is due. A request starts only while 10 s of this time are left. The other pairs wait for the next
   sweep, which starts with the pair that has waited longest. A pair that waits keeps its last
   fault in health, and each sweep judges by its newest stored bar whether it is stale.
-- `settings.NoSignals` names the markets of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
+- `settings.NoSignals` names the instruments of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
   new default pair and a bot on them with `settings.ErrNoSignals`. This covers the settings routes and the cards of the
-  copilot, and the Settings page shows the text. The market page offers no signal alerts, no agent and no prediction there,
+  copilot, and the Settings page shows the text. The instrument page offers no signal alerts, no agent and no prediction there,
   and says so. `noSignals` in `web/lib/api.ts` holds the same prefixes. A pair or a bot that an older store still holds
   starts no cycle, and it can be removed or switched off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
-  while an older store still watches such a market. The api adds no agent there and starts no run, also for a demo snapshot
+  while an older store still watches such an instrument. The api adds no agent there and starts no run, also for a demo snapshot
   or an engine event. `POST /api/v1/predict` answers 400 with the same text. An alert rule there would
   never fire, so `POST` and `PUT /api/v1/alert-rules` answer 400, and the copilot shows no card for such a rule. A stored
   rule can still be listed, muted and deleted. A chart and a price stay possible.
@@ -1418,7 +1418,7 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   `unreachable`, `server_error`, `bad_answer` or `unknown_symbol`, and its text is only this reason. `Feeds` turns each
   other error of a source into `timeout` or `bad_answer`, so no text of a provider reaches a route or a log. A request ends
   after 10 s, also for the chart, and after 5 s for the price.
-- A market page and a Desk tile show the last complete bars and no forming bar. After a good read, they ask again 5 s after
+- An instrument page and a Desk tile show the last complete bars and no forming bar. After a good read, they ask again 5 s after
   the next bar is due by the calendar, so a closed market costs one read per pair after a start of the api. After a failed
   read, the page asks again after 8 s and the tile after 2 minutes, and the last good window stays. An answer without a
   usable bar counts as a failed read.
@@ -1438,7 +1438,7 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   the tile keep their loading state and ask again after 2 s. This request joins the running read. When the read fails, the
   route answers `could not be loaded` without a code, and the console shows this at its normal pace.
 - For a timeframe that the kind does not have, the live route answers 400 with the code `no_timeframe`. The Desk tile then
-  says "This market has no H1 candles. M1 to M30 work." and asks no more until another resolution is chosen.
+  says "This instrument has no H1 candles. M1 to M30 work." and asks no more until another resolution is chosen.
 
 ### State of OANDA
 
@@ -1663,7 +1663,7 @@ company that gets the old ticker. Remove the instrument and add it again with th
 
 `internal/marketdata` keeps the SQLite `candles` table fresh with the rules below. The api runs it
 every minute, 5 s after the whole minute, so a completed bar is stored within its first minute. Every candle read in the api, the
-agent tools and the position monitor comes from the store, except the live route of a market page.
+agent tools and the position monitor comes from the store, except the live route of an instrument page.
 A read the store cannot answer (the pair is not kept, the granularity is unknown, the newest bar is too old, or the
 store read fails) gets the stale-store error
 `the candle store is stale for <instrument> <granularity>` (`marketdata.ErrStale`).
@@ -1766,7 +1766,7 @@ store read fails) gets the stale-store error
   and the hint `check the keeper in health`.
 - The Desk freshness of each watched pair (watchers or the default pair, bot keys, a bare symbol as M5) is the newest stored bar.
   A watched pair with no stored bar keeps its imported time.
-- A market of a new source has other rules for the provider reads of the live route, the window in memory and the tiles than
+- An instrument of a new source has other rules for the provider reads of the live route, the window in memory and the tiles than
   the bullets below, see [Price sources](#price-sources).
 - `/api/v1/instruments/{slug}/live` and the run chart answer from the store with `source` `store` while the newest
   stored bar opened less than 3 bars ago. The live route adds the closed bars the
@@ -1775,7 +1775,7 @@ store read fails) gets the stale-store error
   it answers the newest 60 stored complete bars and reads no provider. Otherwise the run chart answers 503 with the
   stale-store error and the hint `check the keeper in health`.
 - For a pair without fresh stored bars the live route answers with `source` `provider`: one provider read brings 480
-  closed bars and the forming one. The api keeps them in memory, for a market page for 8 s, and never stores them, so the
+  closed bars and the forming one. The api keeps them in memory, for an instrument page for 8 s, and never stores them, so the
   keeper does not sweep a pair because somebody opened its page or the Desk. A failed read is kept for the same 8 s.
   Without a closed bar the route answers 503 with `the candles of <instrument> <granularity> could not be loaded`, and
   with the hint only when the last sweep reports the pair. For a granularity that is not `M<n>` or `H<n>`, the route
@@ -1786,9 +1786,9 @@ store read fails) gets the stale-store error
   unwatched instruments near the screen cost 18 reads per minute in M1 and 18 reads per 5 minutes in M5 to H4, for all
   open Desks together. A failed read serves the tiles for 2 minutes.
 - At most 4 provider reads for tiles run at the same time. A tile waits at most 10 s for one of these 4 places.
-  Without a place it gets the `could not be loaded` answer, nothing is kept, and its next poll tries again. The market
+  Without a place it gets the `could not be loaded` answer, nothing is kept, and its next poll tries again. The instrument
   pages and the keeper do not count in this limit.
-- The page of a market shows `last candle` with its time when the newest bar opened more than 3 bars before the
+- The page of an instrument shows `last candle` with its time when the newest bar opened more than 3 bars before the
   answer, for example on a weekend.
 
 ## News poll

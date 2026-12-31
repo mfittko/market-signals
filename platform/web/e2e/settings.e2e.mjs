@@ -179,7 +179,7 @@ const ticked = (locator, on) => locator.and(locator.page().locator(on ? ':checke
 const badge = (page, name) => page.locator('a.card.inst').filter({ hasText: name }).getByText('Bot on · M5', { exact: true });
 // The tabs with their cards. A locator by role finds nothing in a hidden tab, so a check opens the tab of its card first.
 const AREAS = {
-  Bots: ['Paper bots'], Alerts: ['Signal alerts per market', 'Alerts and notifications'], Models: ['Chat and model', 'Model of the alert filter', 'Prediction model', 'Voice'],
+  Bots: ['Paper bots'], Alerts: ['Signal alerts per instrument', 'Alerts and notifications'], Models: ['Chat and model', 'Model of the alert filter', 'Prediction model', 'Voice'],
   Providers: ['Alpaca', 'Alpaca prices', 'OANDA prices'], Filter: ['Signal filter and news'], Theme: ['Theme'],
 };
 const tabNamed = (page, name) => page.getByRole('tab', { name, exact: true });
@@ -214,7 +214,7 @@ await scenario('a setting, a watcher toggle and a bot are saved in Go only', 128
   await says(filter, 'status', 'Saved.');
   await tabNamed(page, 'Alerts').click();
   await pair.click();
-  await says(page.getByRole('group', { name: 'Signal alerts per market', exact: true }), 'status', 'Signal alerts for BTC/USD M5 are on.');
+  await says(page.getByRole('group', { name: 'Signal alerts per instrument', exact: true }), 'status', 'Signal alerts for BTC/USD M5 are on.');
   await tabNamed(page, 'Bots').click();
   await botBox(page, 'BTC/USD M5').click();
   await says(cardOf(page), 'status', 'The BTC/USD M5 paper bot is on.');
@@ -245,7 +245,7 @@ await scenario('a refusal below the bot switch scrolls into view', 390, async ({
   await box.focus();
   await box.evaluate((el) => el.scrollIntoView({ block: 'end' }));
   await page.keyboard.press('Space');
-  await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per market", then repeat your change.');
+  await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per instrument", then repeat your change.');
   const place = () => cardOf(page).getByRole('alert').evaluate((el) => { const r = el.getBoundingClientRect(); return [r.top, r.bottom, document.querySelector('.nav').getBoundingClientRect().bottom, innerHeight]; });
   const visible = async () => {
     const [top, bottom, nav, height] = await place();
@@ -300,7 +300,7 @@ for (const width of [1280, 390]) {
     const refused = botBox(page, 'BTC/USD M5');
     await refused.focus();
     await page.keyboard.press('Space');
-    await says(card, 'alert', 'Each bot that is on needs its watched pair. Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per market", then repeat your change.');
+    await says(card, 'alert', 'Each bot that is on needs its watched pair. Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per instrument", then repeat your change.');
     assert.doesNotMatch(await card.innerText(), /bot_needs_pair|BTC\/USD\|M5/);
     assert.ok(await focused(refused), 'the checkbox keeps the focus after a refusal');
     await ticked(refused, false);
@@ -1199,7 +1199,7 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   await botBox(page, 'XAU/USD H1').click();
   await botBox(page, 'BTC/USD M5').click();
   release();
-  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per market", then repeat your change\. A pair without a box there cannot be added on this page\. If the instrument is hidden, show it first under Providers, OANDA prices, then reload the page\.$/);
+  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per instrument", then repeat your change\. A pair without a box there cannot be added on this page\. If the instrument is hidden, show it first under Providers, OANDA prices, then reload the page\.$/);
   for (const [tab, region] of [['Alerts', gateOf(page)], ['Filter', filter], ['Models', llm]]) {
     await tabNamed(page, tab).click();
     await says(region, 'status', 'Saved.');
@@ -1237,7 +1237,7 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '7', 'a failed read changed the held value');
 }, GO_SETTINGS);
 
-const watchersOf = (page) => cardNamed(page, 'Signal alerts per market');
+const watchersOf = (page) => cardNamed(page, 'Signal alerts per instrument');
 const pairBox = (page, pair) => watchersOf(page).getByRole('checkbox', { name: `${pair} alerts`, exact: true });
 const alertsOf = (page) => cardNamed(page, 'Signal alerts');
 const alertsBox = (page) => alertsOf(page).getByRole('checkbox', { name: 'Signal alerts M5', exact: true });
@@ -1273,7 +1273,7 @@ for (const width of [1280, 390]) {
 
     await saves(card, pairBox(page, 'SMOKE/TEST M5'), true, all);
     assert.deepEqual(Object.keys(sent[0]).sort(), ['baseRevision', 'watchers']);
-    await card.getByText('Signal alerts per market (3 watched)', { exact: true }).waitFor();
+    await card.getByText('Signal alerts per instrument (3 watched)', { exact: true }).waitFor();
     assert.match(await card.innerText(), /checked for flips/);
     assert.doesNotMatch(await textOfTabs(page), /engine|settings\.json/i);
     await tabNamed(page, 'Alerts').click();
@@ -1292,7 +1292,7 @@ for (const width of [1280, 390]) {
     await tabNamed(page, 'Bots').click();
     await ticked(botBox(page, 'WTICO/USD M5'), true);
     await tabNamed(page, 'Alerts').click();
-    await card.getByText('Signal alerts per market (3 watched)', { exact: true }).waitFor();
+    await card.getByText('Signal alerts per instrument (3 watched)', { exact: true }).waitFor();
     await page.screenshot({ path: join(OUT, `settings-watchers-${width}.png`), fullPage: true });
     await saves(card, wti, true, all, 'XAU/USD|H1', 'WTICO/USD M5');
     await saves(card, gold, true, all, undefined, 'XAU/USD H1');
@@ -1613,7 +1613,7 @@ await scenario('without a watched pair the console shows the default pair of Go'
   const last = 'Not saved. One pair stays watched. Tick another pair first, then repeat your change.';
   await ready(usual);
   await ticked(usual, true);
-  await card.getByText('Signal alerts per market (1 watched)', { exact: true }).waitFor();
+  await card.getByText('Signal alerts per instrument (1 watched)', { exact: true }).waitFor();
   const { revision } = await stack.stored();
   await pressed(page, usual);
   await says(card, 'alert', last);
@@ -2426,7 +2426,7 @@ for (const width of [1280, 390]) {
     const page = await open();
     const card = cardOf(page);
     await shows(card, 'No bots configured.');
-    await shows(card, 'A new bot starts switched off. Before you switch it on, choose its strategy and tick its pair under "Signal alerts per market".');
+    await shows(card, 'A new bot starts switched off. Before you switch it on, choose its strategy and tick its pair under "Signal alerts per instrument".');
     assert.equal(await card.getByRole('link', { name: 'strategy', exact: true }).getAttribute('href'), '/strategies');
     await ready(fieldOf(page, 'Instrument'));
     assert.deepEqual(await fieldOf(page, 'Timeframe').locator('option').allInnerTexts(), ['M1', 'M5', 'M15', 'H1']);
@@ -2453,7 +2453,7 @@ for (const width of [1280, 390]) {
     await says(card, 'status', 'Saved. The WTICO/USD M5 paper bot uses the strategy Oil breakout M5.');
     await box.click();
     await says(card, 'alert', 'Not watched: WTICO/USD M5.');
-    await pressed(page, card.getByRole('link', { name: '"Signal alerts per market"', exact: true }));
+    await pressed(page, card.getByRole('link', { name: '"Signal alerts per instrument"', exact: true }));
     await showsArea(page, 'Alerts');
     assert.equal(await hashOf(page), '#alerts');
     assert.ok(await focused(tabNamed(page, 'Alerts')), 'the focus is lost with the link');
@@ -3266,8 +3266,8 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
       await pictures(state);
     }
     await resolution(page).selectOption('H1');
-    await visit('This market has no H1 candles. M1 to M30 work.');
-    await count(page.locator('.tile').getByText('This market has no H1 candles. M1 to M30 work.', { exact: true }), 4);
+    await visit('This instrument has no H1 candles. M1 to M30 work.');
+    await count(page.locator('.tile').getByText('This instrument has no H1 candles. M1 to M30 work.', { exact: true }), 4);
     await count(page.getByRole('img', { name: /^H1 candles, last / }), 2);
     await pictures('h1');
   });
@@ -3676,7 +3676,7 @@ await scenario('a tile asks no more for a timeframe that its market does not hav
   await page.goto(BASE);
   await showAll(page);
   await resolution(page).selectOption('H1');
-  await shows(page.locator('.tile'), 'This market has no H1 candles. M1 to M30 work.');
+  await shows(page.locator('.tile'), 'This instrument has no H1 candles. M1 to M30 work.');
   for (let i = 0; i < 2; i++) {
     await page.clock.fastForward(31_000); // jumps over the 30 s interval
     await page.waitForResponse('**/instruments/smoke-test/price');
@@ -3905,7 +3905,7 @@ await scenario('the operator hides an instrument without a use on the Desk and i
   // a change in another card is seen at once
   await tabNamed(page, 'Alerts').click();
   await page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).click();
-  await says(page.getByRole('group', { name: 'Signal alerts per market', exact: true }), 'status', 'Signal alerts for BTC/USD M5 are on.');
+  await says(page.getByRole('group', { name: 'Signal alerts per instrument', exact: true }), 'status', 'Signal alerts for BTC/USD M5 are on.');
   await tabNamed(page, 'Providers').click();
   await box.and(page.locator(':checked:disabled')).waitFor();
 });
