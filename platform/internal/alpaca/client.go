@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,21 +19,64 @@ const address = "https://paper-api.alpaca.markets"
 
 const maxBody = 64 << 10
 
-// The two errors of a request. Their texts are fixed, because an error of the network or of the decoder can hold the key.
+// maxList is the limit for a list. It leaves 8 KB for each of the 500 orders of the longest answer.
+const maxList = 500 * 8 << 10
+
+// The errors of a request. Their texts are fixed, because an error of the network or of the decoder can hold the key.
 var (
-	ErrKeyRefused  = errors.New("Alpaca refused the key. Create a key in the test account.")
-	ErrUnreachable = errors.New("Alpaca gave no usable answer. Try again later.")
+	ErrKeyRefused      = errors.New("Alpaca refused the key. Create a key in the test account.")
+	ErrTooManyRequests = errors.New("Alpaca got too many requests. Try again later.")
+	ErrUnreachable     = errors.New("Alpaca gave no usable answer. Try again later.")
 )
 
 type Key struct{ ID, Secret string }
 
-// Account holds the facts of the test account as Alpaca sent them. Number, Currency and Value can be empty.
+// Account holds the facts of the test account as Alpaca sent them. Number, Currency, Value and Cash can be empty.
 type Account struct {
 	ID       string `json:"id"`
 	Number   string `json:"account_number"`
 	Status   string `json:"status"`
 	Currency string `json:"currency"`
 	Value    string `json:"equity"`
+	Cash     string `json:"cash"`
+}
+
+// decimal is a plain number with every digit that Alpaca sent. A missing one is empty, and another form breaks the answer.
+type decimal string
+
+func (d *decimal) UnmarshalJSON(b []byte) error {
+	var s *string
+	if err := json.Unmarshal(b, &s); err != nil || s == nil {
+		return err
+	}
+	if !valueForm.MatchString(*s) {
+		return errors.New("not a plain decimal")
+	}
+	*d = decimal(*s)
+	return nil
+}
+
+// order is one order as Alpaca sent it. Every field can be missing or null, and its texts can have any form. An empty
+// text in a decimal or a time breaks the whole list.
+type order struct {
+	ID           string    `json:"id"`
+	ClientID     string    `json:"client_order_id"`
+	Symbol       string    `json:"symbol"`
+	Side         string    `json:"side"`
+	Qty          decimal   `json:"qty"`
+	Type         string    `json:"type"`
+	TimeInForce  string    `json:"time_in_force"`
+	Status       string    `json:"status"`
+	FilledQty    decimal   `json:"filled_qty"`
+	AveragePrice decimal   `json:"filled_avg_price"`
+	FilledAt     time.Time `json:"filled_at"` // zero before a fill
+}
+
+// Position is one position of the test account.
+type Position struct {
+	Symbol string  `json:"symbol"`
+	Side   string  `json:"side"` // long or short
+	Qty    decimal `json:"qty"`
 }
 
 // AccountID is the form of an Account.ID.
@@ -45,13 +90,8 @@ var (
 
 func (a Account) valid() bool {
 	return AccountID.MatchString(a.ID) && numberForm.MatchString(a.Number) && wordForm.MatchString(a.Status) &&
-		(a.Currency == "" || wordForm.MatchString(a.Currency)) && (a.Value == "" || valueForm.MatchString(a.Value))
-}
-
-// repeats reports whether a field holds the key ID or the secret. A key can have the form of a number or a status.
-func (a Account) repeats(k Key) bool {
-	all := strings.Join([]string{a.ID, a.Number, a.Status, a.Currency, a.Value}, " ")
-	return strings.Contains(all, k.ID) || strings.Contains(all, k.Secret)
+		(a.Currency == "" || wordForm.MatchString(a.Currency)) && (a.Value == "" || valueForm.MatchString(a.Value)) &&
+		(a.Cash == "" || valueForm.MatchString(a.Cash))
 }
 
 // guard stands directly in front of the network and refuses every request to another scheme, host or port.
@@ -78,31 +118,68 @@ func newClient(network http.RoundTripper) *http.Client {
 	}
 }
 
-// ReadAccount returns the account of key, ErrKeyRefused or ErrUnreachable. network replaces the network behind the
-// address guard in tests, and nil is the real one.
-func ReadAccount(ctx context.Context, key Key, network http.RoundTripper) (Account, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address+"/v2/account", nil)
+// read sends one GET request and decodes the answer into out, a pointer to an Account or a list. It returns one of the
+// fixed errors. An answer above limit bytes, or with the key ID or the secret in a field of out, is not usable.
+func read(ctx context.Context, key Key, network http.RoundTripper, path string, limit int64, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address+path, nil)
 	if err != nil {
-		return Account{}, ErrUnreachable
+		return ErrUnreachable
 	}
 	req.Header.Set("APCA-API-KEY-ID", key.ID)
 	req.Header.Set("APCA-API-SECRET-KEY", key.Secret)
 	res, err := newClient(network).Do(req)
 	if err != nil {
-		return Account{}, ErrUnreachable
+		return ErrUnreachable
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return Account{}, ErrKeyRefused
+		return ErrKeyRefused
+	case http.StatusTooManyRequests:
+		return ErrTooManyRequests
 	default:
-		return Account{}, ErrUnreachable
+		return ErrUnreachable
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, maxBody+1))
+	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || int64(len(data)) > limit || json.Unmarshal(data, out) != nil {
+		return ErrUnreachable
+	}
+	// a key can have the form of a number or a status, so only the comparison finds it
+	if all := fmt.Sprint(out); strings.Contains(all, key.ID) || strings.Contains(all, key.Secret) {
+		return ErrUnreachable
+	}
+	return nil
+}
+
+// ReadAccount returns the account of key or one of the fixed errors. network replaces the network behind the address
+// guard in tests, and nil is the real one.
+func ReadAccount(ctx context.Context, key Key, network http.RoundTripper) (Account, error) {
 	var a Account
-	if err != nil || len(data) > maxBody || json.Unmarshal(data, &a) != nil || !a.valid() || a.repeats(key) {
+	if err := read(ctx, key, network, "/v2/account", maxBody, &a); err != nil {
+		return Account{}, err
+	}
+	if !a.valid() {
 		return Account{}, ErrUnreachable
 	}
 	return a, nil
+}
+
+// readOrders returns the newest 500 orders of every status, the most that Alpaca gives in one answer.
+func readOrders(ctx context.Context, key Key, network http.RoundTripper) ([]order, error) {
+	var list []order
+	err := read(ctx, key, network, "/v2/orders?status=all&limit=500", maxList, &list)
+	if err == nil && list == nil { // null is no empty list
+		err = ErrUnreachable
+	}
+	return list, err
+}
+
+func readPositions(ctx context.Context, key Key, network http.RoundTripper) ([]Position, error) {
+	var list []Position
+	err := read(ctx, key, network, "/v2/positions", maxList, &list)
+	if err == nil && (list == nil || slices.ContainsFunc(list, func(p Position) bool { return p.Qty == "" })) {
+		err = ErrUnreachable
+	}
+	return list, err
 }

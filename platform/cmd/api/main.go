@@ -153,6 +153,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	// after the stack lock, so one api writes the journal
 	p.pullback = pullbackLoop(os.Getenv, pullbackSpec, st.DB, zone, cfg.Swing, log)
 	p.reviews = func(ctx context.Context) { evaluation.RunReviews(ctx, st.DB, log, time.Hour) }
+	p.alpaca = srv.RunAlpaca // after the stack lock, so one loop writes the Alpaca record per database
 	log.Info("control plane starting", "addr", addr)
 	return run(ctx, p)
 }
@@ -176,15 +177,16 @@ type plane struct {
 	// pullback blocks until its context ends; nil unless MS_PULLBACK_JOURNAL and MS_PULLBACK_START are set
 	pullback func(context.Context)
 	reviews  func(context.Context) // the weekly strategy review; blocks until its context ends
+	alpaca   func(context.Context) // the watch of the Alpaca test account; blocks until its context ends
 	// stopStreams ends the long-lived event streams and the voice session when shutdown starts; nil when the handler has none.
 	stopStreams func()
 	// waitSession blocks until the voice session has stored its last row or its context ends; nil when the handler has none.
 	waitSession func(context.Context)
 	close       func()       // runs after the loops returned
-	event       func(string) // records listen, reaper, deliver, candles, news, cycles, monitor, pullback, reviews and serve in order; nil outside tests
+	event       func(string) // records listen, reaper, deliver, candles, news, cycles, monitor, pullback, reviews, alpaca and serve in order; nil outside tests
 }
 
-// run binds first, so a taken port fails before any reaper, alert dispatcher, candle keeper, news poller, cycle runner, monitor, pullback or strategy review pass. It then starts the loops and
+// run binds first, so a taken port fails before any reaper, alert dispatcher, candle keeper, news poller, cycle runner, monitor, pullback, strategy review or Alpaca pass. It then starts the loops and
 // serves until ctx ends or serving fails. Shutdown ends the event streams and the voice session, stops accepting, lets
 // in-flight requests and that session finish within the grace period, waits for the loops, then calls close.
 func run(ctx context.Context, p plane) error {
@@ -205,7 +207,7 @@ func run(ctx context.Context, p plane) error {
 	for _, l := range []struct {
 		name string
 		loop func(context.Context)
-	}{{"reaper", p.reaper}, {"deliver", p.deliver}, {"candles", p.candles}, {"news", p.news}, {"cycles", p.cycles}, {"monitor", p.monitor}, {"pullback", p.pullback}, {"reviews", p.reviews}} {
+	}{{"reaper", p.reaper}, {"deliver", p.deliver}, {"candles", p.candles}, {"news", p.news}, {"cycles", p.cycles}, {"monitor", p.monitor}, {"pullback", p.pullback}, {"reviews", p.reviews}, {"alpaca", p.alpaca}} {
 		if l.loop == nil {
 			continue
 		}

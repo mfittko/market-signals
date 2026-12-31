@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,13 @@ var keyForm = regexp.MustCompile(`^[!-~]{1,200}$`)
 
 var errAlpacaConnected = errors.New("An Alpaca account is connected already. Disconnect first.")
 
-// getAlpaca answers from the settings store alone: whether an account is connected and the end of its number.
+// RunAlpaca reads and compares the connected Alpaca account until ctx ends.
+func (s *Server) RunAlpaca(ctx context.Context) {
+	(&alpaca.Loop{DB: s.st.DB, Log: s.log, Network: s.alpacaNetwork, Latest: &s.alpacaLatest}).Run(ctx)
+}
+
+// getAlpaca answers whether an account is connected and the end of its number. For a connected account it adds our order
+// and an open stop from the store, and what the loop saw last. It sends no request to Alpaca.
 func (s *Server) getAlpaca(w http.ResponseWriter, r *http.Request) {
 	snap, err := settings.Load(r.Context(), s.st.DB)
 	if err != nil {
@@ -30,7 +37,22 @@ func (s *Server) getAlpaca(w http.ResponseWriter, r *http.Request) {
 	if number, _ := account["number"].(string); len(number) > 4 {
 		end = number[len(number)-4:]
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"connected": connected, "numberEnd": end})
+	out := map[string]any{"connected": connected, "numberEnd": end}
+	if connected {
+		conn := alpaca.Connected(snap.Values)
+		order, stop, err := alpaca.Stored(r.Context(), s.st.DB, conn.Account)
+		if err != nil {
+			s.fail500(w, err)
+			return
+		}
+		seen := s.alpacaLatest.For(conn)
+		out["value"], out["cash"], out["positions"] = seen.Value, seen.Cash, append([]alpaca.Position{}, seen.Positions...)
+		out["lastRound"], out["failure"], out["order"], out["stop"] = seen.LastRound, seen.Failure, order, nil
+		if stop != nil {
+			out["stop"] = map[string]any{"startedAt": stop.StartedAt, "difference": stop.Difference, "recovery": alpaca.StopRecovery}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // putAlpacaKey reads the account of a key at the test system. Without accountId it answers the account and stores
