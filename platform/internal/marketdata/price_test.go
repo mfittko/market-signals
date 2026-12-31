@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,7 +53,7 @@ func TestPriceMatchesNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p != (Price{OK: true, Instrument: "WTICO/USD", Time: "2026-10-01T12:00:00.123Z", Bid: 1.12, Ask: 1.13, Mid: 1.13, Spread: 0.01}) {
+	if !reflect.DeepEqual(p, Price{OK: true, Instrument: "WTICO/USD", Time: "2026-10-01T12:00:00.123Z", Bid: new(1.12), Ask: new(1.13), Mid: 1.13, Spread: new(0.01)}) {
 		t.Errorf("got %+v", p)
 	}
 	if got.URL.Path != "/oanda/pricing" || got.URL.Query().Get("instruments") != "WTICO/USD" || len(got.URL.Query()) != 1 {
@@ -77,7 +78,7 @@ func TestPriceMatchesNode(t *testing.T) {
 	} {
 		srv, _ := pricingUpstream(t, func(int32) string { return c.body })
 		p, err := priceAt(srv.URL, nil).Price(context.Background(), "X")
-		if err != nil || p.Mid != c.mid || p.Spread != c.spread || p.Bid != c.bid || p.Ask != c.ask || p.PrevMid != nil {
+		if err != nil || p.Mid != c.mid || *p.Spread != c.spread || *p.Bid != c.bid || *p.Ask != c.ask || p.PrevMid != nil {
 			t.Errorf("%s: got %+v, %v", c.body, p, err)
 		}
 		if c.withoutQuoteTime && p.Time != nil {
