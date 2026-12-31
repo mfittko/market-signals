@@ -3045,13 +3045,24 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
         await page.screenshot({ path: join(OUT, `settings-fund-desk-${part}-${width}-${colorScheme}.png`), fullPage: true });
       }
     };
+    // only a tile near the screen asks, so each one comes into view and gets its new content before the next one
+    const visit = async (fundText, strip) => {
+      for (const { name, mid } of rows) {
+        const tile = page.locator('.tile').filter({ has: page.getByRole('heading', { name, exact: true }) });
+        await tile.scrollIntoViewIfNeeded();
+        await shows(tile, mid ? String(mid) : fundText);
+        if (mid || strip) await tile.getByRole('img', { name: strip ?? /^H1 candles, last / }).waitFor();
+      }
+    };
     for (const state of ['closed', 'open']) {
       fund.open = state === 'open';
+      await visit(fund.open ? '501.02' : 'Market closed', /^M5 candles, last /);
       await count(page.locator('.tile').getByText(fund.open ? '501.02' : 'Market closed', { exact: true }), 4);
       await count(page.locator('.tile svg[role=img]'), 6);
       await pictures(state);
     }
     await resolution(page).selectOption('H1');
+    await visit('This market has no H1 candles. M1 to M30 work.');
     await count(page.locator('.tile').getByText('This market has no H1 candles. M1 to M30 work.', { exact: true }), 4);
     await count(page.getByRole('img', { name: /^H1 candles, last / }), 2);
     await pictures('h1');

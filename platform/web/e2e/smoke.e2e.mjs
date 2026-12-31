@@ -20,7 +20,8 @@
 // link, the names of the verdicts, the signals table on a phone and the bot label of the instrument page. The stream
 // checks replace EventSource and refuse the event stream of a page. The Desk checks answer the routes of the Desk with
 // six markets and read the header, the status line, the marks, the order and the height of the tiles, the controls and
-// the market filter on a phone, the colours of the results, the messages, the next step without a bot or agent, the search and the list. The
+// the market filter on a phone, the colours of the results, the messages, the next step without a bot or agent, the search and the list.
+// Two more Desk checks open 64 instruments and count the requests of those near the screen, away from it and after a return. The
 // landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
 // check measures each tab of the Settings page, one follows the links to a tab, and one
@@ -2893,6 +2894,338 @@ Object.assign(PAGE_CHECKS, {
     const gold = (await deskTile(page, 'Gold').innerText()).replace(/\s+/g, ' ').trim();
     expect(/^Gold Bot on · M5 ☆ XAU\/USD .*Open paper position long −66\.63 Closed trades −10\.00 · 1\/4 won Last signal sell 1h ago No agents$/.test(gold), `the gold tile reads ${gold}`);
     expect(await page.getByRole('region', { name: 'Favourites' }).count() === 0, 'the empty Favourites section shows');
+  },
+});
+
+// 64 instruments on the Desk without the bot filter. The last three have an agent, a paper position and a paused bot.
+const MANY = Array.from({ length: 64 }, (_, i) => {
+  const n = String(i + 1).padStart(2, '0');
+  return deskRow(`I${n}/USD`, `${i % 2 ? 'Zinc' : 'Nickel'} ${n}`, i ? 'commodities' : 'metals', i === 61 ? [deskAgent('late', 'Late agent', 'H1')] : []);
+});
+const slugOf = (n) => MANY[n - 1].slug;
+const itemOf = (page, n) => page.locator('.tile, .lines li').filter({ hasText: MANY[n - 1].symbol });
+// Opens them and returns the list of their requests for a price or candles, which grows. `reply` returns true for a request that it takes over.
+const openMany = async (page, { size = 'M', design = '', favs = [], viewport = VIEWPORTS.desktop, reply = () => false } = {}) => {
+  const asked = [], state = deskState();
+  state['/desk'] = { instruments: MANY };
+  state['/settings'].settings.bot.bots = { 'I64/USD|M15': { enabled: true } };
+  state['/health'].bots = [{ combo: 'I64/USD|M15', pause: { id: 1, reason: 'loss' } }];
+  state['/positions'].positions = [];
+  state['/portfolio'].portfolio.positions = [{ id: 1, instrument: 'I63/USD', side: 'long', unrealized: 5 }];
+  await page.goto('about:blank'); // the old page asks no more
+  await page.unrouteAll();
+  await stubDesk(page, state);
+  await page.route(STUBBED, (route) => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    const [slug, what] = pathname.split('/').slice(-2);
+    const ask = { slug, what, gran: searchParams.get('granularity'), at: Date.now() };
+    asked.push(ask);
+    return reply(route, ask) || route.fulfill({ json: fixture[`GET /instruments/*/${what}`] });
+  });
+  await page.setViewportSize(viewport);
+  const script = await page.addInitScript((stored) => { for (const [k, v] of Object.entries(stored)) localStorage.setItem(k, v); },
+    { 'ms-desk-active': 'off', 'ms-desk-size': size, 'ms-design': design, 'ms-desk-favs': JSON.stringify(favs) });
+  await page.goto(BASE + '/', { waitUntil: 'load' });
+  await script.dispose(); // Playwright does not define the order of several init scripts, so each load has only one of this function
+  await itemOf(page, 64).getByText('Bot paused · M15', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+  if (size !== 'List') await itemOf(page, 63).getByText('Open paper position', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+  await still(page);
+  return asked;
+};
+// the page has read the new positions, and the requests that follow from them have left
+const still = async (page) => {
+  await page.evaluate(() => new Promise((ok) => { new IntersectionObserver((_, seen) => { seen.disconnect(); ok(); }).observe(document.body); }));
+  await page.waitForTimeout(250);
+};
+// waits until `read` gives `want` and then for anything that comes too much, and returns the last value
+const settles = async (page, read, want) => {
+  for (const end = Date.now() + SETTLE_CAP_MS; Date.now() < end && await read() !== want;) await page.waitForTimeout(50);
+  await still(page);
+  return read();
+};
+// openMany with a clock that stands still, so a request leaves only at once or after a step of the clock
+const openManyPaused = async (page, options) => {
+  await page.clock.resume();
+  const asked = await openMany(page, options);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  await still(page);
+  return asked;
+};
+// the line with the price of each instrument in the order of the page, with its distance from the screen and the top of its first text, in a tile the symbol
+const priceLines = (page) => page.locator('.tile .live, .lines .mid').evaluateAll((els) => els.map((el) => {
+  const { top, bottom } = el.getBoundingClientRect(), text = (el.firstElementChild ?? el).getBoundingClientRect().top;
+  return { slug: el.closest('a').pathname.split('/').pop(), top, text, away: Math.max(-bottom, top - innerHeight, 0), priced: !!el.parentElement.querySelector('[title="Live mid price"]') };
+}));
+const nearSlugs = async (page) => (await priceLines(page)).filter((l) => l.away <= 200).map((l) => l.slug);
+// scrolls until the line with the price is in the middle of the screen, `away` px below the screen or, with a negative value, above it
+const put = async (page, n, away = 0) => {
+  await itemOf(page, n).locator('.live, .mid').evaluate((el, px) => {
+    const { top, bottom } = el.getBoundingClientRect();
+    scrollBy(0, px > 0 ? top - innerHeight - px : px < 0 ? bottom - px : top - innerHeight / 2);
+  }, away);
+  await still(page);
+};
+const asksOf = (asked, slug, what) => asked.filter((a) => a.slug === slug && a.what === what).length;
+const NO_CANDLES = (gran) => `This market has no ${gran} candles. M1 to M30 work.`;
+
+Object.assign(PAGE_CHECKS, {
+  'of 64 instruments on the Desk only those at most 200 px away from the screen ask, and the page does not jump while they load': async (page) => {
+    for (const viewport of [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], VIEWPORTS.desktop, { width: 1728, height: 1000 }]) for (const size of ['M', 'List']) {
+      const when = `${size} at ${viewport.width} by ${viewport.height}`;
+      const asked = await openMany(page, { size, viewport }), quiet = asked.length;
+      const found = await page.locator('.tile, .lines li').evaluateAll((els) => els.map((el) => `${el.querySelector('h3, .line > strong').textContent} ${el.querySelector('a').pathname} ${el.querySelector('button').dataset.fav}`));
+      const want = [MANY[63], ...MANY.slice(0, 63)].map((r) => `${r.name} /instruments/${r.slug} ${r.symbol}`); // the paused bot is first
+      expect(found.join() === want.join(), `${when}: the names, links and stars are ${found}`);
+      await page.waitForTimeout(5000);
+      const lines = await priceLines(page), near = await nearSlugs(page), all = [...new Set(asked.map((a) => a.slug))];
+      const silent = lines.filter((l) => !l.away && !(asksOf(asked, l.slug, 'price') && (size === 'List' || asksOf(asked, l.slug, 'live'))));
+      expect(!silent.length, `${when}: on the screen, but without a request: ${silent.map((l) => l.slug)}`);
+      expect(all.length < 32, `${when}: ${all.length} instruments ask`);
+      const far = asked.slice(quiet).filter((a) => !near.includes(a.slug));
+      expect(asked.length > quiet && !far.length, `${when}: more than 200 px away, but with a request: ${far.map((a) => a.slug)}`);
+      for (const slug of all) {
+        const prices = asked.filter((a) => a.slug === slug && a.what === 'price');
+        expect(prices.filter((a) => a.at < prices[0].at + 5000).length <= 3, `${when}: ${slug} asks for more than three prices in 5 seconds`);
+      }
+      if (size === 'List') expect(!asked.some((a) => a.what === 'live'), `${when}: the list asks for candles`);
+      if (viewport === VIEWPORTS.phone) {
+        expect(await page.locator('.realized').innerText() === 'Realized −640.00 · 64 of 256 trades won', `${when}: the header reads ${await page.locator('.realized').innerText()}`);
+        expect(await page.getByRole('checkbox', { name: 'Only with a bot or agent (3 of 64)', exact: true }).count() === 1, `${when}: the number of instruments with a bot or agent is wrong`);
+        expect(![61, 62, 63].some((n) => all.includes(slugOf(n))), `${when}: an instrument at the end asks`);
+        if (size === 'M') expect(await itemOf(page, 63).getByText('long +5.00', { exact: true }).count() === 1 && await page.getByText('Open paper position').count() === 1, `${when}: the paper position is wrong`);
+      }
+    }
+
+    // the answers arrive after a jump to a part of the page that never loaded
+    const looks = [VIEWPORTS.phone, VIEWPORTS.desktop].flatMap((viewport) => ['S', 'M', 'L', 'List'].map((size) => ({ viewport, size })));
+    for (const design of LOOKS.design) for (const size of ['M', 'List']) looks.push({ viewport: VIEWPORTS.phone, size, design });
+    for (const look of looks) {
+      let held = [], holding = true;
+      const answer = (route, what) => route.fulfill({ json: fixture[`GET /instruments/*/${what}`] });
+      await openMany(page, { ...look, reply: (route, { what }) => holding && held.push(() => answer(route, what)) });
+      for (const part of [1, 0.5]) {
+        const when = `${look.design ?? 'standard'}, ${look.size} at ${look.viewport.width} px, jump to ${part}`;
+        await page.evaluate((share) => scrollTo(0, share * document.documentElement.scrollHeight), part);
+        await still(page);
+        const height = () => page.evaluate(() => document.documentElement.scrollHeight);
+        const high = await height(), line = (await priceLines(page)).find((l) => !l.away && !l.priced);
+        expect(line, `${when}: every instrument on the screen has a price before the answers`);
+        holding = false;
+        await Promise.all(held.map((send) => send()));
+        await page.waitForFunction(() => [...document.querySelectorAll('.tile .live, .lines .mid')].filter((el) => el.getBoundingClientRect().bottom >= 0 && el.getBoundingClientRect().top <= innerHeight)
+          .every((el) => el.parentElement.querySelector('[title="Live mid price"]') && (el.matches('.mid') || el.closest('a').querySelector('svg[role=img]'))), null, { timeout: SETTLE_CAP_MS });
+        const now = (await priceLines(page)).find((l) => l.slug === line.slug), moved = [now.top - line.top, now.text - line.text], grown = await height() - high;
+        expect([...moved, grown].every((px) => Math.abs(px) <= 1), `${when}: ${line.slug} and its symbol move by ${moved} px, and the page grows by ${grown} px`);
+        held = [];
+        holding = true;
+      }
+    }
+
+    await page.clock.install();
+    for (const size of ['M', 'List']) {
+      const asked = await openManyPaused(page, { size });
+      for (const [away, asks] of [[250, false], [150, true], [250, false], [-250, false], [-150, true], [-250, false]]) {
+        const from = asked.length;
+        await put(page, 32, away);
+        const line = (await priceLines(page)).find((l) => l.slug === slugOf(32));
+        expect(Math.abs(line.away - Math.abs(away)) <= 1, `${size}: the price line is ${line.away} px away, want ${away}`);
+        await page.clock.fastForward(4000);
+        const asking = await settles(page, () => asksOf(asked.slice(from), slugOf(32), 'price') > 0, asks);
+        expect(asking === asks, `${size}: ${away} px away, the instrument ${asking ? 'asks' : 'does not ask'}`);
+      }
+    }
+
+    const asked = await openManyPaused(page, { favs: [MANY[0].symbol] });
+    const change = async (what, act) => {
+      let before = [], from = asked.length;
+      // true when each near instrument that `before` does not hold has asked, and there is one
+      const asking = async () => { const fresh = (await nearSlugs(page)).filter((slug) => !before.includes(slug)); return fresh.length > 0 && fresh.every((slug) => asksOf(asked.slice(from), slug, 'price')); };
+      await page.clock.fastForward(2000); // now the timers of all near instruments start together
+      await settles(page, asking, true);
+      before = await nearSlugs(page);
+      from = asked.length;
+      await act();
+      await page.clock.runFor(200); // the wait of the search
+      await settles(page, asking, true);
+      await page.clock.runFor(1000);
+      await still(page);
+      const after = await nearSlugs(page), fresh = after.filter((slug) => !before.includes(slug)), since = asked.slice(from);
+      const wrong = since.filter((a) => !after.includes(a.slug));
+      expect(!wrong.length, `${what}: far away, but with a request: ${wrong.map((a) => a.slug)}`);
+      expect(fresh.length && fresh.length < after.length, `${what}: ${fresh.length} of ${after.length} instruments are new, so this check proves nothing`);
+      for (const slug of after) {
+        const n = asksOf(since, slug, 'price'), want = Number(fresh.includes(slug));
+        expect(n === want, `${what}: ${slug}, which is ${want ? 'new' : 'not new'}, asks ${n} times in the first second`);
+      }
+    };
+    await change('the first letter', () => searchBox(page).fill('z'));
+    await change('a cleared search', () => page.getByRole('button', { name: 'Clear search', exact: true }).click());
+    await page.getByRole('button', { name: 'metals', exact: true }).click();
+    await change('"Show all instruments"', () => page.getByRole('button', { name: 'Show all instruments', exact: true }).click());
+  },
+  'an instrument that leaves the screen keeps what it shows and asks no more, and one that returns asks at once': async (page) => {
+    await page.clock.install();
+    let reply;
+    const open = (options) => { reply = () => false; return openManyPaused(page, { ...options, reply: (...all) => reply(...all) }); };
+    const answers = (n, what, answer) => { reply = (route, a) => a.slug === slugOf(n) && a.what === what && (route.fulfill(answer), true); };
+    // keeps the requests of one instrument without an answer
+    const hold = (n, what) => { const held = []; reply = (route, a) => a.slug === slugOf(n) && a.what === what && held.push(route); return held; };
+    const price = (mid, prevMid = null) => ({ json: { mid, prevMid, time: '2026-11-20T12:15:00Z' } });
+    const refusal = (status, code) => ({ status, json: { error: code, code } });
+    const seen = (locator) => locator.waitFor({ timeout: SETTLE_CAP_MS });
+    const strip = (n) => itemOf(page, n).locator('svg[role=img]');
+
+    for (const size of ['M', 'List']) {
+      const asked = await open({ size }), item = itemOf(page, 33), mid = item.getByTitle('Live mid price'), closed = item.getByText('Market closed', { exact: true });
+      const asks = (from) => `${asksOf(asked.slice(from), slugOf(33), 'price')} ${asksOf(asked.slice(from), slugOf(33), 'live')}`;
+      const content = () => item.evaluate((el) => el.innerText + (el.querySelector('svg')?.outerHTML ?? ''));
+      await put(page, 33);
+      await seen(mid.getByText('93.02', { exact: true }));
+      if (size === 'M') await seen(strip(33));
+      const kept = await content();
+      let from = asked.length;
+      await put(page, 33, 1000);
+      await page.clock.fastForward(60_000);
+      await still(page);
+      expect(asks(from) === '0 0' && await content() === kept, `${size}: away, it asks for ${asks(from)} prices and candles and shows ${await content()}`);
+
+      let held = hold(33, 'price');
+      from = asked.length;
+      await put(page, 33);
+      const both = size === 'M' ? '1 1' : '1 0';
+      expect(await settles(page, () => asks(from), both) === both, `${size}: after 60 seconds it asks for ${asks(from)} prices and candles`);
+      expect(await mid.count() === 0 && (size === 'M' || await item.locator('.mid').innerText() === '–'), `${size}: the old price shows before the answer`);
+      await held[0].fulfill(price(100, 101)); // above the last shown price and below prevMid
+      await seen(mid.getByText('100', { exact: true }));
+      expect(/\bbad-t\b/.test(await mid.getAttribute('class')), `${size}: the first colour is ${await mid.getAttribute('class')}`);
+
+      reply = () => false;
+      await put(page, 33, 1000);
+      await page.clock.fastForward(9000);
+      from = asked.length;
+      await put(page, 33);
+      expect(await settles(page, () => asks(from), '1 0') === '1 0', `${size}: after 9 seconds it asks for ${asks(from)} prices and candles`);
+      await seen(mid);
+
+      answers(33, 'price', refusal(502, 'market_closed'));
+      await page.clock.fastForward(2000);
+      await seen(closed);
+      await put(page, 33, 1000);
+      await page.clock.fastForward(60_000);
+      expect(await closed.count() === 1, `${size}: "Market closed" goes away with the instrument`);
+      held = hold(33, 'price');
+      await put(page, 33);
+      expect(await settles(page, () => held.length, 1) === 1 && await closed.count() === 1 && await mid.count() === 0, `${size}: "Market closed" goes away before the answer`);
+      await held[0].fulfill(price(100));
+      await seen(mid.getByText('100', { exact: true }));
+      expect(await closed.count() === 0, `${size}: "Market closed" stays after a price`);
+
+      held = hold(33, 'price');
+      await page.clock.fastForward(2000);
+      await settles(page, () => held.length, 1);
+      await put(page, 33, 1000);
+      await put(page, 33);
+      expect(await settles(page, () => held.length, 2) === 2,`${size}: a request that hangs leaves ${held.length} requests, want 2`);
+      await held[1].fulfill(price(110));
+      await seen(mid.getByText('110', { exact: true }));
+      await held[0].fulfill(price(50));
+      await still(page);
+      expect(await mid.innerText() === '110', `${size}: the late answer replaces the price with ${await mid.innerText()}`);
+    }
+
+    const asked = await open();
+    const lives = (n, gran = 'M5') => asked.filter((a) => a.slug === slugOf(n) && a.gran === gran).length;
+    let held = hold(33, 'live');
+    await put(page, 33);
+    expect(await settles(page, () => held.length, 1) === 1 && await strip(33).count() === 0, 'the strip shows before the answer');
+    await put(page, 33, 1000);
+    await held[0].fulfill({ json: fixture['GET /instruments/*/live'] });
+    await still(page);
+    await put(page, 33);
+    await seen(strip(33));
+    expect(lives(33) === 1, `candles that arrived while the tile was away: it asks ${lives(33)} times`);
+
+    // the retry after a read that is not ready finds the candles of the request from before the leaving
+    held = hold(45, 'live');
+    await put(page, 45);
+    await settles(page, () => held.length, 1);
+    await put(page, 45, 1000);
+    await put(page, 45);
+    expect(await settles(page, () => held.length, 2) === 2, `a request for candles that hangs leaves ${held.length} requests, want 2`);
+    await held[1].fulfill(refusal(503, 'candles_loading'));
+    await held[0].fulfill({ json: fixture['GET /instruments/*/live'] });
+    await still(page);
+    expect(await strip(45).count() === 0, 'the strip shows before the retry');
+    await page.clock.fastForward(2000);
+    await seen(strip(45));
+    expect(lives(45) === 2, `the retry asks again for candles that are there: ${lives(45)} requests`);
+
+    // instrument 57 was never near before
+    answers(57, 'live', refusal(503, 'candles_loading'));
+    await put(page, 57);
+    await settles(page, () => lives(57), 1);
+    await put(page, 57, 1000);
+    await page.clock.fastForward(10_000);
+    await still(page);
+    expect(lives(57) === 1, `a first read that is not ready: the tile asks ${lives(57)} times while it is away`);
+    reply = () => false;
+    await put(page, 57);
+    expect(await settles(page, () => lives(57), 2) === 2,`a first read that is not ready: the tile asked ${lives(57)} times after its return`);
+    await seen(strip(57));
+
+    const frames = page.getByRole('combobox', { name: 'Candle resolution', exact: true });
+    const missing = (n) => itemOf(page, n).getByText(NO_CANDLES('H1'), { exact: true });
+    answers(49, 'live', refusal(400, 'no_timeframe'));
+    await frames.selectOption('H1');
+    await put(page, 49);
+    await seen(missing(49));
+    await put(page, 49, 1000);
+    await page.clock.fastForward(31_000);
+    expect(await missing(49).count() === 1, 'a timeframe that the instrument does not have: the text goes away with the tile');
+    await put(page, 49);
+    expect(lives(49, 'H1') === 1 && await missing(49).count() === 1, `a timeframe that the instrument does not have: the tile asks ${lives(49, 'H1')} times`);
+    // this answer arrives after the tile left, so the tile asks one more time
+    held = hold(5, 'live');
+    await put(page, 5);
+    await settles(page, () => held.length, 1);
+    await put(page, 5, -1000);
+    await held[0].fulfill(refusal(400, 'no_timeframe'));
+    await still(page);
+    answers(5, 'live', refusal(400, 'no_timeframe'));
+    await put(page, 5);
+    await seen(missing(5));
+    expect(lives(5, 'H1') === 2, `a late answer about the timeframe: the tile asks ${lives(5, 'H1')} times`);
+    reply = () => false;
+    await frames.selectOption('M15');
+    await put(page, 49);
+    await seen(itemOf(page, 49).getByRole('img', { name: /^M15 candles, last / }));
+
+    let from = asked.length;
+    await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }));
+    await page.clock.fastForward(60_000);
+    await still(page);
+    expect(asked.length === from, `a hidden tab asks ${asked.length - from} times`);
+    await page.evaluate(() => { delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange')); });
+    const want = (await nearSlugs(page)).map((slug) => `${slug} price`).sort().join();
+    const back = await settles(page, () => asked.slice(from).map((a) => `${a.slug} ${a.what}`).sort().join(), want);
+    expect(back === want, `after the return of the tab the requests are ${back}, want ${want}`);
+
+    // the Tab key, from the last instrument on the screen of a phone to the first one that was not near
+    await open({ viewport: VIEWPORTS.phone });
+    const prices = [];
+    reply = (route, a) => a.what === 'price' && prices.push({ route, slug: a.slug });
+    const start = await nearSlugs(page), last = (await priceLines(page)).filter((l) => !l.away).at(-1).slug;
+    await page.locator(`a[href^="/instruments/${last}"]`).focus();
+    const focusedSlug = () => page.evaluate(() => { window.kept = document.activeElement; return window.kept.closest('a')?.pathname.split('/').pop(); });
+    let slug = last;
+    for (let i = 0; i < 12 && start.includes(slug); i++) { await page.keyboard.press(TAB); slug = await focusedSlug(); }
+    expect(slug && !start.includes(slug), `the Tab key reaches ${slug}, which was near at the start`);
+    const asking = await settles(page, () => prices.some((p) => p.slug === slug), true);
+    expect((await priceLines(page)).find((l) => l.slug === slug).away === 0, `${slug} has the focus and is not on the screen`);
+    expect(asking,`${slug} has the focus and does not ask`);
+    await Promise.all(prices.map((p) => p.route.fulfill(price(93.02))));
+    await seen(page.locator(`a[href^="/instruments/${slug}"]`).getByTitle('Live mid price'));
+    expect(await page.evaluate(() => document.activeElement === window.kept), `${slug} loses the focus with its answer`);
   },
 });
 

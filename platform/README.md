@@ -318,9 +318,11 @@ Each change of a console page meets this standard, phones that are held sideways
      instrument page have the corner `--radius`. The bot mark inside a Desk tile or a list row may be round, because the
      mark is only a part of the larger link.
    - A design in `web/app/designs.css` may replace these tokens of `web/app/globals.css`: the colours, the type
-     families, `--radius`, `--radius-card`, `--fs-small` and `--menu`. `--menu` always equals the height of the menu in
-     one row, because the copilot beside the page starts there. A design may also set its own text sizes from 12 px up. It
-     sets no height of a control.
+     families, `--radius`, `--radius-card`, `--fs-small`, `--menu` and `--price-row`. `--menu` always equals the height of
+     the menu in one row, because the copilot beside the page starts there. `--price-row` is the smallest height of the
+     price row of a Desk tile. A design with a larger price sets it to the measured height of the row with a price, so that
+     nothing moves when the price arrives. A design may also set its own text sizes from 12 px up. It sets no height of a
+     control.
 
 A landscape phone is a screen that is at most 500 px high and at least 560 px wide. These places hold the
 limits: the media query for landscape phones near the end of `web/app/globals.css`, the query of the login page (`.login`)
@@ -426,10 +428,8 @@ has no effect. The command that copied `data/settings.json` into the store exist
   config before it marks a headline pending: with no model configured, it passes headlines through unmarked at
   once, makes no model call, and keeps passing them through for 5 minutes.
 - Spend ledger: the gateway records every call that got an HTTP 200 answer, or that timed out or was cancelled by
-  its caller after its request was sent and before any status arrived, as one `model_spend` row, priced from the
-  settings key `llmModelPrices` (default: an assumed price table for `gpt-5.4-mini` and `glm-5`). A model without
-  a price there, for example a new model of the alert filter, counts with the highest prices of the table. Store its
-  price when it costs more, else the daily limit stops it too late. A non-200
+  its caller after its request was sent and before any status arrived, as one `model_spend` row. Its price comes from
+  the first source in [Model prices](#model-prices) that knows the model. A non-200
   answer writes no row, and neither does a call cancelled before its request was sent. A reply without usage, a
   reply with empty or all-zero usage, a 200 reply whose body cannot be read, a 200 reply that does not parse or
   has no choices, or a call that timed out or was cancelled after its request was sent, is recorded as estimated
@@ -447,6 +447,42 @@ has no effect. The command that copied `data/settings.json` into the store exist
   cost 0 and `priced_as` `claude-code`, so the daily cap ignores these rows and never refuses the runtime. A
   reply without CLI usage is recorded as estimated with 0 tokens. A binary that never starts writes no row. A
   row that cannot be written is logged and the reply is kept.
+
+### Model prices
+
+The first source that knows the model gives its price, in USD per million tokens. `model_spend.priced_as` stores the source.
+
+| Order | Source | `priced_as` |
+|---|---|---|
+| 1 | An own price in the settings key `llmModelPrices`, with the exact name of the model. A price of 0 is allowed. | The name of the model |
+| 2 | The public [LiteLLM price list](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json), after the first good read | `litellm` |
+| 3 | The copy of this list in the program, `platform/internal/spend/litellm-prices.json.gz` | `litellm` |
+| 4 | The careful price: 1.00 for input and 4.50 for output, or the highest own prices when they are higher | `*max*` |
+
+- A key of the list matches when it is the name of the model or ends in `/` and the name. Upper and lower case are equal. The
+  highest input price and the highest output price of all matches count, because the list has one price for each provider. When no
+  key matches, the first part of the name up to `/` is removed, and the match starts again.
+- When the copy also knows the model, the public price counts only from 1/4 to 4 times the price of the copy. This limits the
+  effect of a wrong public price on the daily limit. A model that only the public list knows has no such bound.
+- An entry counts when its mode is `chat`, `responses` or `completion`, and both prices are from 0.005 to 1,000 USD per million
+  tokens.
+- The api reads the public list from `raw.githubusercontent.com` one minute after its start and then every 24 hours. The request
+  holds no key, no cookie and no name of a model. A model call never waits for it.
+- A read that fails, has more than 32 MB or has fewer than 1,000 entries that count keeps the present prices and logs one warning.
+  Without internet, the copy counts. After a restart, the copy counts until the first good read.
+- Store an own price for a dear model without a known price, else the daily limit stops it too late. Store one also when the
+  highest price of the list is too high for your provider. `PATCH /api/v1/settings` replaces the whole table.
+
+LiteLLM publishes the list under the MIT license, see [`LICENSE.litellm`](internal/spend/LICENSE.litellm). Write a new copy before
+a release, because the bound compares with it. Run this from the root of the repository, then run the Go tests of
+`platform/internal/spend`:
+
+```bash
+curl -fsSL -o /tmp/litellm-prices.json \
+  https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json &&
+jq -c 'with_entries(select(.value | type == "object" and (.mode | IN("chat", "responses", "completion")) and ([.input_cost_per_token, .output_cost_per_token] | all(type == "number" and . > 0))) | .value |= {mode, input_cost_per_token, output_cost_per_token})' /tmp/litellm-prices.json |
+  gzip -9n > platform/internal/spend/litellm-prices.json.gz
+```
 
 ## Alpaca test account
 
@@ -1270,7 +1306,8 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   without a trade therefore costs at most one extra read.
 - In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and `mid` is then the last trade. The
   page then shows no spread. A quote without a time is refused. A price, also a failed one, is asked again only after
-  `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. While the market
+  `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. On the Desk, only
+  an instrument whose price is on the screen or at most 200 px above or below it asks for its price. While the market
   is closed, no request leaves, and the price route answers 502 with the code `market_closed`. The page then shows "market
   closed" with the time of the last candle, and the Desk tile shows "Market closed" in the place of the price.
 - The live and price routes wait at most 0.9 s for a source. After this wait, the price route answers 502 with `timeout`,
@@ -1551,10 +1588,11 @@ store read fails) gets the stale-store error
   Without a closed bar the route answers 503 with `the candles of <instrument> <granularity> could not be loaded`, and
   with the hint only when the last sweep reports the pair. For a granularity that is not `M<n>` or `H<n>`, the route
   reads no window and answers the stale-store error.
-- A Desk tile sends `tile=1` and uses the same bars in memory by its own rule. After a successful read, also an empty
-  one, the bars serve the tiles until 5 s after the next bar starts, and for a bar longer than 5 minutes until 5 s after
-  the next full 5 minutes. So 18 visible unwatched markets cost 18 reads per minute in M1 and 18 reads per 5 minutes in
-  M5 to H4, for all open Desks together. A failed read serves the tiles for 2 minutes.
+- A Desk tile sends `tile=1` and uses the same bars in memory by its own rule. It asks only while its price is on the
+  screen or at most 200 px above or below it. After a successful read, also an empty one, the bars serve the tiles until
+  5 s after the next bar starts, and for a bar longer than 5 minutes until 5 s after the next full 5 minutes. So 18
+  unwatched instruments near the screen cost 18 reads per minute in M1 and 18 reads per 5 minutes in M5 to H4, for all
+  open Desks together. A failed read serves the tiles for 2 minutes.
 - At most 4 provider reads for tiles run at the same time. A tile waits at most 10 s for one of these 4 places.
   Without a place it gets the `could not be loaded` answer, nothing is kept, and its next poll tries again. The market
   pages and the keeper do not count in this limit.
