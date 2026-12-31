@@ -115,3 +115,5 @@ export type ShadowPosition = {
 };
 export type PositionEvent = { id: number; at: string; kind: string; payload: Record<string, any> };
 export const slugOf = (instrument: string) => instrument.toLowerCase().replace('/', '-');
+// Whether the program stores no bars of a market, by its symbol or slug. Mirrors settings.NoSignals.
+export const noSignals = (market: string) => /^(ALP|ALA|MAS)[/-]/i.test(market);

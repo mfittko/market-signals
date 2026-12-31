@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { api, LOADING_RETRY_MS, money, type ApiError, type InstrumentDetail } from '@/lib/api';
+import { api, LOADING_RETRY_MS, money, noSignals, type ApiError, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { BotBadge, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
@@ -100,8 +100,9 @@ function InstrumentView() {
   }, [report, slug, symbol, name, granularity, unreadable]);
   const { tick, newsTick } = useLive(undefined, slug);
   const [tab, setTab] = useState<(typeof TABS)[number]>('signals');
-  const w = useWatchers(true);
-  const { reload } = w, unread = !w.watched;
+  const quiet = noSignals(symbol ?? slug); // the api refuses alerts, agents and predictions here, so the page offers none
+  const w = useWatchers(!quiet);
+  const { reload } = w, unread = !quiet && !w.watched;
   // A page that opened while the api was down holds no settings. Held settings stay, because an edit is based on their revision.
   useEffect(() => { if (tick > 0 && unread) void reload(); }, [tick, unread, reload]);
   const alerts = useRef<HTMLDivElement>(null);
@@ -250,10 +251,10 @@ function InstrumentView() {
       <div className="top inst-top">
         <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><GoBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}
-          <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">
+          {quiet ? <span className="muted small">Signal alerts, agents and predictions are not available yet for this market.</span> : <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">
             <label className="chip" style={{ minHeight: 40 }} title="This market is checked for flips, and you get an alert when the filter passes one. Clear the box to stop the flip and volume impulse alerts. A paper bot that is on or holds a position here keeps working."><input type="checkbox" checked={w.alerting?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
             <SaveNote saving={w.saving} reload={w.reload} card={alerts} />
-          </div></div>
+          </div>}</div>
         <div className="seg" role="group" aria-label="Granularity">
           {d.granularities.map((g) => <button key={g.granularity} aria-pressed={g.granularity === d.granularity} onClick={() => pick(g.granularity)}>{g.granularity}{w.alerting?.has(`${d.symbol}|${g.granularity}`) && <span title="Signal alerts on" aria-label="alerts on"> ●</span>}</button>)}
         </div>
@@ -331,8 +332,10 @@ function InstrumentView() {
         </div>
 
         <div className="grid">
-          <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.candles.at(-1)?.time} />
-          <AgentsPanel symbol={d.symbol} granularity={d.granularity} agents={d.agents} onChange={load} />
+          {!quiet && <>
+            <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.candles.at(-1)?.time} />
+            <AgentsPanel symbol={d.symbol} granularity={d.granularity} agents={d.agents} onChange={load} />
+          </>}
           <Card title="News" aside={<span className="muted small">last 72h{!newsErr && ` · ${relevantNews.length}`}{escalations > 0 && ` · ${escalations} escalation${escalations === 1 ? "" : "s"}`}</span>}>
             {newsErr ? <p className="msg err" role="alert">Headlines cannot be loaded: {newsErr}</p> : shownNews.length === 0 ? <div className="empty">{pendingNews > 0 ? `Translating and sorting ${pendingNews} headlines…` : news.length > 0 ? 'No headlines on this market.' : 'No cached headlines.'}</div> : (
               <ul className="news">

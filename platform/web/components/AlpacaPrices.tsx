@@ -6,6 +6,7 @@ import { Card } from '@/components/ui';
 
 type Source = { id: string; state: 'ok' | 'fault' | 'off'; reason: string | null; instruments: { symbol: string; name: string }[] };
 const RETRY_MS = 30_000; // the api asks Alpaca again one minute after a fault
+const FIRST_FUNDS = 4; // SPY, QQQ, GLD and USO, which only the button adds
 
 const sentence = ({ state, reason }: Source) =>
   state === 'off' ? 'No Alpaca key is connected.'
@@ -44,8 +45,8 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     setBusy(true); setRefusal('');
     try { await api('/sources/alpaca/first-instruments', { method: 'POST' }); } catch (e) {
       setRefusal(`Not added. ${e instanceof Error ? e.message : String(e)}`);
-      line.current?.focus({ preventScroll: true });
     }
+    line.current?.focus({ preventScroll: true }); // before the read, which can remove the button
     await read();
     setBusy(false);
   };
@@ -55,7 +56,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     <div role="group" aria-label="Alpaca prices">
       <Card title="Alpaca prices">
         <p ref={line} tabIndex={-1}>{source === undefined ? 'Reading the state…' : source === null ? 'State unknown. Reload the page to try again.' : sentence(source)}</p>
-        {source?.state === 'ok' && <p><button type="button" onClick={() => void add()}>{busy ? 'Adding…' : 'Add first funds'}</button></p>}
+        {source?.state === 'ok' && funds.length < FIRST_FUNDS && <p><button type="button" onClick={() => void add()}>{busy ? 'Adding…' : 'Add first funds'}</button></p>}
         <div role="status">{source?.state === 'ok' && funds.length > 0 && <p>Charts and prices work now. Signal alerts for these markets are not available yet.</p>}</div>
         <div role="alert">{refusal && <p className="msg err">{refusal}</p>}</div>
         {funds.length > 0 && <ul className="source-funds">{funds.map(({ symbol, name }) => <li key={symbol}><Link href={`/instruments/${slugOf(symbol)}`}>{name}</Link></li>)}</ul>}

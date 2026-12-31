@@ -2666,20 +2666,33 @@ await scenario('the card Alpaca prices names each state and follows a change of 
   await shows(card, 'State unknown. Reload the page to try again.');
 }, BOTS_OFF);
 
-await scenario('one click adds the four funds, and a second click changes nothing', 390, async ({ open, context }) => {
+await scenario('one click adds the four funds, and the button goes away while the links stay', 390, async ({ open, context }) => {
   await prepareAlpaca(context, CONNECTED);
   const fake = await prepareSources(context, WORKS);
   const page = await open('/settings#providers');
   const card = pricesOf(page);
   const links = () => card.getByRole('link').evaluateAll((all) => all.map((a) => [a.textContent, a.getAttribute('href')]));
   const want = FUNDS.map(({ symbol, name }) => [name, `/instruments/${symbol.toLowerCase().replace('/', '-')}`]);
-  for (const click of [1, 2]) {
-    await addFunds(page).click();
+  await addFunds(page).waitFor();
+  assert.deepEqual(await links(), []);
+  await addFunds(page).press('Enter');
+  const allThere = async () => {
     await says(card, 'status', ADDED);
-    assert.equal(fake.clicks, click);
     assert.deepEqual(await links(), want);
-  }
+    assert.equal(await addFunds(page).count(), 0, 'the button stays with all four funds');
+  };
+  await allThere();
+  assert.ok(await focused(card.getByText(WORKS[2], { exact: true })), 'the focus is lost with the button');
+  await page.reload();
+  await allThere();
+  assert.equal(fake.clicks, 1);
 
+  // a part of the four keeps the button
+  want.length = 3;
+  fake.instruments = FUNDS.slice(0, 3);
+  await page.reload();
+  await addFunds(page).waitFor();
+  assert.deepEqual(await links(), want);
   const later = 'Alpaca gives no usable answer right now. Try again later.';
   fake.add = (route) => { [fake.state, fake.reason] = SILENT; return refuses(409, 'source_not_working', later)(route); };
   await addFunds(page).click();
@@ -2737,6 +2750,51 @@ const prepareDesk = (context, funds) => context.route('**/api/v1/desk', (route) 
   instruments: funds.map((fund) => ({ market: 'funds', granularities: [], live: false, stale: false, signals: 0, trades: 0, wins: 0, realized: 0, agents: [], ...fund })) } }));
 const resolution = (page) => page.getByRole('combobox', { name: 'Candle resolution', exact: true });
 const showAll = (page) => page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
+const NOT_OFFERED = 'Signal alerts, agents and predictions are not available yet for this market.';
+
+await scenario('the page of a fund offers no signal alerts, no agent and no prediction, and another page offers all three', 1280, async ({ open, context }) => {
+  const asked = new Set();
+  context.on('request', (r) => { const [, part] = /\/api\/v1\/(predictions|predict|strategies|agents|runs)\b/.exec(r.url()) ?? []; if (part) asked.add(part); });
+  const page = await open('/instruments/smoke-test');
+  const offers = [alertsBox(page), page.getByRole('button', { name: 'Predict now', exact: true }), page.getByRole('group', { name: 'Agents', exact: true })];
+  for (const offer of offers) await offer.waitFor();
+  await lacks(page.locator('main'), NOT_OFFERED);
+  assert.deepEqual([...asked].sort(), ['predictions', 'strategies']);
+
+  asked.clear();
+  await prepareFund(context, { open: true });
+  await page.reload();
+  await shows(page.locator('main'), NOT_OFFERED);
+  await page.locator('.chart-aside').getByText(/spread 0\.04$/).waitFor();
+  await page.waitForLoadState('networkidle').catch(() => {}); // the price polls every 2 s, so a slow machine may never be idle
+  for (const offer of offers) assert.equal(await offer.count(), 0, `the page of a fund offers ${offer}`);
+  assert.deepEqual([...asked], [], 'the page of a fund asks for a part that it does not offer');
+}, { ...BOTS_OFF, TYPESAFE_API_KEY: 'invented', predictionEnabled: '1' });
+
+await scenario('the Settings page and the page of a fund show why an alert rule is refused', 390, async ({ stack, open, context }) => {
+  const rule = { version: 1, instrument: 'ALP/SPY', timeframe: 'M5', conditions: [{ kind: 'close_beyond', dir: 'below', level: 500 }], cooldownBars: 5, mode: 'once', expiresAt: new Date(Date.now() + 86400_000).toISOString() };
+  // the refusal of the real api
+  const answer = await fetch(`${stack.url}/alert-rules`, { method: 'POST', body: JSON.stringify(rule) });
+  const { error } = await answer.json();
+  assert.equal(answer.status, 400);
+  assert.match(error, /Choose another market\.$/);
+  await prepareFund(context, { open: true });
+  const frames = [{ type: 'turn', id: 'go:message:e2e' }, { type: 'card', id: 'card:e2e', action: 'draft_alert_rule', object: 'ALP/SPY M5', old: null, new: rule, notes: [], watched: false }, { type: 'done', reply: 'The card shows it.' }];
+  await context.route('**/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
+  await context.route('**/api/v1/chat/confirm', refuses(400, '', error));
+  for (const path of ['/settings', '/instruments/smoke-test']) {
+    const page = await open(path);
+    await page.waitForLoadState('load');
+    const copilot = page.getByRole('complementary', { name: 'Copilot', exact: true });
+    await page.getByRole('button', { name: 'Copilot', exact: true }).click();
+    await copilot.getByRole('textbox', { name: 'Message', exact: true }).fill('Tell me when it closes below 500');
+    await copilot.getByRole('button', { name: 'Send', exact: true }).click();
+    const card = page.getByRole('form', { name: 'Alert rule draft', exact: true });
+    await card.getByRole('button', { name: 'Create', exact: true }).click();
+    await shows(card.getByRole('alert'), error);
+    await page.close();
+  }
+}, BOTS_OFF);
 const noError = async (page) => assert.deepEqual(await page.locator('main :is(.msg.err, [role=alert])').filter({ hasText: /\S/ }).allInnerTexts(), [], 'the page shows an error');
 
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
@@ -2762,11 +2820,6 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await page.locator('.chart-aside').getByText(/spread 0\.04$/).waitFor();
     assert.equal(await page.locator('.chart-aside').getByText('market closed').count(), 0);
     await seen(page, 'page-open');
-    // the real api refuses the pair
-    await alertsBox(page).click();
-    await says(alertsOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
-    await ticked(alertsBox(page), false);
-    await fits(page);
 
     fund.open = false;
     await page.goto(BASE);

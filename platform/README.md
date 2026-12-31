@@ -1079,9 +1079,10 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
   in the program: the keeper sends no request for a watched pair of a new source, stores nothing and lists it neither as
   failing nor as stale. So no prediction, flip message or filter call starts on it.
 - `settings.NoSignals` names the markets of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
-  new default pair and a bot on them with `settings.ErrNoSignals`. This covers the Settings page, the market page and the
-  cards of the copilot. A pair or a bot that an older store still holds starts no cycle, and it can be removed or switched
-  off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
+  new default pair and a bot on them with `settings.ErrNoSignals`. This covers the settings routes and the cards of the
+  copilot, and the Settings page shows the text. The market page offers no signal alerts, no agent and no prediction there,
+  and says so. `noSignals` in `web/lib/api.ts` holds the same prefixes. A pair or a bot that an older store still holds
+  starts no cycle, and it can be removed or switched off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
   while an older store still watches such a market. The api adds no agent there and starts no run, also for a demo snapshot
   or an engine event. `POST /api/v1/predict` answers 400 with the same text. An alert rule there would
   never fire, so `POST` and `PUT /api/v1/alert-rules` answer 400, and the copilot shows no card for such a rule. A stored
@@ -1141,7 +1142,7 @@ To see the first funds:
 1. Run the owner check below before the first use of a key.
 2. Connect the test account under **Settings → Providers**.
 3. Press "Add first funds" in the card "Alpaca prices". This adds SPY, QQQ, GLD and USO as `ALP/SPY`, `ALP/QQQ`, `ALP/GLD` and
-   `ALP/USO`. Nothing is added without this click, and a second click changes nothing.
+   `ALP/USO`. Nothing is added without this click. The button goes away when all four funds are there.
 4. Open a fund by its link in the card, or press "Show all instruments" on the Desk.
 
 A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5, and the address chooses another timeframe, for
