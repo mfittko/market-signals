@@ -188,6 +188,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .system .msg > div:has(> :nth-child(2)) { flex-basis: 100%; } /* the link stands below several sentences */
 .controls.below { display: none; }
 .desk-page .find { width: 240px; height: 44px; padding: 5px 12px; }
+@container page (max-width: 1160px) { .desk-page .finder { flex-basis: 100%; } } /* "Candles" does not fit beside the title here, and without it the controls must not move */
 .found { display: flex; align-items: center; gap: 12px; } .found:has(button) { margin-bottom: 12px; } .found button { min-height: 44px; }
 .desk-page .switch:has(:disabled) { opacity: .5; }
 /* the list of the Desk: the columns have fixed widths, so that they stand in one line over all rows, and the last one takes the free space */
@@ -200,14 +201,14 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .line .mid { text-align: right; } .line .num { font-weight: 600; } .line .mid.muted { font-size: var(--fs-small); }
 .line .marks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; } .line .marks > * { white-space: normal; }
 .lines .warnings { grid-column: 7; padding-right: 12px; } .lines .warnings:empty { display: none; }
-.notice { display: flex; align-items: center; min-height: 44px; color: var(--warn); font-weight: 600; }
+.notice { display: flex; align-items: center; width: fit-content; min-height: 44px; color: var(--warn); font-weight: 600; }
 .lines :focus-visible { outline-offset: -2px; } /* the list cuts off everything outside the rows */
-@container page (max-width: 1100px) { .lines li { grid-template-columns: var(--columns); column-gap: 12px; } .line { padding-right: 12px; } .lines .warnings { grid-column: 5 / 7; justify-self: end; } } /* the warnings stand below the row */
+@container page (max-width: 1300px) { .lines li { grid-template-columns: var(--columns); column-gap: 12px; } .line { padding-right: 12px; } .lines .warnings { grid-column: 2 / 7; } } /* the warnings stand below the row */
 @container page (max-width: 700px) {
   .lines li { grid-template-columns: 44px minmax(0, 1fr); column-gap: 4px; }
   .line { grid-column: 2; grid-template: 'name name price' auto 'symbol signal signal' auto 'marks marks marks' auto / auto minmax(0, 1fr) 96px; gap: 2px 12px; padding: 8px 12px 8px 0; }
   .line > strong { grid-area: name; } .line .symbol { grid-area: symbol; } .line .mid { grid-area: price; align-self: start; } .line .signal { grid-area: signal; } .line .marks { grid-area: marks; } .line .marks:empty { display: none; }
-  .lines .fav { align-self: start; } .lines .warnings { grid-column: 2; justify-self: start; }
+  .lines .fav { align-self: start; } .lines .warnings { grid-column: 2; }
 }
 @media (max-width: 559px) {
   .desk-page .find { width: 100%; }

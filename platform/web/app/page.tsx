@@ -259,7 +259,8 @@ export default function Desk() {
       {warnings(r, 'attention')}
     </div>;
   };
-  const show = (list: DeskRow[]) => (size === LIST ? <ul className="lines">{list.map(line)}</ul>
+  // the role stays in the markup, because WebKit hides a list without bullets from VoiceOver
+  const show = (list: DeskRow[]) => (size === LIST ? <ul className="lines" role="list">{list.map(line)}</ul>
     : <div className="inst-grid" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(${SIZES[size].min}px, 100%), 1fr))` }}>{list.map(tile)}</div>);
   const matches = favRows.length + shown.length;
 

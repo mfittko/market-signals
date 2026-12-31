@@ -2603,9 +2603,15 @@ Object.assign(PAGE_CHECKS, {
       for (const text of ['Bot on · M5', 'Price data stopped', 'Agent position needs attention: open it']) await spy.getByText(text, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       await searchLine(page).getByText('7 matches', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       expect(await page.locator(item).count() === 7, `the ${view} does not show every market`);
-      const found = await measureLayout(page, [...LAYOUT_SIZES, { width: 1728, height: 1000 }]);
+      const found = await measureLayout(page, [...LAYOUT_SIZES, ...(view === 'list' ? [1120, 1240] : []).map((width) => ({ ...VIEWPORTS.desktop, width })), { width: 1728, height: 1000 }]);
       expect(!found.length, `${view} with a search: ${found.join('; ')}`);
       await page.setViewportSize(VIEWPORTS.desktop);
+    }
+    // beside the copilot and in a narrow window, the warning starts below the name and takes no space from the marks
+    for (const width of [1000, 1120, 1240]) {
+      await page.setViewportSize({ ...VIEWPORTS.desktop, width });
+      const [name, marks, notice] = await page.locator('.lines li').filter({ hasText: SPY_ROW.name }).evaluate((el) => ['.line > strong', '.marks', '.notice'].map((part) => el.querySelector(part).getBoundingClientRect().toJSON()));
+      expect(notice.left === name.left && notice.top >= marks.bottom && notice.height >= 44, `${width} px: the warning is at ${JSON.stringify(notice)}, the name at ${JSON.stringify(name)}, the marks at ${JSON.stringify(marks)}`);
     }
   },
   'the search box of the Desk finds markets by name and symbol, ignores the filters and is no typed text for the copilot': async (page) => {
@@ -2702,6 +2708,14 @@ Object.assign(PAGE_CHECKS, {
       await page.locator(item).filter({ hasText: 'Silver' }).getByText('Agent position needs attention: open it', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       return JSON.stringify(await page.locator(item).evaluateAll((els) => els.map((el) => [el.querySelector('h3, .line > strong').textContent, ...[...el.querySelectorAll('a')].map((a) => a.getAttribute('href')), el.textContent.includes('Price data stopped')])));
     };
+    // with the page as wide as beside the copilot, the choice of the view moves no control of the header
+    const header = async () => JSON.stringify([await searchBox(page).boundingBox(), await view('M').boundingBox(), await view('List').boundingBox()]);
+    await page.setViewportSize({ ...VIEWPORTS.desktop, width: 1000 });
+    const place = await header();
+    await showList(page);
+    expect(await header() === place, `the list moves the controls of the header from ${place} to ${await header()}`);
+    await view('M').click();
+    await page.setViewportSize(VIEWPORTS.desktop);
     const tiles = await see('.tile');
     expect(await view('M').getAttribute('aria-pressed') === 'true' && await candles.isVisible(), 'without a saved choice M is not chosen, or Candles is hidden');
     await showList(page);
