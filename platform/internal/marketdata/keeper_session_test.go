@@ -300,7 +300,7 @@ func TestARestartAsksForAFundAtMostOnceMore(t *testing.T) {
 	}
 }
 
-// Closed time does not count. A fund is stale while more than three of the newest session bars are missing.
+// Closed time does not count. A fund is stale while more than three of the newest bars of the running session are missing.
 func TestAFundIsStaleByTradingTime(t *testing.T) {
 	d := newFundDay(t, "M5", 0, "2026-12-15 20:00:00")
 	quiet := utc(t, "2026-12-16 14:40:00")
@@ -452,7 +452,8 @@ func TestTheBasisChangesByOneCommonFactor(t *testing.T) {
 	}{
 		{nil, false}, {[]float64{1.39}, false}, {[]float64{1.4}, true}, {[]float64{0.72}, false}, {[]float64{0.71}, true},
 		{[]float64{1.009, 1.009}, false}, {[]float64{1.011, 1.011}, true}, {[]float64{0.991, 0.991}, false}, {[]float64{0.989, 0.989}, true},
-		{[]float64{0.5, 0.502, 0.501}, true}, {[]float64{0.5, 0.503, 0.5}, false}, {[]float64{0.5, 1}, false},
+		{[]float64{0.5, 0.502, 0.501}, true}, {[]float64{0.5, 0.503, 0.5}, true}, {[]float64{0.5, 1}, false},
+		{[]float64{8, 8.1, 7.9}, true},
 	} {
 		stored, rows := []Candle{flat(bar(-1))}, []Candle{flat(bar(9))} // neither is a common bar
 		for i, f := range c.factors {

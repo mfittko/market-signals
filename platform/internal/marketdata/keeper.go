@@ -300,8 +300,9 @@ func (k *Keeper) keepSession(ctx context.Context, p *sessionPair, f feed, gran s
 	return newest.Before(oldest), nil
 }
 
-// basisChanged reports whether the source changed the prices of the stored bars by one common factor, for example after a
-// split. With one common bar only a factor of basisJump counts, because a correction can also change one bar.
+// basisChanged reports whether the source changed the prices of the stored bars, for example after a split. It has when each
+// common bar rose, or each one fell, by basisJump or more. These factors can differ, because a source rounds prices to cents.
+// A smaller factor counts only when at least two bars share it, because a correction can also change one bar.
 func basisChanged(stored, rows []Candle) bool {
 	low, high, common := math.Inf(1), 0.0, 0
 	for _, old := range stored {
@@ -310,10 +311,10 @@ func basisChanged(stored, rows []Candle) bool {
 			low, high, common = min(low, factor), max(high, factor), common+1
 		}
 	}
-	if common < 2 {
-		return common == 1 && jumps(low)
+	if common > 0 && (low >= basisJump || high <= 1/basisJump) {
+		return true
 	}
-	return high <= low*1.005 && (low > 1.01 || high < 0.99)
+	return common > 1 && high <= low*1.005 && (low > 1.01 || high < 0.99)
 }
 
 // jumpsInSession reports whether the session that still runs at the time ended opens with a jump from the bar before it: a

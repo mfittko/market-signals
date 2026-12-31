@@ -1324,9 +1324,10 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   corrections or gaps.
 - Alpaca adjusts its bars for splits, also the old ones. So the keeper compares the closes of the stored bars of an `etf` or a
   `stock` with the same bars in each answer, before it stores the answer. The price basis has changed when at least two bars
-  differ by the same factor within 0.5%, and this factor is more than 1% away from 1. With one common bar, it has changed at a
-  factor of 1.4 or more, or of 1/1.4 or less. The keeper then stores nothing of this pair, and `feed_unreachable` names it. To
-  recover, remove the instrument in Settings and add it again.
+  differ by the same factor within 0.5%, and this factor is more than 1% away from 1. It has also changed when the factor of each
+  common bar is 1.4 or more, or when each one is 1/1.4 or less. These factors can differ, because a source rounds the prices of
+  a split to cents. This second rule also holds for one common bar. The keeper then stores nothing of this pair, and
+  `feed_unreachable` names it. To recover, remove the instrument in Settings and add it again.
 - When the running session opens at 1.4 times the close before it or more, or at 1/1.4 of it or less, a split can be missing in
   the older bars of the source. The keeper then stores nothing before the end of this session, and the pair becomes stale. After
   the end, it stores all bars unless the source has changed its older bars. A correction of one bar, a dividend and a smaller
@@ -1334,7 +1335,8 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - When the newest bar is missing in a good answer, the keeper asks once more in the next round, because a source can deliver a
   bar late. It also goes on in the next round when a source cuts a long answer. After an error it asks again in each round,
   also at night, and the pair is failing until the next good answer. The pair is stale while more than 3 of the newest
-  bars of the running session are missing. While the market is closed, no pair is stale.
+  bars of the running session are missing. While the market is closed, no pair becomes stale. A pair that still waits for its
+  turn keeps its last state until then.
 - `Feeds` calculates the start of the wanted number of session bars, and the source returns all bars from there on.
   `Feeds` drops the bars outside the session, off the time grid or without a price above 0, and the bars that are not
   complete. After that, it keeps the newest wanted bars. A bar is complete when its end plus the delay of the source is not

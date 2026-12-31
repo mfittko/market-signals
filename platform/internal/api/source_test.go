@@ -236,8 +236,8 @@ func TestALateCorrectionOfAFundKeepsItsFlipAndItsTrade(t *testing.T) {
 			read(`SELECT json_group_array(json_array(close_time, close_price, close_reason, realized)) FROM ledger_trades`)
 	}
 	before := booked()
-	source.now, source.price = source.now.Add(15*time.Minute), 510
-	step(`[510.0]`)
+	source.now, source.price = source.now.Add(15*time.Minute), 504
+	step(`[504.0]`)
 	if after := booked(); after != before {
 		t.Errorf("the correction changed the flip or the trade:\n%s\n%s", before, after)
 	}
