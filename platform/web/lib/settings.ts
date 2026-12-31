@@ -44,16 +44,27 @@ export function loadSettings(): Promise<boolean> {
   });
 }
 
-// Stores the switch for the paid decisions of the paper bots and returns the stored state. The held revision follows only
-// the change of this call. When another change came first or an answer was lost, it stays, and the next save is refused.
-export function putPaidDecisions(on: boolean, token: string): Promise<boolean> {
+// Sends a request to an operator route that can change a setting. The held revision follows only the change of this call.
+// When another change came first or an answer was lost, it stays, and the next save is refused.
+export function operatorWrite(path: string, method: 'PUT' | 'DELETE', token: string, body?: object): Promise<Record<string, unknown>> {
   return inTurn(async () => {
-    const { botModelCalls, revision, changed } = await api<{ botModelCalls?: unknown; revision: number; changed: string[] }>('/operator/bot-model-calls',
-      { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ botModelCalls: on }) });
-    if (typeof botModelCalls !== 'boolean') throw new Error('the answer holds no state');
+    const answer = await api<{ revision?: number; changed?: string[] }>(`/operator/${path}`,
+      { method, headers: { Authorization: `Bearer ${token}` }, body: body && JSON.stringify(body) });
+    const { revision, changed } = answer;
     if (changed?.length && held.data && revision === held.data.revision + 1) set({ data: { ...held.data, revision } });
-    return botModelCalls;
+    return answer;
   });
+}
+
+// Sorts a failed operatorWrite: a refused token, or the text of the api. Without a text, the answer was lost, and the
+// message then comes from the browser and can hold the token.
+export const operatorFailure = ({ status, code, message, body }: ApiError) => ({ badToken: status === 401 && !code, text: body?.error ? message : undefined });
+
+// Stores the switch for the paid decisions of the paper bots and returns the stored state.
+export async function putPaidDecisions(on: boolean, token: string): Promise<boolean> {
+  const { botModelCalls } = await operatorWrite('bot-model-calls', 'PUT', token, { botModelCalls: on });
+  if (typeof botModelCalls !== 'boolean') throw new Error('the answer holds no state');
+  return botModelCalls;
 }
 
 const refusedPairs = (e: ApiError) => (Array.isArray(e.body?.pairs) ? e.body.pairs as string[] : []);

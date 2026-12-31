@@ -24,7 +24,7 @@ type Origin string
 const (
 	FromImport   Origin = "import"   // checks a stored value, which may hold file paths; only tests write with it
 	FromAPI      Origin = "api"      // the console route; refuses paths and goOnly keys
-	FromOperator Origin = "operator" // the operator route; goOnly keys only
+	FromOperator Origin = "operator" // the operator routes; goOnly keys only
 )
 
 // Mask replaces each stored secret on read. A write that sends Mask keeps the stored secret.
@@ -34,7 +34,7 @@ type spec struct {
 	check  func(any) error
 	secret bool // masked on read
 	path   bool // an executable or file path: accepted only from FromImport
-	goOnly bool // BotModelCalls: accepted only from the operator route
+	goOnly bool // accepted only from an operator route and left out of the settings answer
 }
 
 var providers = []string{"pi", "claude-code", "none", "anthropic", "openai", "openai-compatible"}
@@ -46,6 +46,13 @@ const BotModelCalls = "botModelCalls"
 
 // InworldKey is the key of the voice provider.
 const InworldKey = "INWORLD_API_KEY"
+
+// The connection of the Alpaca test account. The key route stores all three together after the test system accepted the key.
+const (
+	AlpacaKeyID   = "ALPACA_PAPER_KEY_ID"
+	AlpacaSecret  = "ALPACA_PAPER_SECRET"
+	AlpacaAccount = "ALPACA_PAPER_ACCOUNT" // an object with id and number
+)
 
 var schema = func() map[string]spec {
 	s := map[string]spec{
@@ -93,6 +100,11 @@ var schema = func() map[string]spec {
 		"impulseCooldownBars":       {check: integer(0, math.MaxInt32)},
 		"llmDailyCapUsd":            {check: dailyCap},
 		"llmModelPrices":            {check: modelPrices},
+		AlpacaKeyID:                 {check: text, secret: true, goOnly: true},
+		AlpacaSecret:                {check: text, secret: true, goOnly: true},
+		AlpacaAccount: {secret: true, goOnly: true, check: func(v any) error {
+			return object(v, map[string]func(any) error{"id": text, "number": text}, "")
+		}},
 	}
 	for _, k := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "NEWSAPI_AI_KEY", "GNEWS_KEY", "PUSHOVER_TOKEN", "PUSHOVER_USER", "sttOpenaiKey", "TYPESAFE_API_KEY", InworldKey} {
 		s[k] = spec{check: text, secret: true}
@@ -120,9 +132,9 @@ func Check(o Origin, key string, v any) error {
 		return fmt.Errorf("%s: unknown settings key", key)
 	case sp.goOnly != (o == FromOperator):
 		if sp.goOnly {
-			return fmt.Errorf("%s: writable only through the operator route", key)
+			return fmt.Errorf("%s: writable only through its operator route", key)
 		}
-		return fmt.Errorf("%s: the operator route writes only %s", key, BotModelCalls)
+		return fmt.Errorf("%s: no operator route writes this key", key)
 	case sp.path && o != FromImport:
 		return fmt.Errorf("%s: a file or executable path is not accepted over HTTP", key)
 	case Cleared(key, v):

@@ -3,7 +3,7 @@ import { useSearchParams } from 'next/navigation';
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useAddressed } from '@/lib/alerts';
 
-const TABS = [['bots', 'Bots'], ['alerts', 'Alerts'], ['models', 'Models'], ['filter', 'Filter'], ['theme', 'Theme']] as const;
+const TABS = [['bots', 'Bots'], ['alerts', 'Alerts'], ['models', 'Models'], ['providers', 'Providers'], ['filter', 'Filter'], ['theme', 'Theme']] as const;
 type Tab = (typeof TABS)[number][0];
 type Area = [Tab, ReactNode];
 const tabOf = (hash: string): Tab => (hash === 'notifications' ? 'alerts' : TABS.find(([tab]) => tab === hash)?.[0] ?? 'bots');
