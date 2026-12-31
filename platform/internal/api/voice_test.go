@@ -836,8 +836,8 @@ func TestVoiceLogsEachDetectionDuringAnAnswer(t *testing.T) {
 	const ms = time.Millisecond
 	for name, tc := range map[string]struct {
 		steps []step
-		ended bool // the session ends directly after the steps
-		want  string
+		ended bool   // the session ends directly after the steps
+		want  string // a second line only comes when speech does not end the answer
 	}{
 		"text":                       {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {200 * ms, transcript("Marked?")}}, false, "speechMs=300 result=words"},
 		"empty transcript":           {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {200 * ms, transcript(" ")}}, false, `speechMs=300 result="no words"`},
@@ -847,6 +847,8 @@ func TestVoiceLogsEachDetectionDuringAnAnswer(t *testing.T) {
 		"a second start, then noise": {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {100 * ms, speechStarted}, {0, transcript("")}, {200 * ms, speechStopped}, {0, transcript("Marked?")}}, false, "speechMs=600 result=words"},
 		"noise after a second end":   {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {100 * ms, speechStarted}, {200 * ms, speechStopped}, {0, transcript("")}, {0, transcript("Marked?")}}, false, "speechMs=600 result=words"},
 		"two noises":                 {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {100 * ms, speechStarted}, {200 * ms, speechStopped}, {0, transcript("")}, {0, transcript("")}}, false, `speechMs=600 result="no words"`},
+		"two noises and a question":  {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {100 * ms, speechStarted}, {200 * ms, speechStopped}, {0, transcript("")}, {0, transcript("")}, {2 * time.Second, speechStarted}, {400 * ms, speechStopped}, {0, transcript("Marked?")}}, false, `speechMs=600 result="no words"; speechMs=400 result=words`},
+		"noise of earlier speech":    {[]step{{0, speechStarted}, {0, transcript("")}, {300 * ms, speechStopped}, {100 * ms, speechStarted}, {200 * ms, speechStopped}, {0, transcript("")}, {0, transcript("Marked?")}}, false, "speechMs=600 result=words"},
 		"the end of the session":     {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {200 * ms, nil}}, true, "speechMs=300 result=open"},
 		"the end during the speech":  {[]step{{0, speechStarted}, {300 * ms, nil}}, true, "speechMs=300 result=open"},
 		"after the answer":           {[]step{{21 * time.Second, nil}}, false, ""},
@@ -879,12 +881,18 @@ func TestVoiceLogsEachDetectionDuringAnAnswer(t *testing.T) {
 					}
 					close(r.stopAPI)
 					r.open.Wait()
-					log, want := r.log.String(), 1
-					if tc.want == "" {
-						want = 0
+					log, want := r.log.String(), tc.want
+					if interrupts {
+						want, _, _ = strings.Cut(want, "; ")
 					}
-					if strings.Count(log, `msg="voice detection"`) != want || !strings.Contains(log, tc.want) || strings.Contains(log, "Marked") {
-						t.Errorf("log %s, want %s", log, tc.want)
+					var got []string
+					for l := range strings.Lines(log) {
+						if _, line, ok := strings.Cut(l, `msg="voice detection" `); ok {
+							got = append(got, strings.TrimSpace(line))
+						}
+					}
+					if strings.Join(got, "; ") != want || strings.Contains(log, "Marked") {
+						t.Errorf("log %s, want %s", log, want)
 					}
 				})
 			})

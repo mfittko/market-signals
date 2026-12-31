@@ -111,7 +111,7 @@ type voiceCall struct {
 	quietFrom        time.Time   // the last speech, or the end of the sound of the last answer, which can still play
 	spokenAt         time.Time   // the last end of speech
 	detectedAt       time.Time   // the start of the speech during an answer that has no line in the log yet
-	detectedAgain    bool        // speech started again before that line
+	untranscribed    int         // the starts of speech of that line that still have no transcript
 	limit            *time.Timer // ends the session at its next limit
 }
 
@@ -507,10 +507,10 @@ func (c *voiceCall) hear(ctx context.Context, kind, transcript string) error {
 	switch kind {
 	case runtime.SpeechStarted:
 		c.speaking = true
-		c.detectedAgain = !c.detectedAt.IsZero()
 		if c.detectedAt.IsZero() && (len(c.turns) > 0 || c.quietFrom.After(now)) {
-			c.detectedAt = now
+			c.detectedAt, c.untranscribed = now, 0
 		}
+		c.untranscribed++
 		if !c.interrupts {
 			return nil
 		}
@@ -523,7 +523,10 @@ func (c *voiceCall) hear(ctx context.Context, kind, transcript string) error {
 	}
 	text, ok := chat.Question(transcript)
 	if text == "" { // a noise
-		if !c.speaking && !c.detectedAgain { // else the later speech of the same line can still have words
+		if c.speaking && c.untranscribed == 1 { // it belongs to speech before this line, and the present speech can still have words
+			return nil
+		}
+		if c.untranscribed--; c.untranscribed == 0 {
 			c.detected("no words")
 		}
 		return nil

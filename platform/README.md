@@ -1099,9 +1099,10 @@ Messages of the api:
   in the platform, the code of each error message of the provider, the close code when the provider closes the connection, and the
   reason for each end. Speech that begins while an answer runs, waits or still sounds gives one line `voice detection` with its
   length (`speechMs`) and its `result`: `words`, `no words` for an empty transcript or none within 5 seconds, or `open` when the
-  session ended before. Speech that begins again before the result belongs to the same line, and an empty transcript then does
-  not decide the result. A transcript is matched to its speech by the order of the messages only. An error code of an unexpected
-  form is logged as `unknown`. The log holds no sound, no transcript, no key and no message text of the provider.
+  session ended before. Speech that begins again before the result belongs to the same line. The result is then
+  `no words` as soon as each start of speech in the line has an empty transcript. A transcript is matched to its speech by the
+  order of the messages only. An error code of an unexpected form is logged as `unknown`. The log holds no sound, no transcript,
+  no key and no message text of the provider.
 
 ## Follow-through watches
 
