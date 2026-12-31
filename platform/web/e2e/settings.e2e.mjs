@@ -2792,8 +2792,8 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await addFunds(page).click();
     await says(pricesOf(page), 'status', ADDED);
     await picture('added');
-    const tops = [alpacaOf(page), pricesOf(page)].map(async (card) => (await card.boundingBox()).y);
-    if (width < 1400) assert.ok(await tops[0] < await tops[1], 'the prices stand above the key');
+    const [key, prices] = [await alpacaOf(page).boundingBox(), await pricesOf(page).boundingBox()];
+    assert.ok(key.y < prices.y, 'the prices stand above the key');
   });
 }
 
