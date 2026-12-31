@@ -1,0 +1,1 @@
+- CI: the test database is migrated once for each Go test binary, the browser checks run in three parts at the same time, and a pull request runs the checks once for each push.

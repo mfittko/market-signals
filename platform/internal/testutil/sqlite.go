@@ -5,26 +5,56 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/migrations"
 )
 
+// migrated holds the bytes of a migrated database file. The migrations run once for each test binary, because they take
+// most of the time of a small test under the race detector.
+var migrated = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "testdb")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	ctx, path := context.Background(), filepath.Join(dir, "test.db")
+	d, err := db.Open(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.MigrateSQLite(ctx, d, migrations.SQLite); err != nil {
+		d.Close()
+		return nil, err
+	}
+	// the close of the last connection moves the write-ahead log into the file
+	if err := d.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 // DB returns a migrated SQLite database on a fresh file under t.TempDir. It needs no service, so tests may run in
 // parallel.
 func DB(t testing.TB) *sql.DB {
 	t.Helper()
-	ctx := context.Background()
-	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	file, err := migrated()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "test.db")
+	if err := os.WriteFile(path, file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { d.Close() })
-	if err := db.MigrateSQLite(ctx, d, migrations.SQLite); err != nil {
-		t.Fatal(err)
-	}
 	return d
 }
 
