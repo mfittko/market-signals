@@ -208,17 +208,17 @@ func TestTheNextPollGetsTheResultOfASlowSource(t *testing.T) {
 		// while the next bar is loaded, and also after a failed read, the last good window shows
 		sleepUntil(15, 5, 5)
 		source.hold.Store(-1)
-		for _, wait := range []time.Duration{0, 5 * time.Second, 8 * time.Second} {
+		for _, wait := range []time.Duration{0, 10 * time.Second, 8 * time.Second} {
 			time.Sleep(wait)
 			if code, body := get("alp-spy/live?granularity=M5"); code != 200 {
 				t.Errorf("%s later: %d %.200s", wait, code, body)
 			}
 		}
-		if n := source.bars.Load(); n != 3 { // the second read failed at 15:05:10, and a page asks again 8 s later
+		if n := source.bars.Load(); n != 3 { // the second read failed at 15:05:15, and a page asks again 8 s later
 			t.Errorf("%d reads, want 3", n)
 		}
 		synctest.Wait()
-		time.Sleep(5 * time.Second) // the last read ends
+		time.Sleep(10 * time.Second) // the last read ends
 	})
 }
 
@@ -233,7 +233,7 @@ func TestAFailedFirstReadIsNoLongerLoading(t *testing.T) {
 		for _, c := range []struct {
 			after   time.Duration
 			loading bool
-		}{{0, true}, {3 * time.Second, true}, {6 * time.Second, false}} { // the read ends after 5 s
+		}{{0, true}, {6 * time.Second, true}, {11 * time.Second, false}} { // the read ends after 10 s
 			time.Sleep(time.Until(start.Add(c.after)))
 			for _, path := range []string{"alp-spy/live?granularity=M5&tile=1", "alp-spy/live?granularity=M5"} {
 				code, body := get(path)

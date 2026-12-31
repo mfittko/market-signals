@@ -1106,7 +1106,7 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - A `marketdata.SourceError` has one of the reasons `no_key`, `key_refused`, `plan_missing`, `limit_reached`, `timeout`,
   `unreachable`, `server_error`, `bad_answer` or `unknown_symbol`, and its text is only this reason. `Feeds` turns each
   other error of a source into `timeout` or `bad_answer`, so no text of a provider reaches a route or a log. A request ends
-  after 10 s, and after 5 s for the chart and the price.
+  after 10 s, also for the chart, and after 5 s for the price.
 - A market page and a Desk tile show the last complete bars and no forming bar. After a good read, they ask again 5 s after
   the next bar is due by the calendar, so a closed market costs one read per pair after a start of the api. After a failed
   read, the page asks again after 8 s and the tile after 2 minutes, and the last good window stays. An answer without a
@@ -1146,8 +1146,9 @@ A fund has a chart in M1, M5, M15 and M30 and a price. The program stores no bar
 | `GET /api/v1/sources` | `sources`, a list with the source `alpaca`: `id`, `name`, `state` (`ok`, `fault`, `off`), `reason`, `since`, `delay` in seconds, and its `instruments` with `symbol` and `name`. `reason` is null for `ok`, else one of the reasons above. `since` is null when the start of the state is not known. |
 | `POST /api/v1/sources/alpaca/first-instruments` | Adds the four funds in one transaction and answers `instruments`. While the source does not work, it answers 409 with `source_not_working`, stores nothing and names the recovery: connect a key, or try again later. |
 
-- The state is the result of the newest request with the stored key. When none exists, or when a fault is one minute old, the
-  route asks for the price of SPY and waits up to 10 s. No answer holds a key or a text of Alpaca.
+- The state is the result of the newest request with the stored key. When none exists, the route asks for
+  the price of SPY and waits up to 10 s. It asks again one minute after a fault, and after the reset time when the request
+  limit is reached. No answer holds a key or a text of Alpaca.
 - The whole program shares one data client, which sends one request at a time and keeps the request limit of Alpaca. After a
   timeout, a broken connection or a server error, it sends nothing for one minute. A chart or a price that gives up after its
   own limit does not end the request, so a service that hangs also causes this pause.

@@ -105,7 +105,8 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // ownNetwork has no Proxy, so it ignores a proxy of the environment, and it checks TLS certificates as usual.
-var ownNetwork = &http.Transport{IdleConnTimeout: time.Minute}
+// A dial goes on after its request ends, so the handshake needs its own limit.
+var ownNetwork = &http.Transport{IdleConnTimeout: time.Minute, TLSHandshakeTimeout: 10 * time.Second}
 
 func newClient(network http.RoundTripper) *http.Client {
 	if network == nil {

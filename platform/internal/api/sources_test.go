@@ -36,6 +36,7 @@ const (
 type dataService struct {
 	mu           sync.Mutex
 	status       int
+	delay        time.Duration // of each answer
 	bars, prices int
 }
 
@@ -49,6 +50,7 @@ func (s *dataService) RoundTrip(r *http.Request) (*http.Response, error) {
 		s.prices++
 	}
 	s.mu.Unlock()
+	time.Sleep(s.delay)
 	if status == 0 {
 		<-r.Context().Done()
 		return nil, r.Context().Err()
@@ -244,6 +246,33 @@ func TestAHangingAlpacaHoldsUpNoMarketOfToday(t *testing.T) {
 		}
 		if bars, prices := service.count(); bars+prices != 1 {
 			t.Errorf("%d requests to a service that hangs, want 1", bars+prices)
+		}
+	})
+}
+
+// The client sends one request at a time, so the last window of four funds waits for seven answers.
+func TestFourTilesOfASlowAlpacaAllGetTheirChart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service := &dataService{status: 200, delay: time.Second}
+		get := memoryServer(t, dataSource(service))
+		sleepUntil(15, 0, 10)
+		start, funds := time.Now(), []string{"spy", "qqq", "gld", "uso"}
+		var polls sync.WaitGroup
+		for _, path := range []string{"price", "live?granularity=M5&tile=1"} {
+			for _, fund := range funds {
+				polls.Go(func() { get("alp-" + fund + "/" + path) })
+			}
+			synctest.Wait() // the prices are first in the queue, so the windows end after 5 to 8 s
+		}
+		polls.Wait()
+		time.Sleep(time.Until(start.Add(9 * time.Second)))
+		for _, fund := range funds {
+			if code, body := get("alp-" + fund + "/live?granularity=M5&tile=1"); code != 200 {
+				t.Errorf("%s: %d %.200s", fund, code, body)
+			}
+		}
+		if bars, prices := service.count(); bars != 4 || prices != 4 {
+			t.Errorf("%d windows and %d prices asked, want 4 and 4", bars, prices)
 		}
 	})
 }

@@ -181,6 +181,9 @@ func TestAlpacaReachesOnlyTheDataAddress(t *testing.T) {
 	if transport.Proxy != nil {
 		t.Error("the client uses a proxy of the environment")
 	}
+	if transport.TLSHandshakeTimeout <= 0 {
+		t.Error("a TLS handshake without an answer never ends")
+	}
 	var dialed []string
 	transport.DialContext = func(_ context.Context, _, addr string) (net.Conn, error) {
 		dialed = append(dialed, addr)

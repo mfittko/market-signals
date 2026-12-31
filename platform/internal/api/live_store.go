@@ -190,7 +190,8 @@ func (e *tailEntry) window(instrument, granularity string) ([]marketdata.Candle,
 func (c *tailCache) readNew(e *tailEntry, instrument, granularity string) {
 	c.others <- struct{}{}
 	defer func() { <-c.others }()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// as long as a request to a new source, which can wait for the requests of other pairs
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// tileDelay late, so the source had the time to close the newest bar that the read expects
 	bars, due, late, err := c.feeds.Window(ctx, c.clock().Add(-tileDelay), instrument, granularity, c.count)
