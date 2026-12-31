@@ -2206,6 +2206,7 @@ Object.assign(PAGE_CHECKS, {
     await filtered(6);
   },
   'the Desk puts a paused bot first and keeps the favourites above it': async (page) => {
+    await page.addInitScript(() => localStorage.setItem('ms-desk-favs', '["WTICO_USD"]')); // a market that is gone
     await openDesk(page, deskState());
     await expectNames(page, ['Silver', 'US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Germany 40']);
     await deskTile(page, 'Germany 40').getByRole('button', { name: 'Add Germany 40 to favourites' }).click();
