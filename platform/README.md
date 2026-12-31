@@ -1216,8 +1216,25 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   always. `specialDays` in `internal/marketdata/calendar.go` lists the holidays and short days from 2026 to 2029. Every
   other weekday counts as a normal session, also outside these years.
 - Update the calendar once per year. The exchange lists the next three years on
-  [Holidays and trading hours](https://www.nyse.com/markets/hours-calendars). Add the new year to `specialDays`, and its
-  number of holidays to `TestEachSpecialDayIsAWeekday`.
+  [Holidays and trading hours](https://www.nyse.com/markets/hours-calendars). Add the new year to `specialDays`, its
+  number of holidays to `TestEachSpecialDayIsAWeekday`, and its last day to `TestTheCalendarEndsWithItsLastListedYear`.
+  Also move the dates in `TestHealthReportsTheEndOfTheCalendar` and in the row "a weekday after the last listed year" of
+  `TestCalendar`.
+- From 60 days before the end of the last listed year on, `/api/v1/health` lists `calendar_ends` in `degraded` when the store
+  has an instrument of the kind `etf` or `stock`. The text names the last day. To recover, install a version with the next
+  dates. After the last day, a holiday looks like a day without prices.
+- While its switch is on, the keeper follows the calendar for each pair of a new source. It asks in the first round after a bar
+  is due, so 5 s after the end of the bar plus the delay. It asks once more 15 minutes after the close plus the delay, and
+  then not until the first bar of the next session is due. After a start of the api it asks once at any time, which also
+  loads the bars that are missing.
+- A pair without a stored bar gets its newest 500 session bars. Each later request starts two bars before the newest stored
+  bar and brings all bars since then. So it loads an outage of any length that the source answers, and a late correction
+  replaces the last stored bars. A stored flip and a booked trade stay. The keeper does not look for older corrections or gaps.
+- When the newest bar is missing in a good answer, the keeper asks once more in the next round, because a source can deliver a
+  bar late. It also goes on in the next round when a source cuts a long answer. After an error it asks again in each round,
+  also at night, and the pair is failing until the next good answer. The pair is stale while more than 3 of the newest
+  session bars are missing. Closed time does not count, but a session that ends with more than 3 empty intervals stays stale
+  until the next bar.
 - `Feeds` calculates the start of the wanted number of session bars, and the source returns all bars from there on.
   `Feeds` drops the bars outside the session, off the time grid or without a price above 0, and the bars that are not
   complete. After that, it keeps the newest wanted bars. A bar is complete when its end plus the delay of the source is not
@@ -1363,6 +1380,8 @@ store read fails) gets the stale-store error
   shadow position. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
   `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers`, `instrument`, `granularity`
   and `bot.bots` from the Go settings store on each sweep, so a console change reaches it at the next sweep.
+- The rules for the seed, the tail, the gaps, the idle mark and `feed_age` below hold for the source `oanda`. A pair of
+  another source follows its calendar, see [Price sources](#price-sources).
 - A combo with no stored bar seeds 500 bars. A combo whose newest bar opened more than 2 bars ago fetches the
   missing bars plus 2, at most 2500, then repairs up to 3 gaps wider than 3 bars in the fetched window. A seed or
   tail fetch with no complete bar backs the combo off for 30 min; a probe or a gap repair sets no backoff.
