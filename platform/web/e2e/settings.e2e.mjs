@@ -3067,7 +3067,7 @@ const FUND_BARS = Array.from({ length: 60 }, (_, i) => {
   const open = 500 + Math.sin(i / 6) * 4;
   return { time: new Date(Date.UTC(2026, 11, 29, 16, 5 * i)).toISOString(), open, high: open + 1, low: open - 1, close: open + (i % 3 ? 0.6 : -0.5), volume: 100, complete: true };
 });
-const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', time: '2026-12-30T16:00:00Z', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
+const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
 const FUND_FRAMES = ['M1', 'M5', 'M15', 'M30'];
 // The routes of a fund at the address of the seeded instrument, because the console server knows only that address.
 const prepareFund = async (context, fund) => {
@@ -3093,7 +3093,7 @@ const prepareCandles = async (context, slug, fund) => {
     if (granularity === 'H1') return refuses(400, 'no_timeframe', 'the kind etf has no timeframe H1; choose M1, M5, M15 or M30')(route);
     return route.fulfill({ json: { source: 'provider', symbol: 'ALP/SPY', granularity, fetchedAt: '2026-12-30T01:00:00Z', candles: FUND_BARS, supertrend: [], signals: [], quote: { last: FUND_BARS.at(-1).close } } });
   });
-  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: FUND_PRICE } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
+  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: { ...FUND_PRICE, time: new Date().toISOString() } } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
 };
 const prepareDesk = async (context, funds) => {
   await context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: {

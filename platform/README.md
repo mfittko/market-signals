@@ -1347,12 +1347,12 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - A source can deliver a bar late. When the newest bar that has ended is missing in a good answer, the page and the tile
   show the other bars and ask once more after 2 minutes, or when the next bar is due if that is earlier. An interval
   without a trade therefore costs at most one extra read.
-- In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and `mid` is then the last trade. The
-  page then shows no spread. A quote without a time is refused. A price, also a failed one, is asked again only after
-  `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. On the Desk, only
-  an instrument whose price is on the screen or at most 200 px above or below it asks for its price. While the market
-  is closed, no request leaves, and the price route answers 502 with the code `market_closed`. The page then shows "market
-  closed" with the time of the last candle, and the Desk tile shows "Market closed" in the place of the price.
+- In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and the page then shows no spread. A
+  price without a time is refused. A price, also a failed one, is asked again only after `SourceInfo.QuoteEvery`, at least
+  3 s. The console polls every 2 s, so the next poll gets a slow answer. On the Desk, only an instrument whose price is on
+  the screen or at most 200 px above or below it asks for its price. While the market is closed, no request leaves, and the
+  price route answers 502 with the code `market_closed`. The page then shows "market closed" with the time of the last
+  candle, and the Desk tile shows "Market closed" in the place of the price.
 - The live and price routes wait at most 0.9 s for a source. After this wait, the price route answers 502 with `timeout`,
   and the live route shows the last good window, if any. The read goes on, and the next poll gets its result. At most 4
   window reads of all new sources run at the same time, apart from the 4 places for the tiles of `oanda`.
@@ -1473,6 +1473,13 @@ To see the first funds:
 A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5. The buttons above the chart
 choose another timeframe, and the address keeps it, for example `/instruments/alp-spy?granularity=M15`. The program stores no
 bar of a fund.
+
+The price `mid` of an Alpaca instrument is always the last trade, and `time` is the time of this trade. `bid`, `ask` and
+`spread` come from the newest quote, so the page shows a wide spread beside the price. They are `null` when a side is missing
+or the bid is above the ask. An answer without a trade is a `bad_answer`. When the last trade is older than 15 minutes during
+the session, the Desk shows the price in grey with the weekday and time of the trade, and the page says for example
+"last trade Wed 21:58" in place of "live · updated". For each other price, the tooltip on the Desk says "Live price" with
+the time of the price.
 
 | Route | Answer |
 |---|---|

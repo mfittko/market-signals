@@ -68,7 +68,7 @@ func (n *stockNetwork) RoundTrip(r *http.Request) (*http.Response, error) {
 		return res, err
 	}
 	body, err := io.ReadAll(res.Body) // another company has other prices
-	res.Body = io.NopCloser(strings.NewReader(strings.NewReplacer(`"bp":500,"ap":501`, `"bp":20,"ap":21`, `"o":500,"h":502,"l":499,"c":501`, `"o":20,"h":22,"l":19,"c":21`).Replace(string(body))))
+	res.Body = io.NopCloser(strings.NewReader(strings.NewReplacer(`"bp":500,"ap":501`, `"bp":20,"ap":21`, `"p":500.5`, `"p":20.5`, `"o":500,"h":502,"l":499,"c":501`, `"o":20,"h":22,"l":19,"c":21`).Replace(string(body))))
 	return res, err
 }
 
