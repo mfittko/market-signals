@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/chat"
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
@@ -259,6 +260,32 @@ func TestChatPageData(t *testing.T) {
 	if _, data := ask(`,"page":"portfolio"`); !strings.Contains(string(data), `"note":"The paper account has no data yet."`) || !strings.Contains(string(data), `"entryPrice":1.5`) {
 		t.Errorf("no account: %s", data)
 	}
+}
+
+func TestChatPageDataNamesTheReasonOfAFailingFilter(t *testing.T) {
+	s, ask := pageServer(t)
+	now := time.Now()
+	for i := range 3 {
+		seedExec(t, s, `INSERT INTO signals (instrument,granularity,time,kind,signal,verdict,reason) VALUES ('WTICO/USD','M5',?,'supertrend-flip','sell','alert',?)`,
+			db.TS(now.Add(time.Duration(i-10)*5*time.Minute)), "filter error: openai HTTP 529 mark-reason-end")
+	}
+	check := func(sentence string) {
+		t.Helper()
+		want := `"faults":[{"detail":"The alert filter gets no usable answer. ` + sentence + ` Alerts go out unfiltered. ` +
+			`The card \"Model of the alert filter\" in Settings, tab Models, shows and changes its model.","name":"filter_failing"}]`
+		for _, page := range []string{"desk", "settings"} {
+			request, data := ask(`,"page":"` + page + `"`)
+			if !strings.Contains(string(data), want) {
+				t.Errorf("%s: %s is not in %s", page, want, data)
+			}
+			if strings.Contains(request, "mark-reason-end") {
+				t.Errorf("%s: the stored reason reaches the model", page)
+			}
+		}
+	}
+	check("The model provider is overloaded.")
+	seedExec(t, s, `UPDATE signals SET reason='filter error: mark-reason-end'`)
+	check("The model call failed.")
 }
 
 func TestChatPageDataListsAFlatBot(t *testing.T) {

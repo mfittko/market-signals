@@ -283,6 +283,8 @@ func TestFilterFailures(t *testing.T) {
 			"filter error: both failed (a+b) [timeout]", ""},
 		{"server error label", []Chatter{replying("no json"), failing(&ModelError{Provider: status.Provider, Reason: ReasonProvider, Status: 503})},
 			"filter error: both failed (a+b) [server error]", ""},
+		{"overloaded label", []Chatter{failing(status), failing(&ModelError{Provider: status.Provider, Reason: ReasonProvider, Status: 529})},
+			"filter error: both failed (a+b) [overloaded]", ""},
 		{"no answer label", []Chatter{failing(status), replying("{}")}, "filter error: both failed (a+b) [no answer]", ""},
 		{"non-string reason", []Chatter{chatFunc(capture)}, "", ""},
 		{"fallback after unparsable verdict", []Chatter{replying(`{"alert": tru}`), replying(`{"alert":false,"reason":"x"}`)}, "x [fallback: b]", "suppressed"},
