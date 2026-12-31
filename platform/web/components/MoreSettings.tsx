@@ -16,6 +16,7 @@ export type MoreSettingsData = {
   NEWSAPI_AI_MODE?: string; GNEWS_MODE?: string; sentinelSourceFootnotes?: string | boolean;
   PUSHOVER_ENABLED?: string | boolean; PUSHOVER_USER?: string; PUSHOVER_TOKEN?: string; notifierBin?: string;
   TYPESAFE_API_KEY?: string; predictionEnabled?: string | boolean; INWORLD_API_KEY?: string;
+  voiceSensitivity?: number; voiceSilenceMs?: number; voiceInterrupt?: boolean;
 };
 type FilterModel = { provider: string; model: string };
 export type Base = { current: Record<string, unknown> };
@@ -107,7 +108,7 @@ export function SaveNote({ saving: { note: saved, setNote, saves }, reload, card
     setNote({ ok: true, text: 'Settings reloaded.', reload: true });
     card.current?.focus({ preventScroll: true });
   };
-  return <div ref={region}>
+  return <div ref={region} className="save-note">
     <div role="status">{note?.ok && <p className="msg ok">{note.text}</p>}</div>
     <div role="alert">{note && !note.ok && <p className="msg err">{note.text}</p>}</div>
     {note?.conflict && <button type="button" ref={button} onClick={() => void again()}>Reload</button>}
@@ -296,8 +297,19 @@ export function FilterModelCard({ s, reload, epoch }: { s: StoredModel & { filte
 export function VoiceCard({ s, run, busy }: { s: MoreSettingsData; run: Run; busy: boolean }) {
   const [key, setKey] = useState('');
   const stored = s.INWORLD_API_KEY === MASK;
-  const bl = useRef<Record<string, unknown>>({ INWORLD_API_KEY: s.INWORLD_API_KEY });
+  // voiceDetection in internal/api/voice.go has the same defaults
+  const { voiceSensitivity = 25, voiceSilenceMs = 192, voiceInterrupt = true } = s;
+  const [draft, setDraft] = useState<{ voiceSensitivity?: string; voiceSilenceMs?: string; voiceInterrupt?: boolean }>({}); // without a field, it shows the stored value
+  const shown = { voiceSensitivity, voiceSilenceMs, voiceInterrupt, ...draft };
+  const bl = useRef<Record<string, unknown>>({ INWORLD_API_KEY: s.INWORLD_API_KEY, voiceSensitivity, voiceSilenceMs, voiceInterrupt });
   const save = (value: string | null, text?: string) => run(() => ({ INWORLD_API_KEY: value }), text, bl).then((ok) => { if (ok && value) setKey(unlessEdited(key)); });
+  const tune = (patch: Record<string, unknown>) => void run(() => patch, 'Saved. Voice uses this from the next answer, or after a new start of voice.', bl)
+    .then((ok) => { if (ok) setDraft((now) => (now === draft ? {} : now)); });
+  // the api refuses a wrong number, also an empty field, which gives 0
+  const number = (k: 'voiceSensitivity' | 'voiceSilenceMs', min: number, max: number, step: number, hint: string) => <>
+    <label>{LABELS[k]}<input type="number" min={min} max={max} step={step} value={shown[k]} aria-describedby={`${k}-hint`} onChange={(e) => { const { value } = e.target; setDraft((old) => ({ ...old, [k]: value })); }} /></label>
+    <span id={`${k}-hint`} className="small muted">{hint}</span>
+  </>;
   return (
     <Card title="Voice">
       <div className="form">
@@ -306,6 +318,14 @@ export function VoiceCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bus
           <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" placeholder={stored ? MASK : ''} /></label>
         <div className="chips"><KeyButton busy={busy} blank={!key.trim()} onClick={() => void save(key.trim())}>Save key</KeyButton>
           <KeyButton busy={busy} blank={!stored} onClick={() => void save(null, 'Key cleared. Voice does not start without a key.')}>Clear key</KeyButton></div>
+        <form className="form" noValidate onSubmit={(e) => { e.preventDefault(); tune({ voiceSensitivity: Number(shown.voiceSensitivity), voiceSilenceMs: Number(shown.voiceSilenceMs), voiceInterrupt: shown.voiceInterrupt }); }}>
+          {number('voiceSensitivity', 10, 90, 5, 'Lower ignores more noise and echo. Higher also hears a quiet voice.')}
+          {number('voiceSilenceMs', 96, 2880, 96, 'Longer lets you pause within a question. The answer then starts later.')}
+          <label><span><input type="checkbox" checked={shown.voiceInterrupt} aria-describedby="voiceInterrupt-hint" onChange={(e) => { const { checked } = e.target; setDraft((old) => ({ ...old, voiceInterrupt: checked })); }} /> {LABELS.voiceInterrupt}</span></label>
+          <span id="voiceInterrupt-hint" className="small muted">When this is off, the copilot does not hear you while it thinks and speaks. Stop ends an answer.</span>
+          <div className="chips"><button type="submit" disabled={busy}>Save</button>
+            <button type="button" className="ghost" disabled={busy} onClick={() => tune({ voiceSensitivity: null, voiceSilenceMs: null, voiceInterrupt: null })}>Reset</button></div>
+        </form>
       </div>
     </Card>
   );

@@ -47,12 +47,22 @@ const BotModelCalls = "botModelCalls"
 // OandaHidden is the list of the OANDA instruments that the operator hides. See Hidden.
 const OandaHidden = "oandaHidden"
 
+// OandaOff switches the prices of OANDA off. See Off and Blocked.
+const OandaOff = "oandaOff"
+
 // FilterModel is the own model of the alert filter, an object with provider and model. The provider openai stands for the
 // stored API key and base URL. Unset means the model of the chat.
 const FilterModel = "filterModel"
 
 // InworldKey is the key of the voice provider.
 const InworldKey = "INWORLD_API_KEY"
+
+// The detection of speech in a voice conversation. voiceDetection of the api holds the defaults.
+const (
+	VoiceSensitivity = "voiceSensitivity" // in percent
+	VoiceSilence     = "voiceSilenceMs"   // the shortest silence that ends a question
+	VoiceInterrupt   = "voiceInterrupt"   // whether speech ends an answer
+)
 
 // The connection of the Alpaca test account. The key route stores all three together after the test system accepted the key.
 const (
@@ -76,6 +86,7 @@ var schema = func() map[string]spec {
 		"instruments":               {check: text},
 		"granularity":               {check: text},
 		OandaHidden:                 {check: symbols},
+		OandaOff:                    {check: boolean},
 		"watchers":                  {check: text},
 		"mutedPairs":                {check: text}, // the pairs without flip and impulse messages, a list like watchers
 		"freshBars":                 {check: integer(0, math.MaxInt32)},
@@ -102,6 +113,9 @@ var schema = func() map[string]spec {
 		"GNEWS_BACKGROUND":          {check: flag},
 		"sttMode":                   {check: oneOf("local", "openai")},
 		"sttModel":                  {check: text},
+		VoiceSensitivity:            {check: integer(10, 90)},
+		VoiceSilence:                {check: integer(96, 2880)},
+		VoiceInterrupt:              {check: boolean},
 		"cycleMinutes":              {check: granularityMap(1)},
 		"uiRefreshSeconds":          {check: granularityMap(2)},
 		"impulseVolMult":            {check: number(1)},

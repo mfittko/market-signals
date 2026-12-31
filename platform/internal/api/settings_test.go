@@ -99,6 +99,34 @@ func TestSettingsRouteRefusesAnInvalidFieldAndStoresNothing(t *testing.T) {
 	}
 }
 
+func TestSettingsRouteChecksTheDetectionOfSpeech(t *testing.T) {
+	url := settingsServer(t) + "/settings"
+	if code, out := call(t, "PATCH", url, "", `{"INWORLD_API_KEY":"i-marked","voiceSensitivity":40,"voiceSilenceMs":480,"voiceInterrupt":false}`, nil); code != http.StatusOK || strings.Contains(fmt.Sprint(out), "i-marked") {
+		t.Fatal(code, out)
+	}
+	_, before := call(t, "GET", url, "", "", nil)
+	if want := map[string]any{"INWORLD_API_KEY": settings.Mask, "voiceSensitivity": 40.0, "voiceSilenceMs": 480.0, "voiceInterrupt": false}; !reflect.DeepEqual(before["settings"], want) {
+		t.Fatalf("stored %v, want %v", before["settings"], want)
+	}
+	const percent, silence, onOff = "voiceSensitivity: must be an integer from 10 to 90", "voiceSilenceMs: must be an integer from 96 to 2880", "voiceInterrupt: must be true or false"
+	for field, want := range map[string]string{
+		`"voiceSensitivity":9`: percent, `"voiceSensitivity":91`: percent, `"voiceSensitivity":25.5`: percent, `"voiceSensitivity":"25"`: percent, `"voiceSensitivity":true`: percent,
+		`"voiceSilenceMs":95`: silence, `"voiceSilenceMs":2881`: silence, `"voiceSilenceMs":192.5`: silence, `"voiceSilenceMs":"192"`: silence, `"voiceSilenceMs":[192]`: silence,
+		`"voiceInterrupt":1`: onOff, `"voiceInterrupt":"1"`: onOff,
+	} {
+		code, out := call(t, "PATCH", url, "", `{"baseRevision":1,"port":9000,`+field+`}`, nil)
+		if text, _ := out["error"].(string); code != http.StatusBadRequest || out["code"] != "invalid_setting" || !strings.Contains(text, want) {
+			t.Error(field, code, out)
+		}
+	}
+	if _, after := call(t, "GET", url, "", "", nil); !reflect.DeepEqual(after, before) {
+		t.Fatalf("a refused value changed the settings: %v, want %v", after, before)
+	}
+	if code, out := call(t, "PATCH", url, "", `{"baseRevision":1,"voiceSensitivity":null,"voiceSilenceMs":null,"voiceInterrupt":null}`, nil); code != http.StatusOK || !reflect.DeepEqual(out["settings"], map[string]any{"INWORLD_API_KEY": settings.Mask}) {
+		t.Fatal(code, out)
+	}
+}
+
 // filterStore returns the settings route of a store, for each program that an api start can find.
 func filterStore(t *testing.T) (*sql.DB, func(claude string) string) {
 	t.Helper()
