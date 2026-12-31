@@ -265,6 +265,7 @@ export default function Desk() {
   const swingLines = swing?.trades.map((t) => <SwingLine key={t.instrument + t.entryTime} t={t} />);
   const loading = !rows && !error && !lost && <Loading />;
   const foundLine = (matches: number) => <div className="found"><span role="status">{query && (matches === 0 ? 'No instrument matches.' : `${matches} ${matches === 1 ? 'match' : 'matches'}`)}</span>
+    {query && matches === 0 && <Link href="/settings#providers">Add a US stock or fund by its ticker</Link>}
     {query && <button type="button" className="ghost" onClick={() => { setText(''); box.current?.focus(); }}>Clear search</button>}</div>;
   const noRows = 'No instruments yet. The api adds them when it starts. Read the api log, then restart the api.';
 

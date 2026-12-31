@@ -2095,6 +2095,7 @@ const expectNames = async (page, want) => { const names = (await tileNames(page)
 const SPY_ROW = deskRow('ALP/SPY', 'S&P 500 fund (SPY, Alpaca, one exchange)', 'funds');
 const searchBox = (page) => page.getByRole('textbox', { name: 'Find an instrument', exact: true });
 const searchLine = (page) => page.locator('.found').getByRole('status');
+const addLink = (page) => page.getByRole('link', { name: 'Add a US stock or fund by its ticker', exact: true });
 const showList = async (page) => {
   await page.getByRole('group', { name: 'Tile size' }).getByRole('button', { name: 'List', exact: true }).click();
   await page.locator('.lines li').first().waitFor({ timeout: SETTLE_CAP_MS });
@@ -2623,7 +2624,7 @@ Object.assign(PAGE_CHECKS, {
   },
   'the search box of the Desk finds instruments by name and symbol, ignores the filters and is no typed text for the copilot': async (page) => {
     const filters = () => page.locator('.filters :is(button, input)').evaluateAll((els) => els.map((el) => ({ locked: el.hasAttribute('disabled'), chosen: el.checked ?? el.getAttribute('aria-pressed') === 'true' })));
-    const box = searchBox(page), line = searchLine(page);
+    const box = searchBox(page), line = searchLine(page), add = addLink(page);
     // waits for the instruments and the line, then reads the filters
     const shows = async (names, text, when) => {
       await page.waitForFunction(([want, said]) => [...document.querySelectorAll('a.card.inst h3')].map((el) => el.textContent).join() === want && document.querySelector('.found [role=status]').textContent === said,
@@ -2631,6 +2632,7 @@ Object.assign(PAGE_CHECKS, {
       const now = await filters();
       expect(now.every((f) => f.locked === !!text), `${when}: the filters are ${JSON.stringify(now)}`);
       if (text) expect(await page.getByText('instruments match these filters').count() === 0, `${when}: the card about the filters shows`);
+      expect(await add.count() === (text === 'No instrument matches.' ? 1 : 0), `${when}: the link to add a ticker is there ${await add.count()} times`);
       return JSON.stringify(now.map((f) => f.chosen));
     };
     const state = deskState();
@@ -2647,7 +2649,7 @@ Object.assign(PAGE_CHECKS, {
       expect(await shows(names, text, `"${typed}"`) === choice, `"${typed}" changes the choice of the filters`);
     }
     const clear = page.getByRole('button', { name: 'Clear search', exact: true });
-    expect(await line.getByRole('button').count() === 0 && await page.locator('.found a').count() === 0, 'the status region holds the button, or the line has a link');
+    expect(await line.locator('a, button').count() === 0, 'the status region holds the link or the button');
     for (const [way, press] of [['Clear search', () => clear.click()], ['Escape', () => box.press('Escape')]]) {
       await box.fill('gold');
       await shows(['Gold'], '1 match', way);
@@ -2688,6 +2690,9 @@ Object.assign(PAGE_CHECKS, {
     await shows([], 'No instrument matches.', '200 letters');
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width <= VIEWPORTS.phone.width, `with 200 letters the page is ${width} px wide`);
+    const { height } = await add.boundingBox();
+    expect(height >= 44, `the link to add a ticker is ${height} px high`);
+    expect(await add.getAttribute('href') === '/settings#providers', `the link to add a ticker opens ${await add.getAttribute('href')}`);
     await page.setViewportSize(VIEWPORTS.desktop);
     await page.reload({ waitUntil: 'load' });
     await shows(['Gold', 'Germany 40', 'Silver', 'US Nasdaq 100', 'WTI Crude Oil'], '', 'after a reload');
@@ -3475,6 +3480,7 @@ Object.assign(PAGE_CHECKS, {
       const names = await splitNames(page);
       expect(names.slice(0, first.length).join('|') === first.join('|') && !(await splitHeads(page)).length, `"${text}" finds ${names}`);
       expect(await page.locator('.split-tools select').inputValue() === 'all', `"${text}": the select names another category than the title`);
+      expect(await addLink(page).count() === 0, `"${text}": the link to add a ticker shows beside a match`);
     };
     await page.getByRole('group', { name: 'Market', exact: true }).getByRole('button', { name: /^Crypto/ }).click();
     await finds('oil', '3 matches', ['Brent Crude, BCO/USD', 'WTI Crude, WTICO/USD', 'USO, Oil fund']);
@@ -3492,6 +3498,9 @@ Object.assign(PAGE_CHECKS, {
     await box.fill('nothing');
     await box.press('Enter');
     expect(await searchLine(page).textContent() === nowhere, 'Enter does not apply the text at once');
+    await page.setViewportSize(VIEWPORTS.phone);
+    const { height } = await addLink(page).boundingBox();
+    expect(height >= 44 && await addLink(page).getAttribute('href') === '/settings#providers', `the link to add a ticker is ${height} px high, or opens another page`);
     await page.waitForTimeout(500);
     expect(page.url() === `${BASE}/`, `Enter without a match opens ${page.url()}`);
     await box.fill('gold');

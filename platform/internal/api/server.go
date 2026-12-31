@@ -303,6 +303,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/sources", s.getSources)
 	m.HandleFunc("GET /api/v1/sources/oanda", s.getOandaSource)
 	m.HandleFunc("POST /api/v1/sources/{id}/first-instruments", s.addFirstInstruments)
+	m.HandleFunc("POST /api/v1/sources/{id}/instruments", s.addSourceInstrument)
+	m.HandleFunc("DELETE /api/v1/sources/{id}/instruments/{ticker}", s.removeSourceInstrument)
 	m.HandleFunc("POST /api/v1/recheck", s.recheck)
 	m.HandleFunc("POST /api/v1/bot-pauses/{id}/resume", s.resumeBot)
 	// operator routes (bearer MS_OPERATOR_TOKEN)

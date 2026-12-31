@@ -2703,16 +2703,38 @@ await scenario('a change of the Alpaca connection hides no change of another tab
 const pricesOf = (page) => page.getByRole('group', { name: 'Alpaca prices', exact: true });
 const addFunds = (page) => pricesOf(page).getByRole('button', { name: 'Add first funds', exact: true });
 const FUNDS = [['ALP/GLD', 'Gold fund (GLD, Alpaca, one exchange)'], ['ALP/QQQ', 'Nasdaq 100 fund (QQQ, Alpaca, one exchange)'],
-  ['ALP/SPY', 'S&P 500 fund (SPY, Alpaca, one exchange)'], ['ALP/USO', 'Oil fund (USO, Alpaca, one exchange)']].map(([symbol, name]) => ({ symbol, name }));
+  ['ALP/SPY', 'S&P 500 fund (SPY, Alpaca, one exchange)'], ['ALP/USO', 'Oil fund (USO, Alpaca, one exchange)']].map(([symbol, name]) => ({ symbol, name, ticker: symbol.slice(4) }));
 const NO_KEY = ['off', 'no_key', 'No Alpaca key is connected.'];
 const REFUSED = ['fault', 'key_refused', 'Alpaca refused the key. Connect a new key of the test account.'];
 const WORKS = ['ok', null, 'Prices of one exchange (IEX), without delay. One exchange shows only a small part of the trades.'];
 const SILENT = ['fault', 'timeout', 'Alpaca gives no usable answer right now. The program tries again within one minute.'];
-const ADDED = 'Charts and prices work now. Signal alerts for these markets are not available yet.';
-const NO_SIGNALS = 'Signals for this market are not available yet, because the program does not store its bars. The chart and the price work without them.';
-// The prepared answers of the card "Alpaca prices". add answers a click, and without it the click stores the funds.
+const ADDED = 'Charts and prices work now. Signal alerts for these instruments are not available yet.';
+const NO_SIGNALS = 'Signals for this instrument are not available yet, because the program does not store its bars. The chart and the price work without them.';
+const stockOf = (ticker, name = 'Apple Inc. Common Stock') => ({ symbol: `ALP/${ticker.replace('.', '')}`, name: `${name} (${ticker}, Alpaca, one exchange)`, ticker });
+// The prepared answers of the card "Alpaca prices". add answers a click, and without it the click stores the funds. sent
+// holds the requests for one ticker, and each one takes the next entry of answers, or else the change is stored.
 const prepareSources = async (context, [state, reason]) => {
-  const fake = { state, reason, instruments: [], clicks: 0, add: undefined };
+  const fake = { state, reason, instruments: [], clicks: 0, add: undefined, sent: [], answers: [] };
+  const change = (route, asset) => {
+    if (!asset) return route.fulfill({ json: { ok: true, instruments: fake.instruments } });
+    return route.fulfill({ json: { asset } });
+  };
+  await context.route('**/api/v1/sources/alpaca/instruments', (route) => {
+    const { ticker, confirm } = route.request().postDataJSON();
+    fake.sent.push(['POST', ticker, !!confirm]);
+    const own = fake.answers.shift();
+    if (own) return own(route);
+    if (confirm) fake.instruments = [...fake.instruments, stockOf(ticker)];
+    return change(route, confirm ? undefined : { ticker: ticker.trim().toUpperCase(), name: 'Apple Inc. Common Stock', exchange: 'NASDAQ' });
+  });
+  await context.route('**/api/v1/sources/alpaca/instruments/*', (route) => {
+    const ticker = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1));
+    fake.sent.push([route.request().method(), ticker]);
+    const own = fake.answers.shift();
+    if (own) return own(route);
+    fake.instruments = fake.instruments.filter((m) => m.ticker !== ticker);
+    return change(route);
+  });
   await context.route('**/api/v1/sources', (route) => route.fulfill(fake.down ? { status: 500, json: { error: 'store down' } }
     : { json: { sources: [{ id: 'alpaca', name: 'Alpaca, one exchange', state: fake.state, reason: fake.reason, since: null, delay: 0, instruments: fake.instruments }] } }));
   await context.route('**/api/v1/sources/alpaca/first-instruments', (route) => {
@@ -2877,7 +2899,7 @@ const prepareDesk = async (context, funds) => {
 };
 const resolution = (page) => page.getByRole('combobox', { name: 'Candle resolution', exact: true });
 const showAll = (page) => page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
-const NOT_OFFERED = 'Signal alerts, agents and predictions are not available yet for this market.';
+const NOT_OFFERED = 'Signal alerts, agents and predictions are not available yet for this instrument.';
 
 await scenario('the page of a fund offers no signal alerts, no agent and no prediction, and another page offers all three', 1280, async ({ open, context }) => {
   const asked = new Set();
@@ -2904,7 +2926,7 @@ await scenario('the Settings page and the page of a fund show why an alert rule 
   const answer = await fetch(`${stack.url}/alert-rules`, { method: 'POST', body: JSON.stringify(rule) });
   const { error } = await answer.json();
   assert.equal(answer.status, 400);
-  assert.match(error, /Choose another market\.$/);
+  assert.match(error, /Choose another instrument\.$/);
   await prepareFund(context, { open: true });
   const frames = [{ type: 'turn', id: 'go:message:e2e' }, { type: 'card', id: 'card:e2e', action: 'draft_alert_rule', object: 'ALP/SPY M5', old: null, new: rule, notes: [], watched: false }, { type: 'done', reply: 'The card shows it.' }];
   await context.route('**/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
@@ -3092,6 +3114,264 @@ await scenario('a tile that was hidden during its first read asks again soon aft
   await page.evaluate(() => { delete document.visibilityState; });
   await page.getByRole('img', { name: /^M5 candles, last / }).waitFor(); // within 10 s, and the normal pace is 30 s
 });
+
+const tickerField = (page) => pricesOf(page).getByRole('textbox', { name: 'Ticker', exact: true });
+const addDialog = (page) => page.getByRole('dialog', { name: 'Add this instrument?', exact: true });
+const leaveDialog = (page) => page.getByRole('dialog', { name: 'Remove this instrument?', exact: true });
+const removeOf = (page, ticker) => pricesOf(page).getByRole('button', { name: `Remove ${ticker}`, exact: true });
+const favourites = (page) => page.evaluate(() => localStorage.getItem('ms-desk-favs'));
+const findTicker = async (page, ticker) => { await tickerField(page).fill(ticker); await tickerField(page).press('Enter'); };
+// the part of the page that has the focus is on the screen with its focus ring of 4 px
+const focusShows = async (locator) => {
+  await locator.and(locator.page().locator(':focus')).waitFor();
+  assert.ok(await locator.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 4 && r.bottom + 4 <= innerHeight; }), 'the focus is outside the screen');
+};
+
+await scenario('a stock is added by its ticker with the keyboard, shows on the Desk with default filters, and is removed again', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  await prepareCandles(context, 'alp-*', { open: true });
+  const desk = async () => {
+    await prepareDesk(context, fake.instruments.map((m) => ({ ...m, market: 'stocks', slug: m.symbol.toLowerCase().replace('/', '-') })));
+    const page = await open('/');
+    await page.getByRole('checkbox', { name: /^Only with a bot or agent/, checked: true }).waitFor();
+    return page;
+  };
+  const page = await open('/settings#providers');
+  const card = pricesOf(page);
+  await page.evaluate(() => localStorage.setItem('ms-desk-favs', '["WTICO/USD"]'));
+  await tickerField(page).press('Enter');
+  assert.deepEqual(fake.sent, [], 'an empty field sends a request');
+
+  await findTicker(page, 'aapl');
+  await addDialog(page).waitFor();
+  assert.deepEqual(await addDialog(page).locator('dd').allTextContents(), ['AAPL', 'Apple Inc. Common Stock', 'NASDAQ']);
+  await page.keyboard.press('Escape');
+  await focusShows(tickerField(page));
+  assert.deepEqual([fake.sent, fake.instruments, await favourites(page)], [[['POST', 'aapl', false]], [], '["WTICO/USD"]'], 'something is stored before the confirmation');
+
+  await tickerField(page).press('Enter');
+  await addDialog(page).getByRole('button', { name: 'Add', exact: true }).press('Enter');
+  await says(card, 'status', 'AAPL is added. The Desk shows it under Favourites.');
+  await focusShows(tickerField(page));
+  assert.equal(await tickerField(page).inputValue(), '');
+  assert.deepEqual(fake.sent.slice(1), [['POST', 'aapl', false], ['POST', 'AAPL', true]]);
+  assert.equal(await card.getByRole('link', { name: stockOf('AAPL').name, exact: true }).getAttribute('href'), '/instruments/alp-aapl');
+  assert.equal(await favourites(page), '["WTICO/USD","ALP/AAPL"]');
+  const shown = await desk();
+  await shown.getByRole('region', { name: 'Favourites', exact: true }).getByText(stockOf('AAPL').name, { exact: true }).waitFor();
+  await shown.close();
+
+  await findTicker(page, 'BRK.B');
+  await pressIn(addDialog(page), 'Add');
+  await says(card, 'status', 'BRK.B is added.');
+  assert.equal(await favourites(page), '["WTICO/USD","ALP/AAPL","ALP/BRKB"]');
+  fake.sent = [];
+  await removeOf(page, 'BRK.B').press('Enter');
+  await leaveDialog(page).getByText(`${stockOf('BRK.B').name}: its page, its chart and its price go away.`).waitFor();
+  await page.keyboard.press('Escape');
+  await focusShows(removeOf(page, 'BRK.B'));
+  assert.deepEqual(fake.sent, [], 'a removal without its confirmation');
+  await removeOf(page, 'BRK.B').press('Enter');
+  await leaveDialog(page).getByRole('button', { name: 'Remove', exact: true }).press('Enter');
+  await says(card, 'status', 'BRK.B is removed.');
+  const state = card.getByText(WORKS[2], { exact: true });
+  await focusShows(state);
+  const ring = (locator) => locator.evaluate((el) => { const { outlineStyle, outlineWidth, outlineOffset, outlineColor } = getComputedStyle(el); return [outlineStyle, outlineWidth, outlineOffset, outlineColor]; });
+  const stateRing = await ring(state);
+  assert.deepEqual(stateRing.slice(0, 3), ['solid', '2px', '2px'], 'the focus ring of the state');
+  await tickerField(page).focus();
+  assert.deepEqual(stateRing, await ring(tickerField(page)), 'the focus ring of the state differs from the one of the field');
+  assert.deepEqual(fake.sent, [['DELETE', 'BRK.B']]);
+  assert.equal(await removeOf(page, 'BRK.B').count(), 0);
+  assert.equal(await favourites(page), '["WTICO/USD","ALP/AAPL"]');
+}, BOTS_OFF);
+
+await scenario('the card names the way to a new market when the browser stores no favourite', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  await prepareSources(context, WORKS);
+  await context.addInitScript(() => { Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }; });
+  const page = await open('/settings#providers');
+  await findTicker(page, 'AAPL');
+  await pressIn(addDialog(page), 'Add');
+  await says(pricesOf(page), 'status', 'AAPL is added. To see it on the Desk, clear the box "Only with a bot or agent" or press "Show all instruments" there.');
+}, BOTS_OFF);
+
+await scenario('leaving the tab Providers during a ticker search opens no hidden dialog', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  const page = await open('/settings#providers');
+  const card = pricesOf(page);
+  const answer = Promise.withResolvers();
+  fake.answers = [async (route) => { await answer.promise; await route.fulfill({ json: { asset: { ticker: 'AAPL', name: 'Apple Inc. Common Stock', exchange: 'NASDAQ' } } }); }];
+  await findTicker(page, 'AAPL');
+  await card.getByRole('button', { name: 'Searching…', exact: true }).waitFor();
+  await tabNamed(page, 'Theme').click();
+  answer.resolve();
+  const left = 'Not added, because you left this tab during the search. Press "Find" again.';
+  await page.locator('[role=alert]').filter({ hasText: left }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'a hidden dialog is open');
+  await page.getByRole('button', { name: 'Dark', exact: true }).click(); // a modal dialog would block this click
+  await page.getByRole('button', { name: 'Dark', exact: true, pressed: true }).waitFor();
+  await tabNamed(page, 'Providers').click();
+  await says(card, 'alert', left);
+  await findTicker(page, 'AAPL');
+  await addDialog(page).waitFor();
+}, BOTS_OFF);
+
+await scenario('a refused ticker shows its reason, and a lost answer shows what the api stored', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  const page = await open('/settings#providers');
+  const card = pricesOf(page);
+  const alert = async (text) => { await says(card, 'alert', text); assert.equal(await card.getByRole('alert').textContent(), text); };
+  const [unknown, later, limit] = ['Alpaca does not know this ticker. Check the spelling. Some tickers with a dot cannot be added.', 'Alpaca gave no usable answer. Try again later.', 'SPY, QQQ, GLD and USO do not count, and 16 other instruments are added already, which is the limit. Remove one of them first.'];
+  fake.answers = [refuses(404, 'unknown_ticker', unknown), refuses(502, 'alpaca_unreachable', later), (route) => route.abort()];
+  for (const text of [unknown, later, 'The answer was lost. Press "Find" again.']) {
+    await findTicker(page, 'ZZZZZ');
+    await alert(`Not added. ${text}`);
+    assert.equal(await addDialog(page).count(), 0);
+    await focusShows(tickerField(page));
+  }
+  await findTicker(page, 'AAPL');
+  await addDialog(page).waitFor();
+  fake.answers = [refuses(409, 'instrument_limit', limit)];
+  await pressIn(addDialog(page), 'Add');
+  await alert(`Not added. ${limit}`);
+  assert.equal(await favourites(page), null);
+
+  // the api stored the change, but its answer never came
+  await findTicker(page, 'AAPL');
+  await addDialog(page).waitFor();
+  fake.answers = [(route) => { fake.instruments = [stockOf('AAPL')]; return route.abort(); }];
+  await pressIn(addDialog(page), 'Add');
+  await says(card, 'status', 'AAPL is added.');
+  assert.equal(await favourites(page), '["ALP/AAPL"]');
+  // here the request itself was lost
+  const lost = 'The answer was lost. Check the state shown on this card.';
+  fake.answers = [(route) => route.abort()];
+  await removeOf(page, 'AAPL').click();
+  await pressIn(leaveDialog(page), 'Remove');
+  await alert(lost);
+  await focusShows(card.getByText(WORKS[2], { exact: true }));
+  assert.equal(await favourites(page), '["ALP/AAPL"]');
+  fake.answers = [(route) => { fake.instruments = []; return refuses(500, undefined, 'internal error')(route); }];
+  await removeOf(page, 'AAPL').click();
+  await pressIn(leaveDialog(page), 'Remove');
+  await says(card, 'status', 'AAPL is removed.');
+  assert.equal(await favourites(page), '[]');
+  // the api answered the change, and only the next read of the list fails
+  await findTicker(page, 'BRK.B');
+  await addDialog(page).waitFor();
+  fake.answers = [(route) => { fake.down = true; return route.fulfill({ json: { ok: true, instruments: [stockOf('BRK.B')] } }); }];
+  await pressIn(addDialog(page), 'Add');
+  await says(card, 'status', 'BRK.B is added. The Desk shows it under Favourites.');
+  assert.equal(await favourites(page), '["ALP/BRKB"]');
+}, BOTS_OFF);
+
+await scenario('the button for the first funds stays beside four stocks, and the list shows in each state', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  const stocks = ['AAPL', 'BRK.B', 'F', 'T'].map((ticker) => stockOf(ticker));
+  fake.instruments = stocks;
+  const page = await open('/settings#providers');
+  for (const [state, reason, text] of [NO_KEY, REFUSED, SILENT, WORKS]) {
+    Object.assign(fake, { state, reason });
+    await page.reload();
+    await shows(pricesOf(page), text);
+    const works = state === 'ok' ? 1 : 0;
+    assert.deepEqual([await addFunds(page).count(), await tickerField(page).count(), await pricesOf(page).getByRole('link').count(), await pricesOf(page).getByRole('button', { name: /^Remove / }).count()], [works, works, 4, 4], `the card in the state ${reason}`);
+  }
+  // a stock can be removed during a fault
+  Object.assign(fake, { state: SILENT[0], reason: SILENT[1] });
+  await page.reload();
+  await removeOf(page, 'T').click();
+  await pressIn(leaveDialog(page), 'Remove');
+  await says(pricesOf(page), 'status', 'T is removed.');
+  Object.assign(fake, { state: 'ok', reason: null, instruments: [...stocks, ...FUNDS] });
+  await page.reload();
+  await shows(pricesOf(page), WORKS[2]);
+  assert.equal(await addFunds(page).count(), 0, 'the button stays with all four funds');
+  fake.down = true;
+  await page.reload();
+  await shows(pricesOf(page), 'State unknown. The page tries again every 30 seconds.');
+  assert.equal(await pricesOf(page).getByRole('link').count(), 0);
+}, BOTS_OFF);
+
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
+  await scenario(`the ticker field, the list and both dialogs are readable at a height of ${height} px`, width, async ({ open, context }) => {
+    await prepareAlpaca(context, CONNECTED);
+    const fake = await prepareSources(context, WORKS);
+    const long = 'A company name that is as long as the api stores it and that needs more than one line on each phone, with a last word: end';
+    fake.instruments = [...FUNDS, stockOf('AAPL'), stockOf('BRK.B', long)];
+    const page = await open('/settings#providers');
+    await page.setViewportSize({ width, height });
+    const seen = async (part, dialog) => {
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await fits(page);
+        if (dialog) {
+          const box = await dialog.boundingBox();
+          assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height, `the dialog stands at ${JSON.stringify(box)}`);
+          assert.ok(await dialog.evaluate((el) => el.scrollHeight <= el.clientHeight), 'the dialog scrolls');
+        }
+        await page.screenshot({ path: join(OUT, `settings-ticker-${part}-${width}-${colorScheme}.png`) });
+      }
+    };
+    await tickerField(page).scrollIntoViewIfNeeded();
+    await seen('field');
+    await removeOf(page, 'BRK.B').scrollIntoViewIfNeeded();
+    await seen('list');
+    for (const control of [tickerField(page), removeOf(page, 'BRK.B')]) assert.ok((await control.boundingBox()).height >= 32, 'a control is too low');
+    fake.answers = [(route) => route.fulfill({ json: { asset: { ticker: 'ABC.U', name: long, exchange: 'NYSEARCA' } } })];
+    await findTicker(page, 'ABC.U');
+    await addDialog(page).waitFor();
+    await seen('add', addDialog(page));
+    await page.keyboard.press('Escape');
+    await focusShows(tickerField(page));
+    await removeOf(page, 'BRK.B').press('Enter');
+    await leaveDialog(page).waitFor();
+    await seen('remove', leaveDialog(page));
+    await page.keyboard.press('Escape');
+    await focusShows(removeOf(page, 'BRK.B'));
+    // WebKit scrolls to a focused control in a later task, and here the dialog opens before that
+    await removeOf(page, 'BRK.B').evaluate((el) => { el.blur(); scrollTo(0, 0); el.focus(); el.click(); });
+    await leaveDialog(page).waitFor();
+    await page.keyboard.press('Escape');
+    await focusShows(removeOf(page, 'BRK.B'));
+    // the result of the last row of the list is on the screen
+    fake.answers = [refuses(500, undefined, 'internal error')];
+    await removeOf(page, 'BRK.B').press('Enter');
+    await pressIn(leaveDialog(page), 'Remove');
+    await says(pricesOf(page), 'alert', 'The answer was lost.');
+    await focusShows(pricesOf(page).getByText(WORKS[2], { exact: true }));
+    const resultShows = async (text) => {
+      const result = await pricesOf(page).getByText(text).boundingBox();
+      assert.ok(result.y >= 0 && result.y + result.height <= height, `the result stands at ${JSON.stringify(result)}`);
+      return result;
+    };
+    await resultShows('The answer was lost.');
+    await seen('result');
+    // the results of "Find" and "Add" are on the screen, also when the field stands at its lower edge
+    const fieldLow = () => tickerField(page).evaluate((el) => el.scrollIntoView({ block: 'end' }));
+    const unknown = 'Alpaca does not know this ticker. Check the spelling. Some tickers with a dot cannot be added.';
+    fake.answers = [refuses(404, 'unknown_ticker', unknown)];
+    await tickerField(page).fill('ZZZZZ');
+    await fieldLow();
+    await tickerField(page).press('Enter');
+    await says(pricesOf(page), 'alert', unknown);
+    const refusal = await resultShows(unknown);
+    assert.ok(refusal.y < (await pricesOf(page).getByText(ADDED, { exact: true }).boundingBox()).y, 'the refusal stands below the line of the list');
+    await seen('refused');
+    await findTicker(page, 'F');
+    await addDialog(page).waitFor();
+    await fieldLow();
+    await pressIn(addDialog(page), 'Add');
+    await says(pricesOf(page), 'status', 'F is added.');
+    await resultShows('F is added.');
+    await seen('added');
+  });
+}
 
 await scenario('a tile asks no more for a timeframe that its market does not have', 390, async ({ open, context }) => {
   const fund = { open: true };
