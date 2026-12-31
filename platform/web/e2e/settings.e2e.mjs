@@ -2619,7 +2619,7 @@ const NO_KEY = ['off', 'no_key', 'No Alpaca key is connected.'];
 const REFUSED = ['fault', 'key_refused', 'Alpaca refused the key. Connect a new key of the test account.'];
 const WORKS = ['ok', null, 'Prices of one exchange (IEX), without delay. One exchange shows only a small part of the trades.'];
 const SILENT = ['fault', 'timeout', 'Alpaca gives no usable answer right now. The program tries again within one minute.'];
-const ADDED = 'Charts and prices work now. Signal alerts for these markets are not available yet.';
+const ADDED = 'Charts and prices work now. Signal alerts for these instruments are not available yet.';
 const NO_SIGNALS = 'Signals for this market are not available yet, because the program does not store its bars. The chart and the price work without them.';
 const stockOf = (ticker, name = 'Apple Inc. Common Stock') => ({ symbol: `ALP/${ticker.replace('.', '')}`, name: `${name} (${ticker}, Alpaca, one exchange)`, ticker });
 // The prepared answers of the card "Alpaca prices". add answers a click, and without it the click stores the funds. sent
@@ -3016,8 +3016,8 @@ await scenario('a tile that was hidden during its first read asks again soon aft
 });
 
 const tickerField = (page) => pricesOf(page).getByRole('textbox', { name: 'Ticker', exact: true });
-const addDialog = (page) => page.getByRole('dialog', { name: 'Add this market?', exact: true });
-const leaveDialog = (page) => page.getByRole('dialog', { name: 'Remove this market?', exact: true });
+const addDialog = (page) => page.getByRole('dialog', { name: 'Add this instrument?', exact: true });
+const leaveDialog = (page) => page.getByRole('dialog', { name: 'Remove this instrument?', exact: true });
 const removeOf = (page, ticker) => pricesOf(page).getByRole('button', { name: `Remove ${ticker}`, exact: true });
 const favourites = (page) => page.evaluate(() => localStorage.getItem('ms-desk-favs'));
 const findTicker = async (page, ticker) => { await tickerField(page).fill(ticker); await tickerField(page).press('Enter'); };
@@ -3075,7 +3075,13 @@ await scenario('a stock is added by its ticker with the keyboard, shows on the D
   await removeOf(page, 'BRK.B').press('Enter');
   await leaveDialog(page).getByRole('button', { name: 'Remove', exact: true }).press('Enter');
   await says(card, 'status', 'BRK.B is removed.');
-  await focusShows(card.getByText(WORKS[2], { exact: true }));
+  const state = card.getByText(WORKS[2], { exact: true });
+  await focusShows(state);
+  const ring = (locator) => locator.evaluate((el) => { const { outlineStyle, outlineWidth, outlineOffset, outlineColor } = getComputedStyle(el); return [outlineStyle, outlineWidth, outlineOffset, outlineColor]; });
+  const stateRing = await ring(state);
+  assert.deepEqual(stateRing.slice(0, 3), ['solid', '2px', '2px'], 'the focus ring of the state');
+  await tickerField(page).focus();
+  assert.deepEqual(stateRing, await ring(tickerField(page)), 'the focus ring of the state differs from the one of the field');
   assert.deepEqual(fake.sent, [['DELETE', 'BRK.B']]);
   assert.equal(await removeOf(page, 'BRK.B').count(), 0);
   assert.equal(await favourites(page), '["WTICO/USD","ALP/AAPL"]');
@@ -3097,7 +3103,7 @@ await scenario('a refused ticker shows its reason, and a lost answer shows what 
   const page = await open('/settings#providers');
   const card = pricesOf(page);
   const alert = async (text) => { await says(card, 'alert', text); assert.equal(await card.getByRole('alert').textContent(), text); };
-  const [unknown, later, limit] = ['Alpaca does not know this ticker. Check the spelling. Some tickers with a dot cannot be added.', 'Alpaca gave no usable answer. Try again later.', '16 markets are added already, which is the limit. Remove one of them first.'];
+  const [unknown, later, limit] = ['Alpaca does not know this ticker. Check the spelling. Some tickers with a dot cannot be added.', 'Alpaca gave no usable answer. Try again later.', '16 instruments are added already, which is the limit. Remove one of them first.'];
   fake.answers = [refuses(404, 'unknown_ticker', unknown), refuses(502, 'alpaca_unreachable', later), (route) => route.abort()];
   for (const text of [unknown, later, 'The answer was lost. Press "Find" again.']) {
     await findTicker(page, 'ZZZZZ');
@@ -3107,7 +3113,7 @@ await scenario('a refused ticker shows its reason, and a lost answer shows what 
   }
   await findTicker(page, 'AAPL');
   await addDialog(page).waitFor();
-  fake.answers = [refuses(409, 'market_limit', limit)];
+  fake.answers = [refuses(409, 'instrument_limit', limit)];
   await pressIn(addDialog(page), 'Add');
   await alert(`Not added. ${limit}`);
   assert.equal(await favourites(page), null);
@@ -3212,9 +3218,31 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await pressIn(leaveDialog(page), 'Remove');
     await says(pricesOf(page), 'alert', 'The answer was lost.');
     await focusShows(pricesOf(page).getByText(WORKS[2], { exact: true }));
-    const result = await pricesOf(page).getByRole('alert').boundingBox();
-    assert.ok(result.y >= 0 && result.y + result.height <= height, `the result stands at ${JSON.stringify(result)}`);
+    const resultShows = async (text) => {
+      const result = await pricesOf(page).getByText(text).boundingBox();
+      assert.ok(result.y >= 0 && result.y + result.height <= height, `the result stands at ${JSON.stringify(result)}`);
+      return result;
+    };
+    await resultShows('The answer was lost.');
     await seen('result');
+    // the results of "Find" and "Add" are on the screen, also when the field stands at its lower edge
+    const fieldLow = () => tickerField(page).evaluate((el) => el.scrollIntoView({ block: 'end' }));
+    const unknown = 'Alpaca does not know this ticker. Check the spelling. Some tickers with a dot cannot be added.';
+    fake.answers = [refuses(404, 'unknown_ticker', unknown)];
+    await tickerField(page).fill('ZZZZZ');
+    await fieldLow();
+    await tickerField(page).press('Enter');
+    await says(pricesOf(page), 'alert', unknown);
+    const refusal = await resultShows(unknown);
+    assert.ok(refusal.y < (await pricesOf(page).getByText(ADDED, { exact: true }).boundingBox()).y, 'the refusal stands below the line of the list');
+    await seen('refused');
+    await findTicker(page, 'F');
+    await addDialog(page).waitFor();
+    await fieldLow();
+    await pressIn(addDialog(page), 'Add');
+    await says(pricesOf(page), 'status', 'F is added.');
+    await resultShows('F is added.');
+    await seen('added');
   });
 }
 

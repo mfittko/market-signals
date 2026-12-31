@@ -229,8 +229,8 @@ func (f *Feeds) Alpaca() *AlpacaSource {
 const alpacaMarkets = 16
 
 var (
-	ErrSymbolTaken = errors.New("The symbol of this ticker belongs to the market")
-	ErrMarketLimit = fmt.Errorf("%d markets are added already, which is the limit. Remove one of them first.", alpacaMarkets)
+	ErrSymbolTaken = errors.New("The symbol of this ticker belongs to the instrument")
+	ErrMarketLimit = fmt.Errorf("%d instruments are added already, which is the limit. Remove one of them first.", alpacaMarkets)
 )
 
 // AlpacaMarketExists reports whether the market of ticker is stored. For another one it returns ErrSymbolTaken or
@@ -243,7 +243,7 @@ func AlpacaMarketExists(ctx context.Context, q interface {
 	case err == nil && owner == ticker:
 		return true, nil
 	case err == nil:
-		return false, fmt.Errorf("%w %s. Remove that market first.", ErrSymbolTaken, owner)
+		return false, fmt.Errorf("%w %s. Remove that instrument first.", ErrSymbolTaken, owner)
 	case !errors.Is(err, sql.ErrNoRows):
 		return false, err
 	case slices.Contains(alpacaTickers, ticker):

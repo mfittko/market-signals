@@ -49,6 +49,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
   const reads = useRef(0); // only the newest read counts
   const line = useRef<HTMLParagraphElement>(null); // the state, which takes the focus when a control goes away
   const field = useRef<HTMLInputElement>(null);
+  const result = useRef<HTMLParagraphElement>(null); // the message of note
   const [confirm, remove] = [useRef<HTMLDialogElement>(null), useRef<HTMLDialogElement>(null)];
   const read = useCallback(async (repeated = false) => {
     const n = ++reads.current;
@@ -70,7 +71,10 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     const t = setInterval(() => { if (document.visibilityState === 'visible') void read(true); }, RETRY_MS);
     return () => clearInterval(t);
   }, [retry, read]);
-  useLayoutEffect(() => { if (note && document.activeElement === document.body) line.current?.focus(); }, [note]);
+  useLayoutEffect(() => {
+    if (note && document.activeElement === document.body) line.current?.focus();
+    result.current?.scrollIntoView({ block: 'nearest' }); // on a low screen it can stand below the edge
+  }, [note]);
 
   const addFunds = async () => {
     if (busy) return;
@@ -136,7 +140,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
   return (
     <div role="group" aria-label="Alpaca prices">
       <Card title="Alpaca prices">
-        <p ref={line} tabIndex={-1}>{source === undefined ? 'Reading the state…' : source === null ? 'State unknown. The page tries again every 30 seconds.' : sentence(source)}</p>
+        <p ref={line} tabIndex={-1} className="source-state">{source === undefined ? 'Reading the state…' : source === null ? 'State unknown. The page tries again every 30 seconds.' : sentence(source)}</p>
         {works && FIRST_FUNDS.some((ticker) => !markets.some((m) => m.ticker === ticker)) && <p><button type="button" onClick={() => void addFunds()}>{busy === 'funds' ? 'Adding…' : 'Add first funds'}</button></p>}
         {works && (
           <form className="form source-find" onSubmit={(e) => void find(e)}>
@@ -144,11 +148,11 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
             <button type="submit">{busy === 'find' ? 'Searching…' : 'Find'}</button>
           </form>
         )}
+        <div role="alert">{note && !note.ok && <p ref={result} className="msg err">{note.text}</p>}</div>
         <div role="status">
-          {note?.ok && <p className="msg ok">{note.text}</p>}
-          {works && markets.length > 0 && <p>Charts and prices work now. Signal alerts for these markets are not available yet.</p>}
+          {note?.ok && <p ref={result} className="msg ok">{note.text}</p>}
+          {works && markets.length > 0 && <p>Charts and prices work now. Signal alerts for these instruments are not available yet.</p>}
         </div>
-        <div role="alert">{note && !note.ok && <p className="msg err">{note.text}</p>}</div>
         {markets.length > 0 && <ul className="source-funds">{markets.map((m) => (
           <li key={m.symbol}>
             <Link href={`/instruments/${slugOf(m.symbol)}`}>{m.name}</Link>
@@ -160,11 +164,11 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
             }}>Remove</button>
           </li>))}</ul>}
       </Card>
-      <ConfirmDialog ref={confirm} title="Add this market?" confirmLabel="Add" busy={!!busy} onConfirm={() => { if (asset) void change(asset.ticker, true, () => post({ ticker: asset.ticker, confirm: true })); }}
+      <ConfirmDialog ref={confirm} title="Add this instrument?" confirmLabel="Add" busy={!!busy} onConfirm={() => { if (asset) void change(asset.ticker, true, () => post({ ticker: asset.ticker, confirm: true })); }}
         fields={<dl className="kv">{Object.entries({ Ticker: asset?.ticker, Name: asset?.name, Exchange: asset?.exchange }).map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>}>
         You get its chart and its price. Signals and orders are not available for it.
       </ConfirmDialog>
-      <ConfirmDialog ref={remove} title="Remove this market?" confirmLabel="Remove" busy={!!busy}
+      <ConfirmDialog ref={remove} title="Remove this instrument?" confirmLabel="Remove" busy={!!busy}
         onConfirm={() => { if (leaving) void change(leaving.ticker, false, () => api(`/sources/alpaca/instruments/${encodeURIComponent(leaving.ticker)}`, { method: 'DELETE', signal: AbortSignal.timeout(LIMIT_MS) })); }}>
         {leaving?.name}: its page, its chart and its price go away. You can add it again at any time.
       </ConfirmDialog>

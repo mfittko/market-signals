@@ -242,9 +242,9 @@ func TestEachRefusalNamesItsRecovery(t *testing.T) {
 		{name: "unknown", asset: "404 " + dataText, code: "404 unknown_ticker", recovery: "Check the spelling. Some tickers with a dot cannot be added."},
 		{name: "not supported", asset: `200 {"class":"crypto","exchange":"` + dataText + `","symbol":"AAPL","name":"` + dataText + `","status":"active"}`,
 			code: "422 ticker_not_supported", recovery: "Choose an active US stock or fund of an exchange."},
-		{name: "exists", before: func(t *testing.T, d *sql.DB) { storedStock(t, d, "AAPL", "stock") }, confirm: []bool{false}, code: "409 market_exists", recovery: "Open it in the list."},
-		{name: "taken", ticker: "ABCU", before: func(t *testing.T, d *sql.DB) { storedStock(t, d, "ABC.U", "stock") }, code: "409 symbol_taken", recovery: "ABC.U. Remove that market first."},
-		{name: "limit", before: func(t *testing.T, d *sql.DB) { storeStocks(t, d, 16) }, code: "409 market_limit", recovery: "Remove one of them first."},
+		{name: "exists", before: func(t *testing.T, d *sql.DB) { storedStock(t, d, "AAPL", "stock") }, confirm: []bool{false}, code: "409 instrument_exists", recovery: "This instrument exists already. Open it in the list."},
+		{name: "taken", ticker: "ABCU", before: func(t *testing.T, d *sql.DB) { storedStock(t, d, "ABC.U", "stock") }, code: "409 symbol_taken", recovery: "The symbol of this ticker belongs to the instrument ABC.U. Remove that instrument first."},
+		{name: "limit", before: func(t *testing.T, d *sql.DB) { storeStocks(t, d, 16) }, code: "409 instrument_limit", recovery: "16 instruments are added already, which is the limit. Remove one of them first."},
 		{name: "no account", before: func(t *testing.T, d *sql.DB) {
 			if _, _, err := settings.Write(t.Context(), d, settings.FromOperator, map[string]any{settings.AlpacaKeyID: nil, settings.AlpacaSecret: nil, settings.AlpacaAccount: nil}, nil); err != nil {
 				t.Fatal(err)
@@ -306,10 +306,10 @@ func TestTheLimitOfAddedMarketsHoldsForTwoRequestsAtOnce(t *testing.T) {
 	}
 	done.Wait()
 	n.during = nil
-	if slices.Sort(codes); !slices.Equal(codes, []string{"200", "409 market_limit"}) || strings.Count(storedFunds(t, d), "ALP/") != 16 {
+	if slices.Sort(codes); !slices.Equal(codes, []string{"200", "409 instrument_limit"}) || strings.Count(storedFunds(t, d), "ALP/") != 16 {
 		t.Errorf("%q, stored %s", codes, storedFunds(t, d))
 	}
-	want(t, s, "POST", addRoute, addBody("F", false), "409 market_limit")
+	want(t, s, "POST", addRoute, addBody("F", false), "409 instrument_limit")
 	want(t, s, "POST", addRoute, addBody("SPY", true), "200")
 	want(t, s, "POST", "/api/v1/sources/alpaca/first-instruments", "", "200")
 	if got := strings.Count(storedFunds(t, d), "ALP/"); got != 20 {
@@ -469,7 +469,7 @@ func TestAnExistingMarketOfAnotherKindStaysAsItIs(t *testing.T) {
 	connectStocks(t, d)
 	storedStock(t, d, "AAPL", "etf")
 	s := stockServer(d, n, io.Discard)
-	want(t, s, "POST", addRoute, addBody("AAPL", false), "409 market_exists")
+	want(t, s, "POST", addRoute, addBody("AAPL", false), "409 instrument_exists")
 	want(t, s, "POST", addRoute, addBody("AAPL", true), "200")
 	if got := storedFunds(t, d); got != "ALP/AAPL alpaca AAPL etf Stored AAPL" {
 		t.Errorf("stored %s", got)

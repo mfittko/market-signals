@@ -100,7 +100,7 @@ func (s *Server) answerInstruments(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	errMarketExists = errors.New("This market exists already. Open it in the list.")
+	errMarketExists = errors.New("This instrument exists already. Open it in the list.")
 	errNotConnected = errors.New("No test account is connected. Connect a test account first.")
 )
 
@@ -113,9 +113,9 @@ var tickerRefusals = []struct {
 	{alpaca.ErrInvalidTicker, http.StatusBadRequest, "invalid_ticker"},
 	{alpaca.ErrUnknownTicker, http.StatusNotFound, "unknown_ticker"},
 	{alpaca.ErrNotSupported, http.StatusUnprocessableEntity, "ticker_not_supported"},
-	{errMarketExists, http.StatusConflict, "market_exists"},
+	{errMarketExists, http.StatusConflict, "instrument_exists"},
 	{marketdata.ErrSymbolTaken, http.StatusConflict, "symbol_taken"},
-	{marketdata.ErrMarketLimit, http.StatusConflict, "market_limit"},
+	{marketdata.ErrMarketLimit, http.StatusConflict, "instrument_limit"},
 	{errNotConnected, http.StatusConflict, "alpaca_not_connected"},
 	{alpaca.ErrKeyRefused, http.StatusUnprocessableEntity, "alpaca_key_refused"},
 	{alpaca.ErrTooManyRequests, http.StatusBadGateway, "alpaca_unreachable"},
