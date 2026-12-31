@@ -1,4 +1,4 @@
-// Moves the forming (last, incomplete) candle to the near-live mid. Finished candles stay as the engine sent them.
+// Moves the forming (last, incomplete) candle to the latest live price. Finished candles stay as the engine sent them.
 // Only a quote inside the forming bar moves it. A quote from before the bar's start belongs to the previous bar, and one
 // from after its end belongs to the next bar, which the live candle data has not delivered yet: both are left out, so every
 // bar keeps its own high, low and close. The bar length comes from the granularity (gaps between bars vary).
