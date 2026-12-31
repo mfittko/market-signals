@@ -124,7 +124,7 @@ async function startStack(goSettings) {
   return stack;
 }
 
-const OANDA_OK = { id: 'oanda', name: 'OANDA', state: 'ok', checkedAt: '2026-12-31T14:05:06.123456789Z', failing: [], stale: [], instruments: 18 };
+const OANDA_OK = { id: 'oanda', name: 'OANDA', state: 'ok', checkedAt: '2026-12-31T14:05:06.123456789Z', failing: [], stale: [], instruments: 18, instrumentUses: [] };
 
 const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 let failed = 0;
@@ -1015,7 +1015,7 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   await botBox(page, 'XAU/USD H1').click();
   await botBox(page, 'BTC/USD M5').click();
   release();
-  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per market", then repeat your change\. A pair without a box there cannot be added on this page\.$/);
+  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per market", then repeat your change\. A pair without a box there cannot be added on this page\. If the instrument is hidden, show it first under Providers, OANDA prices, then reload the page\.$/);
   for (const [tab, region] of [['Alerts', gateOf(page)], ['Filter', filter], ['Models', llm]]) {
     await tabNamed(page, tab).click();
     await says(region, 'status', 'Saved.');
@@ -2865,7 +2865,7 @@ const prepareCandles = async (context, slug, fund) => {
 };
 const prepareDesk = async (context, funds) => {
   await context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: {
-    instruments: funds.map((fund) => ({ market: 'funds', granularities: [], live: false, stale: false, signals: 0, trades: 0, wins: 0, realized: 0, agents: [], ...fund })) } }));
+    realized: 0, trades: 0, wins: 0, instruments: funds.map((fund) => ({ market: 'funds', granularities: [], live: false, stale: false, signals: 0, trades: 0, wins: 0, realized: 0, agents: [], ...fund })) } }));
   // the test api reaches no price provider, so its own health answer names a feed fault as soon as its first sweep ends
   await context.route('**/api/v1/health', (route) => route.fulfill({ json: { ok: true, mode: 'shadow', degraded: [], halted: false, bots: [] } }));
 };
@@ -3260,6 +3260,157 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]
       if (part === 'all-fail') console.log(`     with ${ALL_FAIL.length} failing pairs, the card is ${Math.round(box.height)} px high at ${width} by ${height}`); // its height has no limit
       else assert.ok(box.height <= height, 'the card is higher than the screen');
     }
+  }, GO_SETTINGS, IN_UTC);
+}
+
+const HIDDEN_NOTE = 'A hidden instrument is left out of the Desk and the lists. Its history stays.';
+const shownBox = (page, name) => oandaOf(page).getByRole('checkbox', { name, exact: true });
+const belowNav = (item) => item.evaluate((el) => scrollTo(0, el.getBoundingClientRect().top + scrollY - document.querySelector('.nav').getBoundingClientRect().height - 8));
+const uncovered = (item) => item.evaluate((el) => { const q = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2)); });
+// By keyboard, because the first state of the source moves this line down, and a click between press and release then misses it.
+const openChoice = async (page) => {
+  const line = oandaOf(page).locator('summary');
+  await line.waitFor(); // a hidden tab takes no focus
+  await line.press('Enter');
+  await shows(oandaOf(page), HIDDEN_NOTE);
+};
+
+await scenario('the operator hides an instrument without a use on the Desk and in the lists, and shows it again', 390, async ({ stack, open, context }) => {
+  await context.unroute('**/api/v1/sources/oanda'); // the choice needs the uses of the real api
+  const { instrumentUses } = await stack.call('GET', '/sources/oanda');
+  const [wti, bitcoin, smoke] = ['WTICO/USD', 'BTC/USD', 'SMOKE/TEST'].map((symbol) => instrumentUses.find((i) => i.symbol === symbol).name);
+  const page = await open('/settings#providers');
+  const card = oandaOf(page);
+  await openChoice(page);
+  await shownBox(page, wti).and(page.locator(':checked:disabled')).waitFor();
+  await shows(card, 'Paper bot M5: Switch the bot off, then stop watching the pair.');
+  await shows(card, 'Watched pair M5: Stop watching the pair.');
+  await shows(card, 'Watched pair H1: Stop watching the pair.');
+
+  const box = shownBox(page, bitcoin);
+  const tile = (desk, name) => desk.locator('a.card.inst').filter({ hasText: name });
+  for (const on of [false, true]) {
+    await box.focus();
+    await page.keyboard.press('Space');
+    await says(card, 'status', `Saved. ${bitcoin} is ${on ? 'shown' : 'hidden'}.`);
+    await ticked(box, on);
+    assert.ok(await focused(box), 'the checkbox keeps the focus after a save');
+    assert.deepEqual((await stack.stored()).settings.oandaHidden, on ? [] : ['BTC/USD']);
+    const desk = await open('/');
+    await desk.getByRole('checkbox', { name: /^Only with a bot or agent/ }).uncheck();
+    await tile(desk, smoke).waitFor(); // like Bitcoin, it has no bot that is on
+    assert.equal(await tile(desk, bitcoin).count(), on ? 1 : 0, 'the Desk');
+    const lists = await open('/settings#alerts');
+    await lists.getByRole('checkbox', { name: 'WTICO/USD M5 alerts', exact: true }).waitFor();
+    await lists.getByRole('checkbox', { name: 'SMOKE/TEST M5 alerts', exact: true }).waitFor();
+    assert.equal(await lists.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).count(), on ? 1 : 0, 'the list of the signal alerts');
+    await tabNamed(lists, 'Bots').click();
+    await cardOf(lists).locator('option', { hasText: 'SMOKE/TEST' }).waitFor({ state: 'attached' });
+    assert.equal(await cardOf(lists).locator('option', { hasText: 'BTC/USD' }).count(), on ? 1 : 0, 'the list of the bots');
+  }
+
+  // a position that opened after the last read: the api refuses, and the next read shows the use
+  stack.holdPosition('SMOKE/TEST', 'M5');
+  await shownBox(page, smoke).click();
+  await says(card, 'alert', 'Not saved. An instrument in use cannot be hidden. SMOKE/TEST, Open paper position M5: Wait until its stop or target closes it.');
+  await ticked(shownBox(page, smoke), true);
+  assert.deepEqual((await stack.stored()).settings.oandaHidden, []);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await shownBox(page, smoke).and(page.locator(':checked:disabled')).waitFor();
+  await shows(card, 'Open paper position M5: Wait until its stop or target closes it.');
+
+  // a change in another card is seen at once
+  await tabNamed(page, 'Alerts').click();
+  await page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).click();
+  await says(page.getByRole('group', { name: 'Signal alerts per market', exact: true }), 'status', 'Signal alerts for BTC/USD M5 are on.');
+  await tabNamed(page, 'Providers').click();
+  await box.and(page.locator(':checked:disabled')).waitFor();
+});
+
+const [WAIT, UNWATCH] = ['Wait until its stop or target closes it.', 'Stop watching the pair.'];
+const USES = [
+  ['BCO/USD', 'Brent Oil', [['Default pair M5', 'Watch another pair first.']]],
+  ['WTICO/USD', 'WTI Oil', [['Open paper position M5', WAIT], ['Paper bot M5', 'Switch the bot off, then stop watching the pair.'], ['Watched pair M5', UNWATCH]]],
+  ['XAU/USD', 'Gold', [['Open agent position H1', WAIT], ['Alert rule M15', 'Delete the rule or wait until it expires.'], ['Agent Gold trend with the news of the day', 'Switch the agent off.']]],
+  ['BTC/USD', 'Bitcoin', []],
+  ...ALL_FAIL.slice(4, 16).map(({ name }) => [name, name, []]),
+].map(([symbol, name, uses]) => ({ symbol, name, uses: uses.map(([use, recovery]) => ({ symbol, use, recovery })) }));
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
+  await scenario(`the list of the OANDA instruments names each use at a height of ${height} px`, width, async ({ open, context }) => {
+    const fake = await prepareOanda(context, { instruments: USES.length, instrumentUses: USES });
+    const page = await open('/settings#providers');
+    await page.setViewportSize({ width, height });
+    const card = oandaOf(page);
+    await openChoice(page);
+    for (const { name, uses } of USES) {
+      await shownBox(page, name).and(page.locator(uses.length ? ':checked:disabled' : name === 'Bitcoin' ? ':not(:checked):enabled' : ':checked:enabled')).waitFor();
+      const row = card.getByRole('listitem').filter({ has: page.getByRole('checkbox', { name, exact: true }) });
+      for (const { use, recovery } of uses) await shows(row, `${use}: ${recovery}`);
+    }
+    await belowNav(card.getByText('Choose instruments'));
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      await fits(page);
+      await page.screenshot({ path: join(OUT, `settings-oanda-choice-${width}-${colorScheme}.png`) });
+    }
+    fake.answer = undefined;
+    await page.clock.fastForward(31_000);
+    await shows(card, OANDA_LOST);
+    assert.equal(await card.getByRole('checkbox').count(), 0, 'old uses stay after a failed read');
+  }, { ...GO_SETTINGS, oandaHidden: ['BTC/USD'] }, IN_UTC);
+}
+
+for (const [width, height] of [[390, 844], [844, 340]]) {
+  await scenario(`a tick at the top of the OANDA list shows its message without a scroll at a height of ${height} px`, width, async ({ stack, open, context }) => {
+    const long = [...USES, ...USES.slice(4).map((i) => ({ ...i, symbol: `${i.symbol} 2`, name: `${i.name} 2` }))]; // its end stays below the window
+    await prepareOanda(context, { instruments: long.length, instrumentUses: long });
+    const page = await open('/settings#providers');
+    await page.setViewportSize({ width, height });
+    const card = oandaOf(page);
+    await openChoice(page);
+    const box = shownBox(page, 'Bitcoin');
+    await belowNav(box);
+    const place = () => card.evaluate((el) => ({ scroll: scrollY, below: el.getBoundingClientRect().bottom - innerHeight }));
+    const before = await place();
+    assert.ok(before.below > 0, 'the end of the list is on the screen, so this check proves nothing');
+    const bubble = await page.getByRole('button', { name: 'Copilot', exact: true }).boundingBox();
+    const seen = async (part, ...items) => {
+      assert.equal((await place()).scroll, before.scroll, `the page scrolls at ${part}`);
+      for (const item of items) {
+        const r = await item.boundingBox();
+        assert.ok(r.y >= 0 && r.y + r.height <= height, `${part}: an item of the message stands at ${JSON.stringify(r)}`);
+        assert.ok(r.x + r.width <= bubble.x || r.y + r.height <= bubble.y, `${part}: the button of the copilot covers an item of the message at ${JSON.stringify(r)}`);
+        assert.ok(await uncovered(item),`${part}: another item covers the message`);
+      }
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await fits(page);
+        await page.screenshot({ path: join(OUT, `settings-oanda-${part}-${width}-${colorScheme}.png`) });
+      }
+    };
+    await box.click();
+    await says(card, 'status', 'Saved. Bitcoin is hidden.');
+    await seen('saved', card.getByRole('status').locator('p'));
+
+    // each checkbox that gets the focus by keyboard stands above the message
+    for (const { name } of long.slice(4)) {
+      await page.keyboard.press(TAB);
+      const next = shownBox(page, name);
+      assert.ok(await focused(next), `${name} has no focus`);
+      assert.ok(await uncovered(next),`the message covers ${name}`);
+    }
+    await page.evaluate((y) => scrollTo(0, y), before.scroll);
+
+    const { revision } = await stack.stored();
+    await stack.call('PATCH', '/settings', { freshBars: 5, baseRevision: revision }); // another client
+    await box.click();
+    await says(card, 'alert', 'Not saved. Another tab or client changed the settings.');
+    const reload = card.getByRole('button', { name: 'Reload', exact: true });
+    assert.ok(await focused(reload), 'Reload has no focus');
+    await seen('conflict', card.getByRole('alert').locator('p'), reload);
+    await reload.click();
+    await says(card, 'status', 'Settings reloaded.');
+    await seen('reloaded', card.getByRole('status').locator('p'));
   }, GO_SETTINGS, IN_UTC);
 }
 

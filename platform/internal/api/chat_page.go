@@ -321,6 +321,10 @@ func (s *Server) systemPage(ctx context.Context, desk bool) (json.RawMessage, er
 	}
 	lists := map[string]pageList{"faults": {faults, len(faults)}, "bots": {botList, len(botList)}}
 	if desk {
+		hidden, err := settings.Hidden(ctx, s.st.DB, snap.Values)
+		if err != nil {
+			return nil, err
+		}
 		instruments := []map[string]any{}
 		rows, err := s.st.DB.QueryContext(ctx, "SELECT symbol, name FROM instruments ORDER BY symbol")
 		if err != nil {
@@ -332,7 +336,9 @@ func (s *Server) systemPage(ctx context.Context, desk bool) (json.RawMessage, er
 			if err := rows.Scan(&symbol, &name); err != nil {
 				return nil, err
 			}
-			instruments = append(instruments, map[string]any{"symbol": cutText(symbol, nameLimit), "name": cutText(name, nameLimit)})
+			if !slices.Contains(hidden, symbol) {
+				instruments = append(instruments, map[string]any{"symbol": cutText(symbol, nameLimit), "name": cutText(name, nameLimit)})
+			}
 		}
 		if err := rows.Err(); err != nil {
 			return nil, err

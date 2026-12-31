@@ -118,6 +118,7 @@ const LOST_AFTER_MS = 5000, READ_LIMIT_MS = 4000; // the limit ends each read be
 
 export default function Desk() {
   const [rows, setRows] = useState<DeskRow[] | null>(null);
+  const [closed, setClosed] = useState({ realized: 0, trades: 0, wins: 0 });
   const [error, setError] = useState<string | null>(null);
   const [market, setMarket] = useState('all');
   const [active, setActive] = useState(true);
@@ -184,7 +185,7 @@ export default function Desk() {
 
   useEffect(() => {
     let dead = false;
-    api('/desk', undefined, deskSchema).then((d) => { if (!dead) { setRows(d.instruments); setError(null); } })
+    api('/desk', undefined, deskSchema).then((d) => { if (!dead) { setRows(d.instruments); setClosed(d); setError(null); } })
       .catch((e) => { if (!dead) setError(e instanceof ContractError ? e.message : `Cannot reach the control plane: ${e instanceof Error ? e.message : String(e)}`); });
     return () => { dead = true; };
   }, [tick, minute]);
@@ -214,9 +215,6 @@ export default function Desk() {
   const favRows = favs.map((s) => (rows ?? []).find((r) => r.symbol === s)).filter((r): r is DeskRow => !!r && found(r));
   const shown = (rows ?? []).filter((r) => !favs.includes(r.symbol) && (query ? found(r) : (market === 'all' || r.market === market) && (!active || isActive(r))));
   shown.sort((a, b) => Number(!!pausedGran(b.symbol)) - Number(!!pausedGran(a.symbol)));
-  const total = (rows ?? []).reduce((s, r) => s + r.realized, 0);
-  const trades = (rows ?? []).reduce((s, r) => s + r.trades, 0);
-  const wins = (rows ?? []).reduce((s, r) => s + r.wins, 0);
 
   const href = (r: DeskRow) => { const paused = pausedGran(r.symbol); return `/instruments/${r.slug}${paused ? `?granularity=${encodeURIComponent(paused)}` : ''}`; };
   // shortcut: in a tile it is a button inside the card link; preventDefault keeps the click from navigating. Split the card into link + actions if more buttons arrive.
@@ -294,7 +292,7 @@ export default function Desk() {
   return (
     <main className="wrap low-top desk-page">
       <div className="top"><div className="left"><h1>Desk</h1>{(mode || health !== undefined) && <ModeChip mode={mode} />}
-        {rows && trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={total >= 0 ? 'good-t' : 'bad-t'}>{money(total)}</span><span className="won"> · {wins} of {trades} trades won</span></Link>}</div>
+        {rows && closed.trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={closed.realized >= 0 ? 'good-t' : 'bad-t'}>{money(closed.realized)}</span><span className="won"> · {closed.wins} of {closed.trades} trades won</span></Link>}</div>
         <div className="left finder">
           {/* the search is no typed text of the page, so its input event stays away from the copilot */}
           {rows && <input ref={box} type="text" className="find" placeholder="Find an instrument" aria-label="Find an instrument" autoComplete="off" autoCorrect="off" value={text}

@@ -51,7 +51,7 @@
   {
     "name": "coverage",
     "title": "Missed decisions",
-    "shows": "The bars of a cycle schedule that have a decision and the bars that missed it."
+    "shows": "The bars of a cycle schedule with and without a decision."
   },
   {
     "name": "alerts",
@@ -67,12 +67,12 @@
   {
     "name": "catalogue",
     "title": "Catalogue",
-    "shows": "Examples of the buttons, fields, tables and messages of the console."
+    "shows": "Examples of the parts of the console."
   },
   {
     "name": "settings",
     "title": "Settings",
-    "shows": "Tab Bots: the paper bots. Tab Alerts: the signal alerts per market and notifications. Tab Models: the model for the chat, the signal filter and the bots, the prediction model, and the key for voice. Tab Providers: Alpaca test account, fund and OANDA prices. Tab Filter: the signal filter and news. Tab Theme: design and colours. No page of the console shows or activates the drafts of save_gate_prompt.",
+    "shows": "Tab Bots: the paper bots. Tab Alerts: the signal alerts per market and notifications. Tab Models: the model for the chat, the signal filter and the bots, the prediction model, and the key for voice. Tab Providers: Alpaca test account, fund and OANDA prices, and the OANDA instruments that the Desk shows. Tab Filter: the signal filter and news. Tab Theme: design and colours. No page of the console shows or activates the drafts of save_gate_prompt.",
     "values": { "Tab": ["Bots", "Alerts", "Models", "Providers", "Filter", "Theme"], "Show source footnotes on breaking news": ["on", "off"] },
     "filters": ["Tab"],
     "forms": [

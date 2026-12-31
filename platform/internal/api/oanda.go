@@ -7,22 +7,38 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 // oandaSweepAge is the age above which a sweep is too old, for getOandaSource and for degradedConditions.
 const oandaSweepAge = 5 * time.Minute
 
-// getOandaSource answers the result of the candle keeper's newest sweep for the instruments of OANDA. It sends no
-// request to a provider, so it never waits for one.
+// getOandaSource answers the result of the candle keeper's newest sweep for the instruments of OANDA, and the uses of each
+// instrument. It sends no request to a provider, so it never waits for one.
 func (s *Server) getOandaSource(w http.ResponseWriter, r *http.Request) {
 	list, err := s.sourceInstruments(r.Context(), marketdata.SourceOanda)
 	if err != nil {
 		s.fail500(w, err)
 		return
 	}
-	names := map[string]string{}
+	snap, err := settings.Load(r.Context(), s.st.DB)
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	uses, err := settings.Uses(r.Context(), s.st.DB, snap.Values)
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	type used struct {
+		sourceInstrument
+		Uses []settings.Use `json:"uses"`
+	}
+	names, choice := map[string]string{}, []used{}
 	for _, in := range list {
 		names[in.Symbol] = in.Name
+		choice = append(choice, used{in, append([]settings.Use{}, uses[in.Symbol]...)}) // an empty list, never JSON null
 	}
 	type pair struct {
 		sourceInstrument
@@ -50,5 +66,5 @@ func (s *Server) getOandaSource(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": marketdata.SourceOanda, "name": marketdata.Oanda{}.Info().Name,
-		"state": state, "checkedAt": checkedAt, "failing": failing, "stale": stale, "instruments": len(list)})
+		"state": state, "checkedAt": checkedAt, "failing": failing, "stale": stale, "instruments": len(list), "instrumentUses": choice})
 }
