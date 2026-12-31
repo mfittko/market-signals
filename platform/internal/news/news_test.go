@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -126,22 +127,48 @@ func TestEscalatesMatchesNode(t *testing.T) {
 	}
 }
 
-// sources points every source at one test server, which passes the source name (the path) to h.
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// sources answers every source from h without a network, so it also works on the clock of synctest. h gets the source
+// name (the path).
 func sources(t *testing.T, h func(source string, w http.ResponseWriter, r *http.Request)) *Sources {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h(strings.TrimPrefix(r.URL.Path, "/"), w, r)
-	}))
-	t.Cleanup(srv.Close)
-	return &Sources{Client: srv.Client(), Log: slog.New(slog.DiscardHandler), GoogleNews: srv.URL + "/google-news",
-		GDELT: srv.URL + "/gdelt", AlJazeera: srv.URL + "/al-jazeera", OilPrice: srv.URL + "/oilprice", Yahoo: srv.URL + "/yahoo"}
+	client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		w, done := httptest.NewRecorder(), make(chan struct{})
+		go func() { defer close(done); h(strings.TrimPrefix(r.URL.Path, "/"), w, r) }()
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
+		return w.Result(), nil
+	})}
+	const url = "http://news.test"
+	return &Sources{Client: client, Log: slog.New(slog.DiscardHandler), GoogleNews: url + "/google-news",
+		GDELT: url + "/gdelt", AlJazeera: url + "/al-jazeera", OilPrice: url + "/oilprice", Yahoo: url + "/yahoo"}
+}
+
+func fetchAll(s *Sources, q Query, timeout time.Duration, gdelt *Throttle) []Item {
+	items, _ := s.Fetch(context.Background(), q, nil, timeout, gdelt, func([]Item, map[string]bool) {})
+	return items
 }
 
 func TestFetchMergeMatchesNode(t *testing.T) {
 	for _, m := range loadGolden(t).Merges {
-		s := sources(t, func(source string, w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, m.Bodies[source]) })
-		s.Now = func() time.Time { return m.Now }
-		sameItems(t, m.Name, s.Fetch(context.Background(), Query{Query: "oil", YahooSymbol: "CL=F"}, time.Second, nil), m.Items)
+		synctest.Test(t, func(t *testing.T) {
+			s := sources(t, func(source string, w http.ResponseWriter, r *http.Request) {
+				if source != "gdelt" { // a later GDELT comes after the others, unlike in Node
+					time.Sleep(time.Second)
+				}
+				fmt.Fprint(w, m.Bodies[source])
+			})
+			s.Now = func() time.Time { return m.Now }
+			sameItems(t, m.Name, fetchAll(s, Query{Query: "oil", YahooSymbol: "CL=F"}, sourceTimeout, nil), m.Items)
+		})
 	}
 }
 
@@ -178,7 +205,7 @@ func TestFetchIsolatesFailingAndSlowSources(t *testing.T) {
 
 	timeout := 400 * time.Millisecond
 	start := time.Now()
-	items := s.Fetch(context.Background(), Query{Query: query, YahooSymbol: "^GSPC"}, timeout, nil)
+	items := fetchAll(s, Query{Query: query, YahooSymbol: "^GSPC"}, timeout, nil)
 	if elapsed := time.Since(start); elapsed > timeout+time.Second {
 		t.Errorf("Fetch took %v, want at most the timeout plus a margin", elapsed)
 	}
@@ -192,7 +219,7 @@ func TestFetchIsolatesFailingAndSlowSources(t *testing.T) {
 	}
 	// The query is escaped as Node encodeURIComponent escapes it: a space as %20, parentheses kept.
 	const escaped = "(S%26P%20500%20OR%20oil)"
-	for _, want := range []string{"q=" + escaped + "&hl=en-US&gl=US&ceid=US:en ua=true;",
+	for _, want := range []string{"q=" + escaped + "%20when%3A12h&hl=en-US&gl=US&ceid=US:en ua=true;",
 		"query=" + escaped + "&mode=artlist&format=json&timespan=12h&sort=datedesc accept=application/json;", "yahoo s=%5EGSPC&region=US&lang=en-US;"} {
 		if !strings.Contains(seen(), want) {
 			t.Errorf("requests %q lack %q", seen(), want)
@@ -205,7 +232,7 @@ func TestFetchIsolatesFailingAndSlowSources(t *testing.T) {
 	}
 
 	before := seen()
-	for _, it := range s.Fetch(context.Background(), Query{Query: query}, timeout, nil) {
+	for _, it := range fetchAll(s, Query{Query: query}, timeout, nil) {
 		if it.Source == "yahoo" {
 			t.Error("a query without a Yahoo symbol returned a Yahoo item")
 		}
@@ -216,17 +243,21 @@ func TestFetchIsolatesFailingAndSlowSources(t *testing.T) {
 }
 
 func TestThrottleKeepsGDELTCallsApart(t *testing.T) {
-	clock := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
-	var slept []time.Duration
-	th := &Throttle{Now: func() time.Time { return clock }, Sleep: func(d time.Duration) { slept = append(slept, d); clock = clock.Add(d) }}
-	th.Wait()
-	clock = clock.Add(2 * time.Second)
-	th.Wait()
-	clock = clock.Add(6 * time.Second)
-	th.Wait()
-	if want := []time.Duration{3 * time.Second}; !reflect.DeepEqual(slept, want) {
-		t.Errorf("slept %v, want %v", slept, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		th := new(Throttle)
+		var slept []time.Duration
+		for _, pause := range []time.Duration{0, 2 * time.Second, 6 * time.Second} {
+			time.Sleep(pause)
+			start := time.Now()
+			if err := th.Wait(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			slept = append(slept, time.Since(start))
+		}
+		if want := []time.Duration{0, 3 * time.Second, 0}; !reflect.DeepEqual(slept, want) {
+			t.Errorf("slept %v, want %v", slept, want)
+		}
+	})
 }
 
 func TestGDELTTimeoutStartsAfterTheWait(t *testing.T) {
@@ -234,21 +265,25 @@ func TestGDELTTimeoutStartsAfterTheWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := sources(t, func(source string, w http.ResponseWriter, r *http.Request) {
-		if source != "gdelt" {
-			w.WriteHeader(http.StatusNotFound)
-			return
+	synctest.Test(t, func(t *testing.T) {
+		s := sources(t, func(source string, w http.ResponseWriter, r *http.Request) {
+			if source != "gdelt" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			time.Sleep(12 * time.Second)
+			w.Write(body)
+		})
+		s.Now = func() time.Time { return time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC) }
+		th := new(Throttle)
+		if err := th.Wait(t.Context()); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(200 * time.Millisecond)
-		w.Write(body)
+		// The wait (5 s) plus the reply (12 s) exceed the 15 s timeout; the reply alone does not.
+		if items := fetchAll(s, Query{Query: "oil"}, sourceTimeout, th); len(items) != 2 {
+			t.Errorf("%d items, want the 2 GDELT items", len(items))
+		}
 	})
-	s.Now = func() time.Time { return time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC) }
-	th := &Throttle{Sleep: func(time.Duration) { time.Sleep(300 * time.Millisecond) }}
-	th.Wait()
-	// The wait (300 ms) plus the reply (200 ms) exceed the 400 ms timeout; the reply alone does not.
-	if items := s.Fetch(context.Background(), Query{Query: "oil"}, 400*time.Millisecond, th); len(items) != 2 {
-		t.Errorf("%d items, want the 2 GDELT items", len(items))
-	}
 }
 
 func TestFetchWindowEndsAtTheCall(t *testing.T) {
@@ -263,7 +298,7 @@ func TestFetchWindowEndsAtTheCall(t *testing.T) {
 		}
 	})
 	s.Now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
-	if items := s.Fetch(context.Background(), Query{Query: "oil"}, time.Second, nil); len(items) != 1 {
+	if items := fetchAll(s, Query{Query: "oil"}, time.Second, nil); len(items) != 1 {
 		t.Errorf("%d items, want the item 12 h before the call", len(items))
 	}
 }
@@ -308,7 +343,7 @@ func TestFetchReadsBodiesAsNodeText(t *testing.T) {
 	})
 	s.Now = func() time.Time { return time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC) }
 	var got []string
-	for _, it := range s.Fetch(context.Background(), Query{Query: "oil"}, time.Second, nil) {
+	for _, it := range fetchAll(s, Query{Query: "oil"}, time.Second, nil) {
 		got = append(got, it.Title)
 	}
 	if want := []string{"After a BOM", "Bad " + string(utf8.RuneError) + " bytes"}; !reflect.DeepEqual(got, want) {
@@ -411,7 +446,7 @@ func TestFetchWithoutQueryAsksNoSource(t *testing.T) {
 		mu.Unlock()
 		fmt.Fprint(w, `<rss><item><title>Any</title><link>https://n.example/any</link></item></rss>`)
 	})
-	if items := s.Fetch(context.Background(), Query{YahooSymbol: "CL=F"}, time.Second, nil); items != nil {
+	if items := fetchAll(s, Query{YahooSymbol: "CL=F"}, time.Second, nil); items != nil {
 		t.Errorf("items %+v, want none", items)
 	}
 	mu.Lock()

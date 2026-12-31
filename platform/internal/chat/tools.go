@@ -18,6 +18,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/news"
 	"github.com/mfittko/market-signals/platform/internal/prediction"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/tools"
@@ -32,7 +33,7 @@ type ToolGateway struct {
 	View       Thread
 	Prediction *prediction.Service
 	Articles   func(ctx context.Context, hours, maxItems int) (string, error)
-	Sentinel   func(ctx context.Context, instrument string, hours, maxItems int) ([]byte, error)
+	Sentinel   func(ctx context.Context, instrument string, hours, maxItems int) ([]byte, error) // a news.Feed; it can have more items
 	Archive    func(ctx context.Context) ([]byte, error)
 	Rates      func(ctx context.Context, requestURL string) ([]byte, error)
 	Progress   func(name, state string) error
@@ -108,8 +109,10 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 	defs := []tools.Def{
 		def("fxempire_articles", "Recent FXEmpire news for tracked instruments.",
 			map[string]any{"hours": limit(72, 12), "maxItems": limit(20, 6)}),
-		def("sentinel_news", "Breaking news with escalation flags. Defaults to the instrument of the current chart. Without a chart, name one.",
-			map[string]any{"instrument": text, "hours": limit(72, 12), "maxItems": limit(30, 15)}),
+		def("sentinel_news", "The latest news of free sources and the stored news of the last hours, with escalation flags. Defaults to the instrument of the current chart. Without a chart, name one. "+
+			"missing names each source without a new answer, and leftOut counts the other news of the period.",
+			map[string]any{"instrument": text, "hours": limit(336, 12), "maxItems": limit(30, 15),
+				"about": map[string]string{"type": "string", "description": "At most 10 words of the question, as Hormuz tanker. News with these words come before other older news."}}),
 		def("truthsocial_posts", "Recent Trump Truth Social posts.", map[string]any{"hours": limit(336, 24)}),
 		def("live_rates", "FXEmpire rates for comma-separated instrument slugs in one market.",
 			map[string]any{"market": map[string]any{"type": "string", "enum": rateMarkets()}, "slugs": text}, "market", "slugs"),
@@ -360,23 +363,17 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 		if !domain.InstrumentShape.MatchString(instrument) {
 			return "", refusal{errors.New("name an instrument")}
 		}
-		data, err := g.Sentinel(ctx, instrument, articleLimit(a["hours"], 72, 12), articleLimit(a["maxItems"], 30, 15))
+		maxItems := articleLimit(a["maxItems"], 30, 15)
+		data, err := g.Sentinel(ctx, instrument, articleLimit(a["hours"], 336, 12), maxItems)
 		if err != nil {
 			return "", err
 		}
-		var feed sentinelFeed
+		var feed news.Feed
 		if json.Unmarshal(data, &feed) != nil || feed.Items == nil {
 			return "", errUnavailable
 		}
-		if feed.Meta.NewsAPI != nil {
-			feed.Meta.PrimaryProvider = json.RawMessage("null")
-			if feed.Meta.NewsAPI.RequestMade {
-				feed.Meta.PrimaryProvider = json.RawMessage(`"newsapi-ai"`)
-			}
-		} else {
-			feed.Meta.PrimaryProvider = nil
-		}
-		result = feed
+		about, _ := a["about"].(string)
+		result = feed.Choose(about, maxItems)
 	case "truthsocial_posts":
 		if g.Archive == nil {
 			return "", errUnavailable
@@ -490,71 +487,6 @@ func (g *ToolGateway) openPage(ctx context.Context, a map[string]any) (string, e
 	g.opened, g.View = true, view
 	g.At, g.ID = name, id
 	return string(data), nil
-}
-
-// The persistence feed also carries shadow articles and raw observations.
-// Only public diagnostics belong in the top-level result and its metadata.
-type sentinelDiagnostics struct {
-	NewsAPI            *providerStatus `json:"newsApiAi,omitempty"`
-	GNews              *providerStatus `json:"gnews,omitempty"`
-	ProvidersAttempted []string        `json:"providersAttempted,omitempty"`
-}
-
-type providerStatus struct {
-	Mode          string `json:"mode"`
-	RequestMade   bool   `json:"requestMade"`
-	OK            *bool  `json:"ok"`
-	Status        *int   `json:"status"`
-	Shadow        bool   `json:"shadow"`
-	ItemsReturned int    `json:"itemsReturned"`
-	Authoritative *bool  `json:"authoritative,omitempty"`
-}
-
-type sentinelFeed struct {
-	sentinelDiagnostics
-	Items      []sentinelItem `json:"items"`
-	Escalation bool           `json:"escalation"`
-	AsOf       string         `json:"asOf"`
-	Meta       struct {
-		sentinelDiagnostics
-		Instrument      string          `json:"instrument,omitempty"`
-		Query           string          `json:"query,omitempty"`
-		YahooSymbol     *string         `json:"yahooSymbol"`
-		Hours           int             `json:"hours,omitempty"`
-		NewsAPIMode     string          `json:"newsApiAiMode,omitempty"`
-		NewsAPIEnabled  *bool           `json:"newsApiAiEnabled,omitempty"`
-		GNewsMode       string          `json:"gnewsMode,omitempty"`
-		GNewsEnabled    *bool           `json:"gnewsEnabled,omitempty"`
-		PrimaryProvider json.RawMessage `json:"primaryProvider,omitempty"`
-	} `json:"meta"`
-}
-
-type sentinelItem struct {
-	Provider   string   `json:"provider,omitempty"`
-	Source     string   `json:"source"`
-	Title      string   `json:"title"`
-	TimeISO    *string  `json:"timeIso"`
-	Summary    *string  `json:"summary"`
-	URL        *string  `json:"url"`
-	Tone       *float64 `json:"tone"`
-	Themes     []string `json:"themes"`
-	Escalation bool     `json:"escalation"`
-	*SentinelPaidFields
-}
-
-// SentinelPaidFields are absent on free feeds but include explicit nulls on paid feeds.
-type SentinelPaidFields struct {
-	ProviderItemID *string  `json:"providerItemId"`
-	SourceURI      *string  `json:"sourceUri"`
-	EventURI       *string  `json:"eventUri"`
-	Sentiment      *float64 `json:"sentiment"`
-	IsDuplicate    *bool    `json:"isDuplicate"`
-	Concepts       []struct {
-		URI   string            `json:"uri"`
-		Type  string            `json:"type"`
-		Score float64           `json:"score"`
-		Label map[string]string `json:"label"`
-	} `json:"concepts"`
 }
 
 func (g *ToolGateway) liveRates(ctx context.Context, market, csv string) (string, error) {

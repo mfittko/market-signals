@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,8 +23,11 @@ const (
 	perSource = 10
 	total     = 30
 	window    = 12 * time.Hour
+	overlap   = time.Hour // sources list some articles late
 	gdeltGap  = 5 * time.Second
 	userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+	earlyLimit = 3500 * time.Millisecond // the longest wait of a question
 
 	googleNewsURL = "https://news.google.com/rss/search"
 	gdeltURL      = "https://api.gdeltproject.org/api/v2/doc/doc"
@@ -60,33 +64,24 @@ type Sources struct {
 	GoogleNews, GDELT, AlJazeera, OilPrice, Yahoo string
 }
 
-// Throttle keeps GDELT calls 5 s apart, the GDELT per-address limit; the first call never waits. One Throttle is
-// shared by the fetches of one poll. Now and Sleep nil mean the real clock.
+// Throttle keeps GDELT calls 5 s apart, the GDELT per-address limit; the first call never waits.
 type Throttle struct {
-	Now   func() time.Time
-	Sleep func(time.Duration)
-
 	mu   sync.Mutex
-	last time.Time
+	next time.Time // the first free place
 }
 
-// Wait sleeps the rest of the gap since the last call.
-func (t *Throttle) Wait() {
+// Wait takes the next place and waits for it without the lock, or until ctx ends.
+func (t *Throttle) Wait(ctx context.Context) error {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	now, sleep := t.Now, t.Sleep
-	if now == nil {
-		now = time.Now
+	wait := max(0, time.Until(t.next))
+	t.next = time.Now().Add(wait + gdeltGap)
+	t.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(wait):
+		return nil
 	}
-	if sleep == nil {
-		sleep = time.Sleep
-	}
-	if !t.last.IsZero() {
-		if wait := gdeltGap - now().Sub(t.last); wait > 0 {
-			sleep(wait)
-		}
-	}
-	t.last = now()
 }
 
 func or(s, live string) string {
@@ -102,45 +97,83 @@ var uriComponent = strings.NewReplacer("+", "%20", "%21", "!", "%27", "'", "%28"
 
 // Fetch asks every source in parallel, each with its own timeout, which for GDELT starts after gdelt.Wait. A failing
 // source logs and adds nothing. It returns the items of the last 12 hours and the undated ones, deduped, newest first,
-// at most 30. gdelt nil means no throttle. The window ends at the time of the call, as in Node. An empty query logs
-// and asks no source, as Node refuses it, so a missing query never stores the query-independent feeds.
-func (s *Sources) Fetch(ctx context.Context, q Query, timeout time.Duration, gdelt *Throttle) []Item {
+// at most 30, and for each source whether it answered. It calls early once with the same of what has arrived when all
+// sources except GDELT have ended, or after earlyLimit. Google News and GDELT give only the time since good, the time of
+// their last good read, plus the overlap. gdelt nil means no throttle. The window ends at the time of the call, as in
+// Node. An empty query logs and asks no source, as Node refuses it, so a missing query never stores the
+// query-independent feeds.
+func (s *Sources) Fetch(ctx context.Context, q Query, good map[string]time.Time, timeout time.Duration, gdelt *Throttle,
+	early func(items []Item, answered map[string]bool)) ([]Item, map[string]bool) {
 	if q.Query == "" {
 		s.Log.Warn("news fetch without a query")
-		return nil
+		early(nil, nil)
+		return nil, nil
 	}
 	now := time.Now()
 	if s.Now != nil {
 		now = s.Now()
 	}
+	hours := func(source string) string { // rounded up, so no gap appears
+		asked := window
+		if since := now.Sub(good[source]); since >= 0 && since < window-overlap {
+			asked = since + overlap
+		}
+		return strconv.Itoa(int((asked+time.Hour-1)/time.Hour)) + "h"
+	}
 	type source struct{ name, url string }
 	enc := func(v string) string { return uriComponent.Replace(url.QueryEscape(v)) }
 	list := []source{
-		{"google-news", or(s.GoogleNews, googleNewsURL) + "?q=" + enc(q.Query) + "&hl=en-US&gl=US&ceid=US:en"},
-		{"gdelt", or(s.GDELT, gdeltURL) + "?query=" + enc(q.Query) + "&mode=artlist&format=json&timespan=12h&sort=datedesc"},
+		{"google-news", or(s.GoogleNews, googleNewsURL) + "?q=" + enc(q.Query+" when:"+hours("google-news")) + "&hl=en-US&gl=US&ceid=US:en"},
+		{"gdelt", or(s.GDELT, gdeltURL) + "?query=" + enc(q.Query) + "&mode=artlist&format=json&timespan=" + hours("gdelt") + "&sort=datedesc"},
 		{"al-jazeera", or(s.AlJazeera, alJazeeraURL)},
 		{"oilprice", or(s.OilPrice, oilPriceURL)},
 	}
 	if q.YahooSymbol != "" {
 		list = append(list, source{"yahoo", or(s.Yahoo, yahooURL) + "?s=" + enc(q.YahooSymbol) + "&region=US&lang=en-US"})
 	}
-	results := make([][]Item, len(list))
-	var wg sync.WaitGroup
-	for i, src := range list {
-		wg.Go(func() {
-			if src.name == "gdelt" && gdelt != nil {
-				gdelt.Wait()
-			}
-			items, err := s.get(ctx, src.name, src.url, timeout)
-			if err != nil {
-				s.Log.Warn("news source failed", "source", src.name, "err", err)
-				return
-			}
-			results[i] = items[:min(len(items), perSource)]
-		})
+	type reply struct {
+		index int
+		items []Item
+		err   error
 	}
-	wg.Wait()
-	return merge(slices.Concat(results...), now)
+	replies := make(chan reply, len(list))
+	for i, src := range list {
+		go func() {
+			r := reply{index: i}
+			if src.name == "gdelt" && gdelt != nil {
+				r.err = gdelt.Wait(ctx)
+			}
+			if r.err == nil {
+				r.items, r.err = s.get(ctx, src.name, src.url, timeout)
+			}
+			replies <- r
+		}()
+	}
+	var first []Item
+	results, answered := make([][]Item, len(list)), map[string]bool{}
+	waiting, limit := len(list)-1, time.After(earlyLimit) // early does not wait for GDELT
+	for left := len(list); left > 0; {
+		select {
+		case r := <-replies:
+			left--
+			name := list[r.index].name
+			if name != "gdelt" {
+				waiting--
+			}
+			if answered[name] = r.err == nil; r.err != nil {
+				s.Log.Warn("news source failed", "source", name, "err", r.err)
+			}
+			results[r.index] = r.items[:min(len(r.items), perSource)]
+		case <-limit:
+			waiting = 0
+		}
+		if waiting == 0 && limit != nil {
+			first, limit = merge(slices.Concat(results...), now), nil
+			clear(results)
+			early(first, answered)
+		}
+	}
+	return merge(append(first, slices.Concat(results...)...), now), answered // a late copy of a headline is dropped
 }
 
 func (s *Sources) get(ctx context.Context, name, u string, timeout time.Duration) ([]Item, error) {
