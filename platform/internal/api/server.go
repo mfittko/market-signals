@@ -50,6 +50,7 @@ type Config struct {
 	// OperatorToken guards the operator routes (bot model calls, paper halt and balance resets, the Alpaca key and test order). Empty disables them.
 	OperatorToken  string
 	STTBin         string            // absolute path to the local transcription wrapper, set only at startup
+	ClaudeBin      string            // the claude program found at the start; "" when there is none
 	Feeds          *marketdata.Feeds // the price sources of the charts and the live price; nil means none
 	AllowedOrigins []string
 	// Login is the console login. The zero value asks for none.

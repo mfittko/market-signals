@@ -6,7 +6,7 @@ import { pairOf, pausesOf } from '@/lib/bots';
 import { LABELS, loadSettings, operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
-import { AlertsCard, CardSave, DesignCard, FilterCard, GRANS, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
+import { AlertsCard, CardSave, DesignCard, FilterCard, FilterModelCard, GRANS, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
 import { AlpacaKey } from '@/components/AlpacaKey';
 import { AlpacaPrices } from '@/components/AlpacaPrices';
 import { OandaPrices } from '@/components/OandaPrices';
@@ -66,6 +66,7 @@ export default function SettingsPage() {
         ['alerts', <WatchersCard reload={reloadAll} />],
         ['theme', <DesignCard />],
         ['models', <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>],
+        ['models', <FilterModelCard s={s} reload={reloadAll} epoch={epoch} />],
         ['alerts', <CardSave name="Alerts and notifications" reload={reloadAll}>{(save) => <AlertsCard s={s} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>],
         ['filter', <CardSave name="Signal filter and news" reload={reloadAll}>{(save) => <FilterCard key={epoch} s={s} {...save} />}</CardSave>],
         ['models', <CardSave name="Prediction model" reload={reloadAll}>{(save) => <PredictionCard key={epoch} s={s} {...save} />}</CardSave>],
@@ -126,7 +127,7 @@ function LlmCard({ s, run, busy }: { s: LlmSettings; run: Run; busy: boolean }) 
       const last = bl.current as { provider: string; model?: string; models?: Record<string, string> };
       return sent = llmPatch({ provider, model, tokens, base, needsBase, key, akey, models: last.models ?? {}, active: last.provider, flat: last.model });
     };
-    void run(patch, noBackend(provider) ? 'Saved.' : 'Saved. Chat, the signal filter and the bot use these settings from their next call.', bl)
+    void run(patch, noBackend(provider) ? 'Saved.' : 'Saved. The next calls use these settings.', bl)
       .then((ok) => {
         // a key of another provider was not sent and stays in its field
         if (ok && sent.OPENAI_API_KEY) setKey(unlessEdited(key));

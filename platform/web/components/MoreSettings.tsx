@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { api } from '@/lib/api';
 import { FILLED } from '@/lib/copilot-fill';
+import { sharedFilterModel, type StoredModel } from '@/lib/llm-patch';
 import { LABELS, useGoSave, useSettings } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
 import { setLook, shownLook, type Look } from '@/lib/theme';
@@ -16,7 +17,8 @@ export type MoreSettingsData = {
   PUSHOVER_ENABLED?: string | boolean; PUSHOVER_USER?: string; PUSHOVER_TOKEN?: string; notifierBin?: string;
   TYPESAFE_API_KEY?: string; predictionEnabled?: string | boolean; INWORLD_API_KEY?: string;
 };
-export type Base = { current: Record<string, unknown> };
+type FilterModel = { provider: string; model: string };
+export type Base ={ current: Record<string, unknown> };
 // The patch is built when the save runs, so a queued save sees the baseline that the save before it left.
 export type Run = (patch: () => Record<string, unknown>, text: string | undefined, base: Base) => Promise<boolean>;
 const MASK = '•••';
@@ -228,6 +230,43 @@ export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
       </form>
     </Card>
   );
+}
+
+// The own model of the alert filter. It saves without changedPatch, which cannot compare objects.
+export function FilterModelCard({ s, reload, epoch }: { s: StoredModel & { filterModel?: FilterModel }; reload: Reload; epoch: number }) {
+  const { loading } = useSettings();
+  const saving = useGoSave();
+  const card = useRef<HTMLDivElement>(null);
+  const [draft, setDraft] = useState<FilterModel>(); // undefined shows the stored choice
+  useEffect(() => setDraft(undefined), [epoch]);
+  const stored = s.filterModel ?? { provider: '', model: '' };
+  const { provider, model } = draft ?? stored;
+  const keyed = s.OPENAI_API_KEY === MASK;
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void saving.save(() => ({ filterModel: provider ? { provider, model: model.trim() } : null }), 'Saved. The next flip uses this setting.')
+      .then((ok) => { if (ok) setDraft((now) => (now === draft ? undefined : now)); });
+  };
+  return <div ref={card} tabIndex={-1} role="group" aria-label={LABELS.filterModel}>
+    <Card title={LABELS.filterModel}>
+      <form onSubmit={submit} className="form">
+        <label>Provider
+          <select value={provider} onChange={(e) => setDraft({ provider: e.target.value, model: e.target.value === stored.provider ? stored.model : '' })}>
+            <option value="">Same as Chat and model</option>
+            {(keyed || provider === 'openai') && <option value="openai">Connection of Chat and model ({s.OPENAI_BASE_URL?.trim() ? 'openai-compatible' : 'openai'})</option>}
+            <option value="claude-code">claude-code</option>
+          </select>
+        </label>
+        {provider ? <label>Model name
+          <input value={model} onChange={(e) => setDraft({ provider, model: e.target.value })} autoCapitalize="off" spellCheck={false} required pattern=".*\S.*" title="a model name" />
+        </label> : <p className="small" style={{ overflowWrap: 'anywhere' }}>{sharedFilterModel(s)}</p>}
+        {provider === 'claude-code' && <p className="small muted">Uses your local Claude Code login. No key is stored.</p>}
+        {!keyed && <p className="small muted">No API key is stored. To use the connection, select openai or openai-compatible under Chat and model and save its key.</p>}
+        <div><button type="submit" disabled={loading > 0}>Save</button></div>
+      </form>
+    </Card>
+    <SaveNote saving={saving} reload={reload} card={card} />
+  </div>;
 }
 
 export function VoiceCard({ s, run, busy }: { s: MoreSettingsData; run: Run; busy: boolean }) {

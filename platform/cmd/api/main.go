@@ -119,6 +119,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	cfg.STTBin = os.Getenv("MS_STT_BIN")
 	home, _ := os.UserHomeDir()
 	claude := runtime.FindClaude(home, os.Getenv("PATH"))
+	cfg.ClaudeBin = claude
 	configureChat(&cfg, st.DB, claude, log)
 	maxTok, _ := strconv.Atoi(os.Getenv("MS_LLM_MAX_TOKENS"))
 	gw := runtime.NewGateway(storeSource(st.DB), log)
@@ -284,9 +285,11 @@ const notesRoot = ".."
 // the cycle deadline and the runner then skips the later hooks; the rules and watch hooks have their own short limit. The
 // watch runs after the flips, because it judges the flips of the bar, and before the slow bot. The bot runs after
 // the flips, as the Node cycle runs the bot of a combo after its alerts. The flip hook makes
-// the paid filter calls through gw or the claude binary; botModelCalls covers only the bot.
+// the paid filter calls through a gateway of its own or the claude binary; botModelCalls covers only the bot.
 func cycleHooks(st *queue.Store, gw *runtime.Gateway, llm *runtime.LLM, claude string, zone *time.Location, log *slog.Logger) []scheduler.Hook {
-	judge := &api.FlipJudge{DB: st.DB, Gateway: gw, Claude: runtime.NewClaudeCode(claude, gw.Record, log), Root: notesRoot, Zone: zone, Log: log, Now: time.Now}
+	filter := runtime.NewGateway(nil, log) // own breakers, so an overloaded bot model does not block the filter; the judge sets the source
+	filter.Record, filter.HTTP = gw.Record, gw.HTTP
+	judge := &api.FlipJudge{DB: st.DB, Gateway: filter, Claude: runtime.NewClaudeCode(claude, gw.Record, log), Root: notesRoot, Zone: zone, Log: log, Now: time.Now}
 	return []scheduler.Hook{rules.Hook(st.DB),
 		alert.FlipHook(st.DB, log, &alert.Notify{Judge: judge.Decide, Location: zone}),
 		watch.Hook(st.DB),

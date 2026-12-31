@@ -24,22 +24,23 @@ To prevent this, run this command on the store file before the api and the worke
 ```sh
 sqlite3 <store file> "UPDATE settings SET value = 'false' WHERE key IN ('PUSHOVER_ENABLED', 'botModelCalls');
   DELETE FROM settings WHERE key IN ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'TYPESAFE_API_KEY', 'sttOpenaiKey',
-    'INWORLD_API_KEY', 'PUSHOVER_TOKEN', 'PUSHOVER_USER',
+    'INWORLD_API_KEY', 'PUSHOVER_TOKEN', 'PUSHOVER_USER', 'filterModel',
     'ALPACA_PAPER_KEY_ID', 'ALPACA_PAPER_SECRET', 'ALPACA_PAPER_ACCOUNT');
   INSERT INTO settings (key, value, revision) SELECT 'provider', '\"none\"', max(revision) FROM settings_revisions WHERE true
     ON CONFLICT (key) DO UPDATE SET value = excluded.value"
 ```
 
 The command switches off new Pushover messages and the paid bot decisions. The provider `none` stops the alert filter
-and the console chat, also when they used `claude-code`, which needs no key. It also stops the suggested questions. The
-other callers also run with the provider `none`. They stop because their keys are deleted. `PUSHOVER_ENABLED` is read
+and the console chat, also when they used `claude-code`, which needs no key. The command also deletes `filterModel`,
+because the filter with its own model runs with the provider `none` too. The provider `none` also stops the suggested
+questions. The other callers also run with the provider `none`. They stop because their keys are deleted. `PUSHOVER_ENABLED` is read
 only when a message is queued, so a message that was already queued stops only because the Pushover keys are deleted.
 The command also disconnects the copy from the [Alpaca test account](../platform/README.md#alpaca-test-account), which
 otherwise both copies would use. An order of one copy would then stop the other one, as
 [Watch of the Alpaca account](../platform/README.md#watch-of-the-alpaca-account) describes.
 
-To use these services in that copy later, enter the keys again, select the provider and switch Pushover and the paid
-decisions on. The command does not stop agents with the runtime `claude-code`. They use the `claude` login of the
+To use these services in that copy later, enter the keys again, select the provider and, if the alert filter had its own
+model, that model, and switch Pushover and the paid decisions on. The command does not stop agents with the runtime `claude-code`. They use the `claude` login of the
 computer and run only while a worker runs. The enabled bots still settle their open positions.
 
 A new store has no Pushover keys, no model provider and no `botModelCalls`, so it sends nothing and pays for nothing.
@@ -99,10 +100,11 @@ with the call site `alert_filter`. When the spend of the day reaches `llmDailyCa
 `claude-code` calls cost 0, so the cap does not stop them. If a configured `claude-code` provider answers, its answer
 decides the alert and can suppress it. Otherwise the alert goes out with a `filter error:` reason.
 
-`provider` and `llmFallbackProvider` in the Go settings store select the filter model:
+`filterModel`, `provider` and `llmFallbackProvider` in the Go settings store select the filter model:
 
 | Value | Filter |
 |---|---|
+| `filterModel` set | Its `provider`, `openai` or `claude-code`, and its `model` replace `provider` and the model of the chat, also when `provider` is `none`. `openai` uses the stored key and counts as `openai-compatible` while `OPENAI_BASE_URL` is set. The other rows then describe only `llmFallbackProvider`. |
 | `openai`, `openai-compatible` | The OpenAI-shaped endpoint of the settings. `openai` as `llmFallbackProvider` always uses the official OpenAI endpoint, also when `OPENAI_BASE_URL` is set. |
 | `claude-code` | The local `claude` binary that the api found at its start. Another path in `claudeBin` fails the call. |
 | `none` | Off. Go sends every flip unfiltered. |
