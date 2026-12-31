@@ -95,7 +95,7 @@ Only the owner does these steps. Run the commands from `platform/` of the main c
 
    A `pullback journal off:` line names the wrong value. If this restart wrote no line, one of the two variables is missing. If an error line `pullback journal` after the `on` line names an index, that index failed and the next hourly check tries it again.
 
-   An error with `journal line` or `the last line has no line end` means that the journal is damaged. No later check repairs it. Copy only this file from your backup to the same path; `backup.sh restore` also replaces the database. The error text advises a new journal at a new path; do not follow that advice during the test.
+   An error with `journal line` or `the last line has no line end` means that the journal is damaged. No later check repairs it. Copy only this file to the same path, from the newest backup that was made before the damage. The daily backup also copies a damaged journal and removes backups that are older than seven days, so do this within seven days. Do not use `backup.sh restore` for this, because it also replaces the database. The error text advises a new journal at a new path; do not follow that advice during the test.
 
 The journal file appears with the first setup, which can take days or weeks. This query lists the queued messages:
 

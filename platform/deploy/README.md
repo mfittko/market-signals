@@ -92,6 +92,8 @@ database.
   writes it only when `MS_PULLBACK_START` is set, for example in the env file of the api. The backup does not cover a
   journal at another path.
 
+These rules apply to the backup:
+
 - When a copy fails, the process ends with an error, and `--restart on-failure` starts it again. This also happens when
   the backup starts before the api has created the database.
 - Give the api and the backup the same `TZ`. The name of a folder is a local time, and the api calculates the age from
