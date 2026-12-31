@@ -2717,18 +2717,33 @@ const prepareFund = async (context, fund) => {
     symbol: 'ALP/SPY', slug: 'smoke-test', name: FUNDS[2].name, market: 'funds', granularity: 'M5', granularities: [{ granularity: 'M5', candles: 0, last: null }], candles: [], signals: [], trades: [], agents: [],
     botState: { configured: false, enabled: false, halted: false, strategyName: null, strategyRef: null, openPosition: null }, botDecisions: {} } }));
   await context.route(at, (route) => route.fallback({ url: `${route.request().url()}?granularity=M5` }));
-  await context.route(`${at}/live?*`, (route) => route.fulfill({ json: { source: 'provider', symbol: 'ALP/SPY', granularity: 'M5', fetchedAt: '2026-12-30T01:00:00Z', candles: FUND_BARS, supertrend: [], signals: [], quote: { last: FUND_BARS.at(-1).close } } }));
-  await context.route(`${at}/price`, (route) => route.fulfill(fund.open ? { json: FUND_PRICE } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
+  await prepareCandles(context, 'smoke-test', fund);
   await context.route(`${at}/news?*`, (route) => route.fulfill({ json: { items: [] } }));
 };
+// The live and price answers of the funds at the addresses that fit slug. fund.asked holds the asked timeframes, and
+// while fund.loading is above 0, a live answer says that the first read goes on.
+const prepareCandles = async (context, slug, fund) => {
+  fund.asked = [];
+  await context.route(`**/api/v1/instruments/${slug}/live?*`, (route) => {
+    const granularity = new URL(route.request().url()).searchParams.get('granularity');
+    fund.asked.push(granularity);
+    if (fund.loading > 0) { fund.loading--; return refuses(503, 'candles_loading', 'the candles of ALP/SPY M5 are still loading')(route); }
+    if (granularity === 'H1') return refuses(400, 'no_timeframe', 'the kind etf has no timeframe H1; choose M1, M5, M15 or M30')(route);
+    return route.fulfill({ json: { source: 'provider', symbol: 'ALP/SPY', granularity, fetchedAt: '2026-12-30T01:00:00Z', candles: FUND_BARS, supertrend: [], signals: [], quote: { last: FUND_BARS.at(-1).close } } });
+  });
+  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: FUND_PRICE } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
+};
+const prepareDesk = (context, funds) => context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: {
+  instruments: funds.map((fund) => ({ market: 'funds', granularities: [], live: false, stale: false, signals: 0, trades: 0, wins: 0, realized: 0, agents: [], ...fund })) } }));
+const resolution = (page) => page.getByRole('combobox', { name: 'Candle resolution', exact: true });
+const showAll = (page) => page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
 const noError = async (page) => assert.deepEqual(await page.locator('main :is(.msg.err, [role=alert])').filter({ hasText: /\S/ }).allInnerTexts(), [], 'the page shows an error');
 
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
   await scenario(`the page and the tile of a fund look right in an open and a closed market at a height of ${height} px`, width, async ({ open, context }) => {
     const fund = { open: false };
     await prepareFund(context, fund);
-    await context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: { instruments: [{
-      symbol: 'ALP/SPY', slug: 'smoke-test', name: FUNDS[2].name, market: 'funds', granularities: [], live: false, stale: false, signals: 0, trades: 0, wins: 0, realized: 0, agents: [] }] } }));
+    await prepareDesk(context, [{ ...FUNDS[2], slug: 'smoke-test' }]);
     const seen = async (page, part) => {
       await noError(page);
       for (const colorScheme of ['light', 'dark']) {
@@ -2755,7 +2770,7 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
 
     fund.open = false;
     await page.goto(BASE);
-    await page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
+    await showAll(page);
     const tile = page.locator('.tile').filter({ hasText: FUNDS[2].name });
     await shows(tile, 'Market closed');
     await tile.locator('svg[role=img]').waitFor();
@@ -2766,7 +2781,77 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     assert.equal(await tile.getByText('Market closed').count(), 0);
     await seen(page, 'tile-open');
   });
+
+  await scenario(`the Desk shows the four funds in an open and a closed market at a height of ${height} px`, width, async ({ open, context }) => {
+    const fund = { open: false };
+    await prepareCandles(context, 'alp-*', fund);
+    await prepareDesk(context, FUNDS.map((f) => ({ ...f, slug: f.symbol.toLowerCase().replace('/', '-') })));
+    const page = await open('/');
+    await page.setViewportSize({ width, height });
+    await showAll(page);
+    const four = async (locator) => { await locator.nth(3).waitFor(); assert.equal(await locator.count(), 4); };
+    for (const state of ['closed', 'open']) {
+      fund.open = state === 'open';
+      await four(page.locator('.tile').getByText(fund.open ? '501.02' : 'Market closed', { exact: true }));
+      await four(page.locator('.tile svg[role=img]'));
+      await noError(page);
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await fits(page);
+        await page.screenshot({ path: join(OUT, `settings-fund-desk-${state}-${width}-${colorScheme}.png`), fullPage: true });
+      }
+    }
+    await resolution(page).selectOption('H1');
+    await four(page.locator('.tile').getByText('This market has no H1 candles. M1 to M30 work.', { exact: true }));
+    await fits(page);
+    await page.screenshot({ path: join(OUT, `settings-fund-desk-h1-${width}.png`), fullPage: true });
+  });
 }
+
+await scenario('the tile and the page of a fund wait for the first read and ask again soon', 390, async ({ open, context }) => {
+  const fund = { open: true, loading: 2 };
+  await prepareFund(context, fund);
+  await prepareDesk(context, [{ ...FUNDS[2], slug: 'smoke-test' }]);
+  const page = await open('/');
+  const first = page.waitForResponse((r) => r.url().includes('/live?'));
+  await showAll(page);
+  assert.equal((await first).status(), 503);
+  const strip = page.getByRole('img', { name: /^M5 candles, last / });
+  // the candles come 4 s after the first answer, so at the next price the tile has taken over that answer
+  await page.waitForResponse('**/instruments/smoke-test/price');
+  await page.getByRole('status', { name: 'Loading M5 candles', exact: true }).waitFor();
+  await strip.waitFor(); // within 10 s, and the normal pace is 30 s
+  assert.deepEqual(fund.asked, ['M5', 'M5', 'M5']);
+
+  Object.assign(fund, { loading: 2, asked: [] });
+  const second = page.waitForResponse((r) => r.url().includes('/live?'));
+  await page.goto(`${BASE}/instruments/smoke-test`);
+  assert.equal((await second).status(), 503);
+  await page.waitForResponse('**/instruments/smoke-test/price');
+  await page.getByText('connecting to live data…', { exact: true }).waitFor();
+  await lacks(page.locator('main'), 'Live data unavailable');
+  await page.locator('.chart-card svg[role=img]').waitFor();
+  assert.deepEqual(fund.asked, ['M5', 'M5', 'M5']);
+});
+
+await scenario('a tile asks no more for a timeframe that its market does not have', 390, async ({ open, context }) => {
+  const fund = { open: true };
+  await prepareFund(context, fund);
+  await prepareDesk(context, [{ ...FUNDS[2], slug: 'smoke-test' }]);
+  const page = await context.newPage();
+  await page.clock.install();
+  await page.goto(BASE);
+  await showAll(page);
+  await resolution(page).selectOption('H1');
+  await shows(page.locator('.tile'), 'This market has no H1 candles. M1 to M30 work.');
+  for (let i = 0; i < 2; i++) {
+    await page.clock.fastForward(31_000); // jumps over the 30 s interval
+    await page.waitForResponse('**/instruments/smoke-test/price');
+  }
+  assert.equal(fund.asked.filter((g) => g === 'H1').length, 1, 'the tile asks again');
+  await resolution(page).selectOption('M15');
+  await page.getByRole('img', { name: /^M15 candles, last / }).waitFor();
+});
 
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
   await scenario(`the card Alpaca prices is readable at a height of ${height} px`, width, async ({ open, context }) => {

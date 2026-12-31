@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { api, money, type ApiError, type InstrumentDetail } from '@/lib/api';
+import { api, LOADING_RETRY_MS, money, type ApiError, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { BotBadge, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
@@ -162,13 +162,17 @@ function InstrumentView() {
   // (the last live candles, or the imported history when no live poll has succeeded yet).
   useEffect(() => {
     if (!gran) return;
-    let dead = false;
+    let dead = false, soon: ReturnType<typeof setTimeout> | undefined;
     const pull = async () => {
       if (document.visibilityState !== 'visible') return;
       try {
         const r = await api<Live>(`/instruments/${slug}/live?granularity=${gran}`);
         if (!dead) { setLive({ ...r, granularity: gran }); setLiveErr(null); }
-      } catch (e) { if (!dead) setLiveErr(e instanceof Error ? e.message : String(e)); }
+      } catch (e) {
+        if (dead) return;
+        if ((e as ApiError).code === 'candles_loading') { clearTimeout(soon); soon = setTimeout(pull, LOADING_RETRY_MS); return; } // the card stays as it is
+        setLiveErr(e instanceof Error ? e.message : String(e));
+      }
     };
     setLive(null); setLiveErr(null); // a new timeframe starts at "connecting", never at the old one's failure
     void pull();
@@ -180,7 +184,7 @@ function InstrumentView() {
     };
     const t = setInterval(refresh, POLL_MS);
     document.addEventListener('visibilitychange', refresh);
-    return () => { dead = true; clearInterval(t); document.removeEventListener('visibilitychange', refresh); };
+    return () => { dead = true; clearInterval(t); clearTimeout(soon); document.removeEventListener('visibilitychange', refresh); };
   }, [slug, gran, load]);
 
   // Near-live price every 2s while the tab is visible. It moves the forming candle of the latest

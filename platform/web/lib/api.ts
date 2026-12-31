@@ -65,6 +65,9 @@ export async function api(path: string, init?: RequestInit, schema?: z.ZodType):
   return schema ? checkContract(schema, path, res.headers.get('X-MS-Contract'), body, isJson) : body;
 }
 
+// The next live request after the code candles_loading. It joins the read that the api still runs.
+export const LOADING_RETRY_MS = 2000;
+
 // A failed api() call carries the response status, its machine-readable code and the parsed body.
 export type ApiError = Error & { status?: number; code?: string; body?: Record<string, unknown> };
 

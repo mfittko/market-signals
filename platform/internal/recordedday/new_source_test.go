@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -190,6 +189,7 @@ func TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources(t *testing.T) {
 		{"runs", `{"agentId":"fund","source":"demo"}`},
 		{"agents", `{"id":"other","instrument":"ALP/SPY","granularity":"M5","runtime":"llm"}`},
 		{"events", `{"idempotencyKey":"k","instrument":"ALP/SPY","granularity":"M5","event":"flip","payload":{"close":1}}`},
+		{"predict", `{"instrument":"ALP/SPY","granularity":"M5"}`},
 	} {
 		if code, body := request("POST", c[0], c[1]); code != http.StatusBadRequest || !strings.Contains(body, settings.ErrNoSignals.Error()) {
 			t.Errorf("%s %s: %d %s", c[0], c[1], code, body)
@@ -205,9 +205,6 @@ func TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources(t *testing.T) {
 	}
 	if code, body := request("GET", "health", ""); code != http.StatusOK || strings.Contains(body, "feed_unreachable") || strings.Contains(body, "feed_age") {
 		t.Errorf("health: %d %s", code, body)
-	}
-	if code, body := request("POST", "predict", fmt.Sprintf(`{"instrument":%q,"granularity":"M5"}`, fund)); code != http.StatusNotFound {
-		t.Errorf("prediction: %d %s", code, body)
 	}
 	if source.calls.Load() != 0 || filterCalls.Load() != 0 || modelCalls.Load() != 0 {
 		t.Errorf("%d requests to the source, %d filter calls, %d model calls", source.calls.Load(), filterCalls.Load(), modelCalls.Load())

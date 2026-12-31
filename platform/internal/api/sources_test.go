@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -175,6 +176,37 @@ func TestThePageAndTheTileOfAFundKeepTheRequestLimit(t *testing.T) {
 	})
 }
 
+func TestTheRoutesOfAFundHideTheTextOfAFault(t *testing.T) {
+	for status, reason := range map[int]string{401: "key_refused", 503: "server_error"} {
+		synctest.Test(t, func(t *testing.T) {
+			service := &dataService{status: status}
+			get := memoryServer(t, dataSource(service))
+			sleepUntil(15, 0, 10) // an open market, so the price is asked too
+			for path, want := range map[string]string{"alp-spy/price": reason, "alp-spy/live?granularity=M5": "could not be loaded", "alp-qqq/live?granularity=M5&tile=1": "could not be loaded"} {
+				code, body := get(path)
+				if code < 500 || !strings.Contains(body, want) {
+					t.Errorf("%d, %s: %d %s", status, path, code, body)
+				}
+				hideMarks(t, path, body)
+			}
+			if bars, prices := service.count(); bars+prices == 0 {
+				t.Error("the service was not asked")
+			}
+		})
+	}
+}
+
+func TestPredictNamesTheReasonForAFund(t *testing.T) {
+	d := testutil.RowDB(func(string, []driver.NamedValue) []driver.Value { return nil })
+	defer d.Close()
+	w := httptest.NewRecorder()
+	New(Config{Feeds: marketdata.NewFeeds(d)}, queue.NewDB(d), slog.New(slog.DiscardHandler)).Handler().
+		ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/predict", strings.NewReader(`{"instrument":"ALP/SPY","granularity":"M5"}`)))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), settings.ErrNoSignals.Error()) {
+		t.Errorf("got %d %s", w.Code, w.Body)
+	}
+}
+
 func TestAHangingAlpacaHoldsUpNoMarketOfToday(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, oanda := &dataService{}, &clockSource{id: marketdata.SourceOanda}
@@ -321,6 +353,20 @@ func TestOneClickAddsTheFourFunds(t *testing.T) {
 	var candles int
 	if err := d.QueryRow(`SELECT count(*) FROM candles`).Scan(&candles); err != nil || candles != 0 {
 		t.Errorf("%d stored bars, %v", candles, err)
+	}
+
+	// each route asks a new program during a fault, so no kept window or price answers
+	for i, status := range []int{401, 503} {
+		service.status = status
+		storeDataKey(t, d, fmt.Sprint(dataKeyID, "-fault-", i))
+		faulty := fundServer(t, d, service, log)
+		for path, want := range map[string]int{"instruments/alp-spy/price": 502, "instruments/alp-spy/live?granularity=M5": 503, "instruments/alp-uso/live?granularity=M5&tile=1": 503, "desk": 200, "health": 200} {
+			code, body := faulty("GET", path)
+			if code != want {
+				t.Errorf("%s during a fault %d: %d %.300s", path, status, code, body)
+			}
+			hideMarks(t, path, body)
+		}
 	}
 
 	// a refused key, then a new one, without a new start

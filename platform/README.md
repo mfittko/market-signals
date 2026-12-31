@@ -1081,8 +1081,10 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
 - `settings.NoSignals` names the markets of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
   new default pair and a bot on them with `settings.ErrNoSignals`. This covers the Settings page, the market page and the
   cards of the copilot. A pair or a bot that an older store still holds starts no cycle, and it can be removed or switched
-  off. The api adds no agent there and starts no run, also for a demo snapshot or an engine event. An alert rule can be
-  created, but it never fires, and its draft says that the pair is not watched. A chart and a price stay possible.
+  off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
+  while an older store still watches such a market. The api adds no agent there and starts no run, also for a demo snapshot
+  or an engine event. `POST /api/v1/predict` answers 400 with the same text. An alert rule can be created, but it never
+  fires, and its draft says that the pair is not watched. A chart and a price stay possible.
 - The `feed` of a bot decision is the source of its instrument.
 
 The rules below hold only for new sources. The requests, bars, prices and waits of `oanda` do not change.
@@ -1119,6 +1121,11 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - The live and price routes wait at most 0.9 s for a source. After this wait, the price route answers 502 with `timeout`,
   and the live route shows the last good window, if any. The read goes on, and the next poll gets its result. At most 4
   window reads of all new sources run at the same time, apart from the 4 places for the tiles of `oanda`.
+- While the first window of a pair is still read, the live route answers 503 with the code `candles_loading`. The page and
+  the tile keep their loading state and ask again after 2 s. This request joins the running read. When the read fails, the
+  route answers `could not be loaded` without a code, and the console shows this at its normal pace.
+- For a timeframe that the kind does not have, the live route answers 400 with the code `no_timeframe`. The Desk tile then
+  says "This market has no H1 candles. M1 to M30 work." and asks no more until another resolution is chosen.
 
 ### Prices of Alpaca
 

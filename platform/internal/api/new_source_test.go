@@ -197,7 +197,8 @@ func TestTheNextPollGetsTheResultOfASlowSource(t *testing.T) {
 		get := memoryServer(t, source)
 		sleepUntil(15, 0, 10)
 		for i, want := range []int{503, 503, 200, 200} { // at 0, 0.9, 2.8 and 3.8 s
-			if code, body := get("alp-spy/live?granularity=M5"); code != want || source.bars.Load() != 1 {
+			code, body := get("alp-spy/live?granularity=M5")
+			if loading := strings.Contains(body, `"code":"candles_loading"`); code != want || loading != (code == 503) || source.bars.Load() != 1 {
 				t.Errorf("poll %d: %d %.200s after %d reads", i, code, body, source.bars.Load())
 			}
 			if i > 0 {
@@ -218,6 +219,50 @@ func TestTheNextPollGetsTheResultOfASlowSource(t *testing.T) {
 		}
 		synctest.Wait()
 		time.Sleep(5 * time.Second) // the last read ends
+	})
+}
+
+// The console asks again after 2 s only while the first read goes on. Its end without a bar is a fault.
+func TestAFailedFirstReadIsNoLongerLoading(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &clockSource{id: marketdata.SourceAlpaca}
+		source.hold.Store(-1)
+		get := memoryServer(t, source, &clockSource{id: marketdata.SourceOanda, err: errors.New("down")})
+		sleepUntil(15, 0, 10)
+		start := time.Now()
+		for _, c := range []struct {
+			after   time.Duration
+			loading bool
+		}{{0, true}, {3 * time.Second, true}, {6 * time.Second, false}} { // the read ends after 5 s
+			time.Sleep(time.Until(start.Add(c.after)))
+			for _, path := range []string{"alp-spy/live?granularity=M5&tile=1", "alp-spy/live?granularity=M5"} {
+				code, body := get(path)
+				if code != 503 || strings.Contains(body, `"code":"candles_loading"`) != c.loading || strings.Contains(body, "could not be loaded") == c.loading {
+					t.Errorf("%s after %s: %d %s", path, c.after, code, body)
+				}
+			}
+		}
+		if n := source.bars.Load(); n != 1 {
+			t.Errorf("%d reads, want 1", n)
+		}
+		if code, body := get("xau-usd/live?granularity=M5&tile=1"); code != 503 || strings.Contains(body, `"code"`) {
+			t.Errorf("a market of today: %d %s", code, body)
+		}
+	})
+}
+
+func TestAFundHasNoHours(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &clockSource{id: marketdata.SourceAlpaca}
+		get := memoryServer(t, source)
+		for _, path := range []string{"alp-spy/live?granularity=H1", "alp-spy/live?granularity=H4&tile=1"} {
+			if code, body := get(path); code != 400 || !strings.Contains(body, `"code":"no_timeframe"`) || !strings.Contains(body, "choose M1, M5, M15 or M30") {
+				t.Errorf("%s: %d %s", path, code, body)
+			}
+		}
+		if n := source.bars.Load(); n != 0 {
+			t.Errorf("%d requests for a timeframe that a fund does not have", n)
+		}
 	})
 }
 

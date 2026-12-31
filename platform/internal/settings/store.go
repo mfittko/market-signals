@@ -57,7 +57,18 @@ func addsNoSignals(before, after map[string]any) bool {
 			return true
 		}
 	}
-	return false
+	// a flat bot that is switched on, or whose list becomes empty, can reach a pair that an older store already watches
+	traded := flatPairs(before)
+	return slices.ContainsFunc(flatPairs(after), func(p string) bool { return NoSignals(p) && !slices.Contains(traded, p) })
+}
+
+// flatPairs lists the pairs that an enabled flat bot names, or every watched pair when it names none.
+func flatPairs(vals map[string]any) []string {
+	bot, _ := vals["bot"].(map[string]any)
+	csv, _ := bot["watchers"].(string)
+	pairs := WatchedPairs(vals)
+	maps.Copy(pairs, PairSet(csv))
+	return flatBotPairs(vals, slices.Collect(maps.Keys(pairs)))
 }
 
 // PairError refuses a write that leaves an enabled bot without its watcher pair.
