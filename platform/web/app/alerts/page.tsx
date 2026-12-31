@@ -26,7 +26,7 @@ export default function AlertsPage() {
   const shown = (feed?.events ?? []).filter((e) => (kind === 'all' || e.kind === kind) && !(passedOnly && e.kind === 'signal' && !e.passed)).slice(0, 60);
   return (
     <main className="wrap grid alerts-page">
-      <div className="top"><div className="left"><h1>Alerts</h1><span className="muted">What the signals, the agents, your alert rules and the follow-through watches flagged. <Link href="/settings#alerts">Choose markets and channels in Settings.</Link></span></div></div>
+      <div className="top"><div className="left"><h1>Alerts</h1><span className="muted">What the signals, the agents, your alert rules and the follow-through watches flagged. <Link href="/settings#alerts">Choose instruments and channels in Settings.</Link></span></div></div>
       <AlertRules />
       <Card title="Recent" aside={
         <span className="small chips" style={{ alignItems: 'center' }}>

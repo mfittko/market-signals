@@ -56,7 +56,7 @@ export function MiniCandles({ slug, gran, near, height: H = 44, price = null }: 
   }, [key, slug, gran, near, missing]);
 
   // only a fund or a stock misses a resolution of the Desk
-  if (missing === key) return <div className="small muted" style={{ minHeight: H }}>This market has no {gran} candles. M1 to M30 work.</div>;
+  if (missing === key) return <div className="small muted" style={{ minHeight: H }}>This instrument has no {gran} candles. M1 to M30 work.</div>;
   if (off) return <div className="small muted" style={{ minHeight: H }}>{off}.</div>;
   const cs = raw && withPrice(raw, price, gran, range);
   if (!cs) return <div className="mini-spin" style={{ height: H }} role="status" aria-label={`Loading ${gran} candles`}><span /></div>;

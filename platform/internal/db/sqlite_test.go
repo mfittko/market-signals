@@ -84,12 +84,16 @@ var schemaColumns = map[string][]string{
 	// SQLite migration 015
 	"alpaca_orders": {"id", "account_id", "kind", "symbol", "side", "quantity", "type", "time_in_force", "state", "sent_at", "send_until", "alpaca_id", "status", "filled_quantity", "average_price", "filled_at", "reason"},
 	"alpaca_stops":  {"id", "account_id", "started_at", "difference", "ended_at"},
+
+	// SQLite migration 019
+	"login_factors":  {"user", "secret", "session_key", "recovery_hash", "last_step", "wrong_codes", "first_wrong_at"},
+	"login_passkeys": {"id", "user", "host", "public_key", "created_at"},
 }
 
 // wantTimeColumns is the 51 timestamptz columns of the Postgres migrations 001 to 015 plus the 2 of SQLite migration 002,
-// the 7 of SQLite migration 003, the 3 of SQLite migration 010, the 3 of SQLite migration 012, the one of SQLite migration 013
-// and the 5 of SQLite migration 015.
-const wantTimeColumns = 72
+// the 7 of SQLite migration 003, the 3 of SQLite migration 010, the 3 of SQLite migration 012, the one of SQLite migration 013,
+// the 5 of SQLite migration 015 and the 2 of SQLite migration 019.
+const wantTimeColumns = 74
 
 func TestSQLiteConnectionsCarryThePragmas(t *testing.T) {
 	ctx := context.Background()
@@ -229,10 +233,10 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 19 {
-		t.Fatalf("user_version = %d, want 19", version)
+	if version != 20 {
+		t.Fatalf("user_version = %d, want 20", version)
 	}
-	for files, want := range map[int]bool{18: true, 19: false} {
+	for files, want := range map[int]bool{18: true, 19: true, 20: false} {
 		if newer, err := db.SchemaNewer(ctx, d, migrationsThrough(t, files)); err != nil || newer != want {
 			t.Errorf("a program with %d migrations: newer = %v, want %v (%v)", files, newer, want, err)
 		}
@@ -337,7 +341,7 @@ func TestSQLiteStrategyReviewsApplyToADatabaseAtEleven(t *testing.T) {
 	}
 	var version, instruments int
 	if err := d.QueryRowContext(ctx, `SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM instruments)`).
-		Scan(&version, &instruments); err != nil || version != 19 || instruments != 1 {
+		Scan(&version, &instruments); err != nil || version != 20 || instruments != 1 {
 		t.Fatalf("version %d, %d instruments (%v)", version, instruments, err)
 	}
 	const due, next = "2026-01-10T06:00:00.000000Z", "2026-01-17T06:00:00.000000Z"
@@ -381,7 +385,7 @@ func TestSQLiteAlpacaTablesApplyWholeAndKeepTheirRows(t *testing.T) {
 		return
 	}
 	with := func(name, text string) fs.FS {
-		files := migrationsThrough(t, 19).(fstest.MapFS)
+		files := migrationsThrough(t, 20).(fstest.MapFS)
 		old := ""
 		if f := files[name]; f != nil {
 			old = string(f.Data)
@@ -399,7 +403,7 @@ func TestSQLiteAlpacaTablesApplyWholeAndKeepTheirRows(t *testing.T) {
 	if d, err = start(migrations.SQLite); err != nil {
 		t.Fatal(err)
 	}
-	if v, tables := state(d); v != 19 || tables != 3 {
+	if v, tables := state(d); v != 20 || tables != 3 {
 		t.Fatalf("after the next start: version %d, %d tables and indexes", v, tables)
 	}
 	const at = "2026-01-05T15:30:00.000000Z"
@@ -423,7 +427,7 @@ func TestSQLiteAlpacaTablesApplyWholeAndKeepTheirRows(t *testing.T) {
 			t.Errorf("order %d: err = %v, want accepted = %v", i, err, c.ok)
 		}
 	}
-	for name, files := range map[string]fs.FS{"a second start": migrations.SQLite, "a rebuild": migrationsThrough(t, 19), "a later version": with("020_later.sql", "CREATE TABLE later (x INTEGER);")} {
+	for name, files := range map[string]fs.FS{"a second start": migrations.SQLite, "a rebuild": migrationsThrough(t, 20), "a later version": with("021_later.sql", "CREATE TABLE later (x INTEGER);")} {
 		d.Close()
 		if d, err = start(files); err != nil {
 			t.Fatal(name, err)
@@ -481,8 +485,8 @@ func TestSQLiteInstrumentSourceAppliesToADatabaseAtThirteen(t *testing.T) {
 	}
 
 	const want = "ALP/SPY alpaca SPY etf, BCO/USD oanda - cfd, XAU/USD oanda - cfd"
-	later := migrationsThrough(t, 19).(fstest.MapFS)
-	later["020_later.sql"] = &fstest.MapFile{Data: []byte(`ALTER TABLE instruments ADD COLUMN later TEXT`)}
+	later := migrationsThrough(t, 20).(fstest.MapFS)
+	later["021_later.sql"] = &fstest.MapFile{Data: []byte(`ALTER TABLE instruments ADD COLUMN later TEXT`)}
 	migrate(later)
 	if got := rows(); got != want {
 		t.Errorf("rows %q, want %q", got, want)
@@ -618,7 +622,7 @@ func TestSQLiteLeftoverMarketsLeaveADatabaseAtFifteen(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("the migration with %d candles per market took %v", c.bars, time.Since(began))
-			check(t, d, 19, want)
+			check(t, d, 20, want)
 			checkCounts(t, stored(t, d, ""), c.removed, 0, 0)
 		})
 	}
@@ -637,12 +641,12 @@ func TestSQLiteLeftoverMarketsLeaveADatabaseAtFifteen(t *testing.T) {
 			t.Fatalf("err = %v, want the one of the added statement", err)
 		}
 		check(t, d, 15, before)
-		for _, files := range []fs.FS{migrations.SQLite, migrations.SQLite, migrationsThrough(t, 19)} {
+		for _, files := range []fs.FS{migrations.SQLite, migrations.SQLite, migrationsThrough(t, 20)} {
 			d.Close()
 			if d, err = start(t, path, files); err != nil {
 				t.Fatal(err)
 			}
-			check(t, d, 19, after)
+			check(t, d, 20, after)
 		}
 	})
 }
@@ -703,19 +707,19 @@ func TestSQLiteReadIndexesApplyToADatabaseAtSixteen(t *testing.T) {
 	check("before", 16, 0)
 
 	// the program ends in the middle of the second file
-	failing := migrationsThrough(t, 18).(fstest.MapFS)
+	failing := migrationsThrough(t, 20).(fstest.MapFS)
 	failing["018_candle_index.sql"].Data = append(failing["018_candle_index.sql"].Data, "\nSELECT * FROM missing;"...)
 	if err := start(failing); err == nil || !strings.Contains(err.Error(), "no such table: missing") {
 		t.Fatalf("err = %v, want the one of the added statement", err)
 	}
 	check("a failed start", 17, 6)
-	later := migrationsThrough(t, 19).(fstest.MapFS)
-	later["020_later.sql"] = &fstest.MapFile{Data: []byte(`CREATE TABLE later (x INTEGER)`)}
+	later := migrationsThrough(t, 20).(fstest.MapFS)
+	later["021_later.sql"] = &fstest.MapFile{Data: []byte(`CREATE TABLE later (x INTEGER)`)}
 	for _, c := range []struct {
 		step    string
 		files   fs.FS
 		version int
-	}{{"the next start", migrations.SQLite, 19}, {"a second start", migrations.SQLite, 19}, {"a rebuild", migrationsThrough(t, 19), 19}, {"a later version", later, 20}} {
+	}{{"the next start", migrations.SQLite, 20}, {"a second start", migrations.SQLite, 20}, {"a rebuild", migrationsThrough(t, 20), 20}, {"a later version", later, 21}} {
 		if err := start(c.files); err != nil {
 			t.Fatal(c.step, err)
 		}

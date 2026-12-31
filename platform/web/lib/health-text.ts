@@ -9,9 +9,18 @@ type Named = Pick<DeskRow, 'symbol' | 'name' | 'dataThrough'>;
 // The instruments that a feed fault names. Its detail holds pairs like "XAU/USD|M5".
 const symbolsIn = (detail: string) => [...new Set([...detail.matchAll(/([^\s,|]+)\|\w+/g)].map((m) => m[1]))];
 
+// The api joins the causes of a feed fault with "; ". A changed price basis is no stopped feed, and its sentence names the recovery.
+const isBasis = (cause: string) => cause.includes('have changed their basis');
+const withoutBasis = (detail: string) => detail.split('; ').filter((c) => !isBasis(c)).join('; ');
+
 function feedText(detail: string, rows: Named[], now: number): string {
+  const stopped = withoutBasis(detail);
+  return [...(stopped ? [stoppedText(stopped, rows, now)] : []), ...detail.split('; ').filter(isBasis)].join(' ');
+}
+
+function stoppedText(detail: string, rows: Named[], now: number): string {
   const symbols = symbolsIn(detail);
-  if (!symbols.length || detail.includes('has not finished a sweep')) return 'The price feed has stopped for all markets.';
+  if (!symbols.length || detail.includes('has not finished a sweep')) return 'The price feed has stopped for all instruments.';
   return symbols.map((symbol, i) => {
     const row = rows.find((r) => r.symbol === symbol);
     const last = row?.dataThrough;
@@ -28,9 +37,9 @@ function faultText({ name, detail }: Fault, rows: Named[], now: number): string 
     case 'feed_unreachable':
     case 'feed_age': return feedText(detail, rows, now);
     case 'monitor_overdue': return 'Open positions are not checked right now, so a stop or target can be missed.';
-    case 'cycle_deadline': return `The last market check took too long for ${timeframes}.`;
-    case 'cycle_hook_error': return `A step of the last market check failed for ${timeframes}.`;
-    case 'cycle_overdue': return `The market check is late for ${timeframes}.`;
+    case 'cycle_deadline': return `The last check of the instruments took too long for ${timeframes}.`;
+    case 'cycle_hook_error': return `A step of the last check of the instruments failed for ${timeframes}.`;
+    case 'cycle_overdue': return `The check of the instruments is late for ${timeframes}.`;
     case 'calendar_ends': return 'The trading calendar of US funds and stocks needs its next dates, so install a newer version.';
     default: return detail;
   }
@@ -49,4 +58,4 @@ export function systemStatus(lost: boolean, health: Pick<Health, 'degraded' | 'h
 
 // The api also marks a row as stale while its market is closed, so stale alone is no fault.
 export const priceStopped = (row: Pick<DeskRow, 'symbol' | 'stale'>, degraded?: Fault[] | null) => !!degraded?.some(({ name, detail }) =>
-  (name === 'feed_unreachable' && !!row.stale) || ((name === 'feed_unreachable' || name === 'feed_age') && symbolsIn(detail).includes(row.symbol)));
+  (name === 'feed_unreachable' && !!row.stale && withoutBasis(detail) !== '') || ((name === 'feed_unreachable' || name === 'feed_age') && symbolsIn(detail).includes(row.symbol)));

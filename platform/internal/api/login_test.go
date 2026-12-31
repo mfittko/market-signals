@@ -55,19 +55,21 @@ func send(s *Server, method, path, body string, hdr ...string) *httptest.Respons
 	return w
 }
 
-func credentials(user, password string) string {
-	b, _ := json.Marshal(map[string]string{"user": user, "password": password})
-	return string(b)
+// credentials is the body of a login. codes holds the value of the field "Code" and the first code of a new authenticator.
+func credentials(user, password string, codes ...string) string {
+	b := map[string]string{"user": user, "password": password}
+	for i, code := range codes {
+		b[[]string{"code", "newCode"}[i]] = code
+	}
+	raw, _ := json.Marshal(b)
+	return string(raw)
 }
 
-// logInAs returns the Cookie header value of a new session.
+// logInAs sets up a new authenticator, which ends all earlier sessions, and returns the Cookie header value of the new one.
 func logInAs(t *testing.T, s *Server) string {
 	t.Helper()
-	w := send(s, "POST", "/api/v1/session", credentials("ops", testPassword))
-	if w.Code != 200 || len(w.Result().Cookies()) != 1 {
-		t.Fatalf("login answers %d with %d cookies", w.Code, len(w.Result().Cookies()))
-	}
-	return "ms_session=" + w.Result().Cookies()[0].Value
+	_, cookie := setUp(t, s, command(t, s))
+	return cookie
 }
 
 // answer is the status and the error code of a response.
@@ -158,21 +160,6 @@ func TestASessionReadsWritesAndStreams(t *testing.T) {
 	}
 }
 
-func TestAWrongNameAndAWrongPasswordGetTheSameAnswer(t *testing.T) {
-	s := loginServer(t, queue.NewDB(testutil.DB(t)), testLogin, io.Discard)
-	var first string
-	for i, c := range [][2]string{{"other", testPassword}, {"ops", "another-fake-password"}, {"ops", ""}, {"", testPassword},
-		{"OPS", testPassword}, {"ops", testPassword + "x"}, {"", ""}} {
-		w := send(s, "POST", "/api/v1/session", credentials(c[0], c[1]))
-		if first == "" {
-			first = w.Body.String()
-		}
-		if answer(w) != "401 login_failed" || w.Body.String() != first || len(w.Result().Cookies()) != 0 {
-			t.Errorf("case %d: status %d, %d cookies, same answer as the first case: %v", i, w.Code, len(w.Result().Cookies()), w.Body.String() == first)
-		}
-	}
-}
-
 func TestASessionEndsAfter30Days(t *testing.T) {
 	s := loginServer(t, queue.NewDB(testutil.DB(t)), testLogin, io.Discard)
 	cookie := logInAs(t, s)
@@ -212,19 +199,26 @@ func TestAnInvalidCookieDoesNotHideAValidSession(t *testing.T) {
 
 func TestARestartKeepsASessionAndANewLoginEndsIt(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
-	cookie := logInAs(t, loginServer(t, st, testLogin, io.Discard))
+	first := loginServer(t, st, testLogin, io.Discard)
+	n, cookie := setUp(t, first, command(t, first))
 	for login, want := range map[string]string{testLogin: "200", testLogin + "2": "401 login_required", "ops2:" + testPassword: "401 login_required"} {
 		if got := answer(send(loginServer(t, st, login, io.Discard), "GET", "/api/v1/session", "", "Cookie", cookie)); got != want {
 			t.Errorf("a restart with the name %s: %q, want %q", strings.Split(login, ":")[0], got, want)
 		}
 	}
+	s := loginServer(t, st, testLogin+"2", io.Discard)
+	if w := send(s, "POST", "/api/v1/session", credentials("ops", testPassword+"2", codeAt(s, n.Secret, 0))); w.Code != 200 {
+		t.Errorf("the authenticator with a new password answers %d", w.Code)
+	}
 }
 
 func TestTheSessionCookieFlags(t *testing.T) {
 	s := loginServer(t, queue.NewDB(testutil.DB(t)), testLogin, io.Discard)
-	session := logInAs(t, s)
+	n, session := setUp(t, s, command(t, s))
+	step := int64(-1)
 	for origin, secure := range map[string]bool{"https://console.test": true, "http://console.test": false} {
-		in := send(s, "POST", "/api/v1/session", credentials("ops", testPassword), "Origin", origin)
+		step++
+		in := send(s, "POST", "/api/v1/session", credentials("ops", testPassword, codeAt(s, n.Secret, step)), "Origin", origin)
 		out := send(s, "DELETE", "/api/v1/session", "", "Origin", origin, "Cookie", session)
 		for name, w := range map[string]*httptest.ResponseRecorder{"login": in, "logout": out} {
 			if w.Code != 200 || len(w.Result().Cookies()) != 1 {

@@ -1,0 +1,1 @@
+- Console: the texts now say instrument for what you trade or watch, for example WTI Crude or AAPL, and market only for a group of instruments or the trading place. The card "Signal alerts per market" in Settings is now "Signal alerts per instrument". The Alerts page, the page of an instrument, a tile of the Desk and the system status of the Desk use the same word (#888)

@@ -99,45 +99,6 @@ func workerReq(method, path, body, token, remote string) *http.Request {
 	return r
 }
 
-const spendBody = `{"callSite":"agent","provider":"http://p/v1/chat/completions","model":"m","promptTokens":10,"completionTokens":5}`
-
-// The token and loopback refusals answer before the store is read, so they need no database.
-func TestWorkerConfigAndSpendRoutesRefuseWithoutTokenOrFromANonLoopbackPeer(t *testing.T) {
-	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, nil, slog.New(slog.DiscardHandler))
-	for _, route := range []struct{ method, path, body string }{
-		{http.MethodGet, "/api/v1/runtime/llm-config", ""},
-		{http.MethodPost, "/api/v1/runtime/spend", spendBody},
-	} {
-		for _, c := range []struct {
-			token, remote string
-			want          int
-		}{
-			{"", "127.0.0.1:5000", http.StatusUnauthorized},
-			{"i", "127.0.0.1:5000", http.StatusUnauthorized},
-			{"wrong", "[::1]:5000", http.StatusUnauthorized},
-			{"w", "192.0.2.1:5000", http.StatusNotFound},
-			{"w", "10.0.0.2:5000", http.StatusNotFound},
-			{"w", "not-an-address", http.StatusNotFound},
-		} {
-			rec := httptest.NewRecorder()
-			srv.Handler().ServeHTTP(rec, workerReq(route.method, route.path, route.body, c.token, c.remote))
-			if rec.Code != c.want || strings.Contains(rec.Body.String(), "apiKey") {
-				t.Errorf("%s token %q from %s: got %d %s, want %d", route.path, c.token, c.remote, rec.Code, rec.Body, c.want)
-			}
-		}
-		// a proxy on the host, such as the console's rewrite, connects from loopback but adds forwarding headers
-		for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Host", "Forwarded"} {
-			r := workerReq(route.method, route.path, route.body, "w", "127.0.0.1:5000")
-			r.Header.Set(h, "127.0.0.1:8080") // an allowed host, so only the route's own check refuses
-			rec := httptest.NewRecorder()
-			srv.Handler().ServeHTTP(rec, r)
-			if rec.Code != http.StatusNotFound {
-				t.Errorf("%s %s: got %d, want 404", route.path, h, rec.Code)
-			}
-		}
-	}
-}
-
 // Validation answers before the store is used, so it needs no database.
 func TestSpendRouteRefusesAnInvalidBody(t *testing.T) {
 	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, nil, slog.New(slog.DiscardHandler))

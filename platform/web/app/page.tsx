@@ -1,12 +1,15 @@
 'use client';
 import Link from 'next/link';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, money, type ApiError, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { api, money, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
 import { priceStopped, systemStatus } from '@/lib/health-text';
 import { useLive, useNow } from '@/lib/live';
-import { oldTrade, when } from '@/lib/time';
+import { liveTitle, useLivePrice, type Tick } from '@/lib/live-price';
+import { oldTrade } from '@/lib/time';
 import { BotBadge, useActiveBots } from '@/lib/bots';
+import { shownLook } from '@/lib/theme';
+import { DeskSplit, type PaperPosition } from '@/components/DeskSplit';
 import { Ago, Card, Loading, ModeChip } from '@/components/ui';
 import { MiniCandles } from '@/components/MiniCandles';
 
@@ -21,60 +24,13 @@ const GRAN_KEY = 'ms-desk-gran', SIZE_KEY = 'ms-desk-size', FAV_KEY = 'ms-desk-f
 const load = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
 const save = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private window */ } };
 
-// True while the element with this ref is on the screen or at most 200 px above or below it.
-function useNear() {
-  const [near, setNear] = useState(false);
-  const ref = useCallback((el: HTMLElement | null) => {
-    if (!el) return;
-    const seen = new IntersectionObserver((entries) => setNear(entries[entries.length - 1].isIntersecting), { rootMargin: '200px 0px' });
-    seen.observe(el);
-    return () => seen.disconnect();
-  }, []);
-  return { ref, near };
-}
-
-// Latest live price for one Desk card or row, polled every 2 s while it is near and the tab is visible, like the instrument page.
-// The ref belongs to the element that holds the price, which stays in the page without a price too.
-// Green or red shows the direction of the last change; the first colour compares with the api's previous different mid. A failed poll hides the price.
-// shortcut: one poll per near card, and the others ask nothing; the api caches 1 s per instrument, add a batch endpoint if many are near at once.
-const PRICE_POLL_MS = 2000;
-type Tick = { mid: number; dir: number; time: string | null };
-function useLivePrice(slug: string) {
-  const { ref, near } = useNear();
-  const [p, setP] = useState<Tick | null>(null);
-  const [closed, setClosed] = useState(false); // only a market with a calendar says so
-  useEffect(() => {
-    if (!near) return;
-    setP(null); // the price from before the return can be old, and a request that hangs would leave it there
-    let dead = false, busy = false;
-    const pull = async () => {
-      // one pull at a time, so an older response never lands after a newer one
-      if (busy || document.visibilityState !== 'visible') return;
-      busy = true;
-      try {
-        const r = await api<{ mid: number; prevMid?: number | null; time?: string | null }>(`/instruments/${slug}/price`);
-        // the first colour comes from the api's previous different mid; later ones from this card's own last mid
-        if (dead || !Number.isFinite(r.mid)) return;
-        setClosed(false);
-        setP((o) => ({ mid: r.mid, time: r.time ?? null, dir: Math.sign(r.mid - (o?.mid ?? r.prevMid ?? r.mid)) || (o?.dir ?? 0) }));
-      } catch (e) { if (!dead) { setP(null); setClosed((e as ApiError).code === 'market_closed'); } }
-      finally { busy = false; }
-    };
-    void pull();
-    const t = setInterval(pull, PRICE_POLL_MS);
-    document.addEventListener('visibilitychange', pull); // a returning tab refreshes at once instead of showing the old mid
-    return () => { dead = true; clearInterval(t); document.removeEventListener('visibilitychange', pull); };
-  }, [slug, near]);
-  return { ref, near, p, closed };
-}
-
 const tone = (dir: number) => (dir > 0 ? 'good-t' : dir < 0 ? 'bad-t' : '');
 
 // An old last trade is grey and shows its time, a newer price has the time in its tooltip.
 function priceLook(symbol: string, p: Tick) {
   const old = oldTrade(symbol, p.time, Date.now());
   return {
-    look: old ? 'muted old' : tone(p.dir), title: old ? undefined : p.time ? `Live price, ${when(p.time)}` : 'Live price',
+    look: old ? 'muted old' : tone(p.dir), title: old ? undefined : liveTitle(p),
     text: old ? <>{p.mid} <span className="small">{old}</span></> : p.mid,
   };
 }
@@ -108,30 +64,33 @@ function SwingLine({ t }: { t: SwingTrade }) {
 }
 
 // The positions of a route, read again on each change of refresh. Empty before the first good answer. A failed read keeps
-// the last list, and an answer without a list counts as a failed read.
+// the last list, and an answer without a list counts as a failed read. ok tells whether the last read was good, and is
+// undefined before the first one ends.
 function usePositions<T>(path: string, pick: (body: any) => T[] | undefined, refresh: string) {
-  const [list, setList] = useState<T[]>([]);
-  const [failed, setFailed] = useState(false);
+  const [body, setBody] = useState<any>(); // the last good answer
+  const [ok, setOk] = useState<boolean>();
   useEffect(() => {
     let dead = false;
     api(path).then((body) => {
       const read = pick(body);
       if (dead) return;
-      if (read) setList(read);
-      setFailed(!read);
-    }).catch(() => { if (!dead) setFailed(true); });
+      if (read) setBody(body);
+      setOk(!!read);
+    }).catch(() => { if (!dead) setOk(false); });
     return () => { dead = true; };
   }, [path, refresh]);
-  return { list, failed, setFailed };
+  return { list: (body && pick(body)) as T[] | undefined ?? [], body, ok, setOk };
 }
 
-type PaperPosition = { id: number; instrument: string; side: string; unrealized: number };
 const LOST_AFTER_MS = 5000, READ_LIMIT_MS = 4000; // the limit ends each read before the next one starts
 
 export default function Desk() {
+  const [split, setSplit] = useState(false);
+  useLayoutEffect(() => setSplit(shownLook('desk') === 'split'), []); // the first render equals the one of the server
+  const [readAt, setReadAt] = useState(0);
   const [rows, setRows] = useState<DeskRow[] | null>(null);
   const [closed, setClosed] = useState({ realized: 0, trades: 0, wins: 0 });
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(); // of /desk: undefined before the first answer, null after a good one
   const [market, setMarket] = useState('all');
   const [active, setActive] = useState(true);
   const [gran, setGran] = useState('M5');
@@ -180,6 +139,7 @@ export default function Desk() {
   const [mode, setMode] = useState<string>(); // constant for one api process, so a later failed read keeps it
   // The paused pairs of the last successful read. A failed read keeps them, so no tile moves and no link loses its timeframe.
   const [pausedPairs, setPausedPairs] = useState<string[]>([]);
+  const [knownFaults, setKnownFaults] = useState<Health['degraded']>([]); // of the same read, for the Desk of DeskSplit
   const pausedGran = (symbol: string) => pausedPairs.find((p) => p.startsWith(`${symbol}|`))?.split('|')[1];
   // A run event changes no health, so a tick reads it again only after a failed read.
   const healthFailed = useRef(false);
@@ -190,14 +150,14 @@ export default function Desk() {
     api<Health>('/health').then((h) => {
       if (dead) return;
       healthFailed.current = false;
-      setHealth(h); setMode(h.mode); setPausedPairs((h.bots ?? []).filter((b) => b.pause).map((b) => b.combo));
+      setHealth(h); setMode(h.mode); setKnownFaults(h.degraded); setPausedPairs((h.bots ?? []).filter((b) => b.pause).map((b) => b.combo));
     }).catch(() => { if (!dead) { healthFailed.current = true; setHealth(null); } });
     return () => { dead = true; };
   }, [minute, healthRetry]);
 
   useEffect(() => {
     let dead = false;
-    api('/desk', undefined, deskSchema).then((d) => { if (!dead) { setRows(d.instruments); setClosed(d); setError(null); } })
+    api('/desk', undefined, deskSchema).then((d) => { if (!dead) { setRows(d.instruments); setClosed(d); setError(null); setReadAt(Date.now()); } })
       .catch((e) => { if (!dead) setError(e instanceof ContractError ? e.message : `Cannot reach the control plane: ${e instanceof Error ? e.message : String(e)}`); });
     return () => { dead = true; };
   }, [tick, minute]);
@@ -209,15 +169,16 @@ export default function Desk() {
       .catch(() => { if (!dead) setSwing({ trades: [], error: 'Swing trades unavailable: the console cannot load them.' }); });
     return () => { dead = true; };
   }, [tick, minute]);
-  const { list: agentPositions, failed: agentsFailed, setFailed: setAgentsFailed } = usePositions<ShadowPosition>('/positions?status=open', (b) => b.positions, `${tick} ${minute}`);
-  const { list: paperPositions, failed: paperFailed, setFailed: setPaperFailed } = usePositions<PaperPosition>('/portfolio', (b) => b.portfolio?.positions, `${tick} ${minute}`);
-  // The failed reads of a lost connection are old when it ends. A layout effect clears them before the page shows them.
+  const { list: agentPositions, ok: agentsOk, setOk: setAgentsOk } = usePositions<ShadowPosition>('/positions?status=open', (b) => b.positions, `${tick} ${minute}`);
+  const { list: paperPositions, ok: paperOk, setOk: setPaperOk, body: book } = usePositions<PaperPosition>('/portfolio', (b) => b.portfolio?.positions, `${tick} ${minute}`);
+  const { bots, ok: botsOk, setOk: setBotsOk } = useActiveBots(minute, tick); // a pause sends no run event
+  // The reads of a lost connection are old when it ends. A layout effect forgets their results before the page shows them.
+  // The tiles keep a good health, but DeskSplit waits for a new one before it says that nothing needs the operator.
   useLayoutEffect(() => {
-    if (!lost) { setError(null); setHealth((h) => h ?? undefined); setSwing((s) => (s?.error ? null : s)); setAgentsFailed(false); setPaperFailed(false); }
+    if (!lost) { setError(undefined); setHealth((h) => (split ? undefined : h ?? undefined)); setSwing((s) => (s?.error ? null : s)); setAgentsOk(undefined); setPaperOk(undefined); setBotsOk(undefined); }
   }, [lost]);
 
   const markets = useMemo(() => ['all', ...Array.from(new Set((rows ?? []).map((r) => r.market)))], [rows]);
-  const bots = useActiveBots(minute, tick); // a pause sends no run event
   // an open position stays in view after its bot or agent is switched off
   const isActive = (r: DeskRow) => bots?.has(r.symbol) || r.agents.some((a) => a.enabled)
     || agentPositions.some((p) => p.instrument === r.symbol && p.needsAttention) || paperPositions.some((p) => p.instrument === r.symbol);
@@ -228,7 +189,7 @@ export default function Desk() {
   const shown = (rows ?? []).filter((r) => !favs.includes(r.symbol) && (query ? found(r) : (market === 'all' || r.market === market) && (!active || isActive(r))));
   shown.sort((a, b) => Number(!!pausedGran(b.symbol)) - Number(!!pausedGran(a.symbol)));
 
-  const href = (r: DeskRow) => { const paused = pausedGran(r.symbol); return `/instruments/${r.slug}${paused ? `?granularity=${encodeURIComponent(paused)}` : ''}`; };
+  const href = (r: DeskRow, tileGran?: string) => { const g = pausedGran(r.symbol) ?? tileGran; return `/instruments/${r.slug}${g ? `?granularity=${encodeURIComponent(g)}` : ''}`; };
   // shortcut: in a tile it is a button inside the card link; preventDefault keeps the click from navigating. Split the card into link + actions if more buttons arrive.
   const star = (r: DeskRow) => {
     const fav = favs.includes(r.symbol);
@@ -259,7 +220,7 @@ export default function Desk() {
     const stop = stopped(r);
     // the position links stand outside the card, because the whole card is one link
     return <div className="tile" key={r.symbol}>
-      <Link href={href(r)} className="card inst">
+      <Link href={href(r, gran)} className="card inst">
         <div className="row"><h3>{r.name}</h3>
           <span className="marks"><span className="bots"><BotBadge grans={bots?.get(r.symbol)} /></span>{star(r)}</span></div>
         <LiveRow r={r} gran={gran} height={SIZES[size].candles} />
@@ -299,29 +260,47 @@ export default function Desk() {
     {size !== LIST && <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>}
   </>;
   // one message for one cause: a lost connection explains a failed /desk read, and that explains the other failed reads
-  const status = systemStatus(lost, health, rows, now, agentsFailed || paperFailed);
+  const status = systemStatus(lost, health, rows, now, agentsOk === false || paperOk === false);
+
+  // the parts that both layouts show
+  const modeChip = (mode || health !== undefined) && <ModeChip mode={mode} />;
+  const realized = rows && closed.trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={closed.realized >= 0 ? 'good-t' : 'bad-t'}>{money(closed.realized)}</span><span className="won"> · {closed.wins} of {closed.trades} trades won</span></Link>;
+  // the search is no typed text of the page, so its input event stays away from the copilot
+  const finder = (onEnter?: () => void) => rows && <input ref={box} type="text" className="find" placeholder="Find an instrument" aria-label="Find an instrument" autoComplete="off" autoCorrect="off" value={text}
+    onInput={(e) => e.stopPropagation()} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setText(''); else if (e.key === 'Enter') onEnter?.(); }} />;
+  const statusText = status && (status.ok ? <Link href="/runs" className="good-t"><span className="dot" aria-hidden="true" />{status.lines[0]}</Link>
+    : <div className="msg err"><div>{status.lines.map((line) => <div key={line}>{line}</div>)}</div>{health?.oandaOff && <Link href="/settings#providers">Open Settings</Link>}<Link href="/runs">Open Runs</Link></div>);
+  const errors = <>
+    {error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{error}</div>}
+    {swing?.error && !error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{swing.error}</div>}
+  </>;
+  const swingLines = swing?.trades.map((t) => <SwingLine key={t.instrument + t.entryTime} t={t} />);
+  const loading = !rows && !error && !lost && <Loading />;
+  const foundLine = (matches: number) => <div className="found"><span role="status">{query && (matches === 0 ? 'No instrument matches.' : `${matches} ${matches === 1 ? 'match' : 'matches'}`)}</span>
+    {query && matches === 0 && <Link href="/settings#providers">Add a US stock or fund by its ticker</Link>}
+    {query && <button type="button" className="ghost" onClick={() => { setText(''); box.current?.focus(); }}>Clear search</button>}</div>;
+  const noRows = 'No instruments yet. The api adds them when it starts. Read the api log, then restart the api.';
+
+  if (split) {
+    const reads: [string, boolean | undefined][] = [['instruments', error === undefined ? error : !error], ['system status', health === null ? false : health && true],
+      ['positions', paperOk], ['positions', agentsOk], ['bots', botsOk]];
+    return <DeskSplit {...{ rows, favs, bots, isActive, pausedGran, faults: knownFaults, agentPositions, paperPositions, now, lost, reads, href, star, warnings, finder, foundLine, loading, errors, swingLines, noRows, modeChip, realized, readAt }}
+      healthy={!!status?.ok} statusText={(lost || !error) && statusText} equity={book?.portfolio.equity} typed={text} query={query} search={(q) => { setText(q); setQuery(q.trim().toLowerCase()); }} />;
+  }
 
   return (
     <main className="wrap low-top desk-page">
-      <div className="top"><div className="left"><h1>Desk</h1>{(mode || health !== undefined) && <ModeChip mode={mode} />}
-        {rows && closed.trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={closed.realized >= 0 ? 'good-t' : 'bad-t'}>{money(closed.realized)}</span><span className="won"> · {closed.wins} of {closed.trades} trades won</span></Link>}</div>
+      <div className="top"><div className="left"><h1>Desk</h1>{modeChip}
+        {realized}</div>
         <div className="left finder">
-          {/* the search is no typed text of the page, so its input event stays away from the copilot */}
-          {rows && <input ref={box} type="text" className="find" placeholder="Find an instrument" aria-label="Find an instrument" autoComplete="off" autoCorrect="off" value={text}
-            onInput={(e) => e.stopPropagation()} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setText(''); }} />}
+          {finder()}
           <div className="left controls">{controls}</div></div>
-        {(lost || !error) && <div className="system" role="status">
-          {status && (status.ok ? <Link href="/runs" className="good-t"><span className="dot" aria-hidden="true" />{status.lines[0]}</Link>
-            : <div className="msg err"><div>{status.lines.map((line) => <div key={line}>{line}</div>)}</div>{health?.oandaOff && <Link href="/settings#providers">Open Settings</Link>}<Link href="/runs">Open Runs</Link></div>)}
-        </div>}
+        {(lost || !error) && <div className="system" role="status">{statusText}</div>}
       </div>
-      {error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{error}</div>}
-      {swing?.error && !error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{swing.error}</div>}
-      {!!swing?.trades.length && <section aria-label="Swing trades" className="small" style={{ marginBottom: 16 }}>{swing.trades.map((t) => <SwingLine key={t.instrument + t.entryTime} t={t} />)}</section>}
-      {!rows ? !error && !lost && <Loading /> : <>
-        <div className="found"><span role="status">{query && (matches === 0 ? 'No instrument matches.' : `${matches} ${matches === 1 ? 'match' : 'matches'}`)}</span>
-          {query && matches === 0 && <Link href="/settings#providers">Add a US stock or fund by its ticker</Link>}
-          {query && <button type="button" className="ghost" onClick={() => { setText(''); box.current?.focus(); }}>Clear search</button>}</div>
+      {errors}
+      {!!swingLines?.length && <section aria-label="Swing trades" className="small" style={{ marginBottom: 16 }}>{swingLines}</section>}
+      {!rows ? loading : <>
+        {foundLine(matches)}
         {favRows.length > 0 && <section aria-label="Favourites" style={{ marginBottom: 20 }}>
           <h2 className="small muted" style={{ margin: '0 0 8px' }}>Favourites</h2>
           {show(favRows)}
@@ -333,7 +312,7 @@ export default function Desk() {
           <label className="switch"><input type="checkbox" data-copilot="Only with a bot or agent" disabled={locked} checked={active} onChange={(e) => pickActive(e.target.checked)} /> Only with a bot or agent ({rows.filter(isActive).length} of {rows.length})</label>
         </div>
         {shown.length > 0 ? show(shown) : !query && (
-          <Card><div className="empty">{rows.length === 0 ? 'No instruments yet. The api adds them when it starts. Read the api log, then restart the api.'
+          <Card><div className="empty">{rows.length === 0 ? noRows
             // a bot can be on for an instrument that is not listed, and bots is null before its first good read
             : active && bots?.size === 0 && !rows.some(isActive) ? <>No bot or agent is on. <Link href="/strategies">Create a strategy</Link>. Then add a bot, or switch one on, under <Link href="/settings#bots">Paper bots in Settings</Link>. You can also add an agent on the page of an instrument.</>
             : `No ${favRows.length ? 'other ' : ''}instruments match these filters.`}
