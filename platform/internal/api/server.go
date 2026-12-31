@@ -245,6 +245,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/transcribe", s.transcribe)
 	if s.cfg.ChatModel != nil && s.cfg.ChatTools != nil && s.st != nil && s.st.DB != nil {
 		m.HandleFunc("POST /api/v1/chat", s.chatTurn)
+		m.HandleFunc("POST /api/v1/chat/suggestions", s.chatSuggestions)
 		m.HandleFunc("GET /api/v1/chat/threads", s.chatHistory)
 		m.HandleFunc("GET /api/v1/chat/threads/{thread}/messages", s.chatHistory)
 		m.HandleFunc("DELETE /api/v1/chat/threads/{thread}", s.chatDelete)
