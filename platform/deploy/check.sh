@@ -19,6 +19,7 @@ MS_WORKER_TOKEN="check-only-worker-$RANDOM"
 MS_INGEST_TOKEN="check-only-ingest-$RANDOM"
 MS_OPERATOR_TOKEN="check-only-operator-$RANDOM"
 export COMMIT MS_LOGIN MS_WORKER_TOKEN MS_INGEST_TOKEN MS_OPERATOR_TOKEN
+unset MS_PULLBACK_START # only the api that sets it below may record the forward test
 
 cleanup() {
   local code=$? n
