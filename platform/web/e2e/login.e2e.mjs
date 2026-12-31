@@ -4,7 +4,8 @@
 //   E2E_API_BIN   the built api, go build -o <file> ./cmd/api (required)
 //   E2E_OUT       screenshots of each failing scenario
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -24,6 +25,21 @@ mkdirSync(OUT, { recursive: true });
 const NAME = 'e2e-owner';
 const PASSWORD = 'e2e-only-password'; // of the test api alone
 const INSTRUMENT = '/instruments/smoke-test?granularity=M5';
+const REFUSED = 'Wrong name, password or code. First login or lost phone: see the README.';
+
+// The authenticator app of the running scenario: its key and the time step of its last code. A code works once.
+let authenticator;
+async function nextCode() {
+  if (Date.now() % 30_000 > 28_000) await delay(2000); // a code of the step before ends with this step
+  const step = Math.max(authenticator.step + 1, Math.floor(Date.now() / 30_000) - 1);
+  await delay(Math.max(0, (step - 1) * 30_000 - Date.now())); // the api takes the code of one step ahead
+  authenticator.step = step;
+  const bits = [...authenticator.secret].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
+  const counter = Buffer.alloc(8);
+  counter.writeBigInt64BE(BigInt(step));
+  const mac = createHmac('sha1', Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)))).update(counter).digest();
+  return String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+}
 
 async function freePort() {
   const probe = createServer().listen(0, '127.0.0.1');
@@ -48,7 +64,7 @@ function consoleFor(api, dir) {
 
 const running = (child) => child.exitCode === null && child.signalCode === null; // a signal leaves exitCode null
 
-async function startStack(login) {
+async function startStack(login, fresh) {
   const dir = mkdtempSync(join(tmpdir(), 'login-e2e-'));
   const [apiPort, webPort] = [await freePort(), await freePort()];
   const api = `http://127.0.0.1:${apiPort}`, base = `http://127.0.0.1:${webPort}`;
@@ -75,6 +91,7 @@ async function startStack(login) {
   };
   const stack = {
     api, base, log: () => log,
+    recoveryCode: () => execFileSync(BIN, ['-recovery-code', NAME], { env: { ...env, MS_LOGIN: login }, encoding: 'utf8' }).trim(),
     async stop() {
       for (const child of children) if (running(child)) { child.kill(); await once(child, 'exit'); }
       rmSync(dir, { recursive: true, force: true });
@@ -90,6 +107,12 @@ async function startStack(login) {
       INSERT INTO chat_threads (source_key, title, created_at) VALUES ('go:thread:e2e', 'Earlier question', '2026-01-02T12:00:00.000000Z');
       INSERT INTO chat_messages (source_key, thread_key, role, content, created_at) VALUES ('go:message:e2e', 'go:thread:e2e', 'user', 'What did I ask?', '2026-01-02T12:00:00.000000Z')`);
     store.close();
+    if (login && !fresh) {
+      const code = stack.recoveryCode();
+      const post = (body) => fetch(`${api}/api/v1/session`, { method: 'POST', body: JSON.stringify({ user: NAME, password: PASSWORD, code, ...body }) }).then((r) => r.json());
+      authenticator = { secret: (await post()).setup.secret, step: 0 };
+      assert.equal((await post({ newCode: await nextCode() })).login, true);
+    }
     await answers(start(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(webPort), '-H', '127.0.0.1'], {}, consoleFor(api, dir)), base);
   } catch (e) { await stack.stop(); throw e; }
   return stack;
@@ -97,8 +120,9 @@ async function startStack(login) {
 
 const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 let failed = 0;
-async function scenario(name, login, width, run, device = {}) {
-  const stack = await startStack(login);
+// fresh: the copy has no authenticator yet
+async function scenario(name, login, width, run, { fresh, ...device } = {}) {
+  const stack = await startStack(login, fresh);
   const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'en-US', ...device });
   context.setDefaultTimeout(10_000);
   await context.route('**/api/v1/**', (route) => {
@@ -111,7 +135,7 @@ async function scenario(name, login, width, run, device = {}) {
   });
   const page = await context.newPage();
   try {
-    await run({ page, context, base: stack.base });
+    await run({ page, context, base: stack.base, recoveryCode: stack.recoveryCode });
     console.log(`ok   ${name} (${width} px)`);
   } catch (e) {
     failed++;
@@ -126,9 +150,10 @@ async function scenario(name, login, width, run, device = {}) {
 const form = (page) => page.getByRole('form', { name: 'Log in', exact: true });
 const heading = (page, name) => page.getByRole('heading', { name, exact: true, level: 1 });
 const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
-async function logIn(page) {
+async function logIn(page, code) {
   await form(page).getByLabel('Name').fill(NAME);
   await form(page).getByLabel('Password').fill(PASSWORD);
+  await form(page).getByLabel('Code').fill(code ?? await nextCode());
   await form(page).getByRole('button', { name: 'Log in', exact: true }).click();
   await form(page).waitFor({ state: 'detached' });
 }
@@ -143,25 +168,31 @@ async function onlyLogin(page) {
 for (const width of [1440, 390]) {
   await scenario('the form takes the keyboard and the same address then shows its data', `${NAME}:${PASSWORD}`, width, async ({ page, base }) => {
     await page.goto(base + INSTRUMENT);
-    const user = form(page).getByLabel('Name'), password = form(page).getByLabel('Password');
+    const user = form(page).getByLabel('Name'), password = form(page).getByLabel('Password'), code = form(page).getByLabel('Code');
     await form(page).waitFor();
     assert.equal(await heading(page, 'Smoke test').count(), 0, 'the page shows data without a session');
     assert.ok(await focused(user), 'the first field has no focus');
     assert.equal(await user.getAttribute('autocomplete'), 'username');
     assert.equal(await password.getAttribute('autocomplete'), 'current-password');
     assert.equal(await password.getAttribute('type'), 'password');
+    assert.deepEqual(await code.evaluate((el) => [el.type, el.inputMode, el.autocomplete, el.getAttribute('autocapitalize')]), ['text', '', 'one-time-code', 'off'],'the code opens another keyboard');
 
     await page.keyboard.type(NAME);
     await page.keyboard.press('Tab');
     assert.ok(await focused(password), 'Tab does not reach the password');
     await page.keyboard.type('wrong');
+    await page.keyboard.press('Tab');
+    assert.ok(await focused(code), 'Tab does not reach the code');
+    await page.keyboard.type('123456');
     await page.keyboard.press('Enter');
-    await form(page).getByRole('alert').getByText('Wrong name or password.', { exact: true }).waitFor();
+    await form(page).getByRole('alert').getByText(REFUSED, { exact: true }).waitFor();
     assert.equal(await user.inputValue(), NAME, 'the name was lost');
-    assert.equal(await password.inputValue(), '', 'the wrong password stayed');
+    assert.equal(await password.inputValue() + await code.inputValue(), '', 'the wrong password or the code stayed');
     assert.ok(await focused(password), 'the password has no focus after the refusal');
 
     await page.keyboard.type(PASSWORD);
+    await page.keyboard.press('Tab');
+    await page.keyboard.type(await nextCode());
     await page.keyboard.press('Enter');
     await heading(page, 'Smoke test').waitFor();
     assert.equal(page.url(), base + INSTRUMENT);
@@ -177,6 +208,7 @@ await scenario('every page asks for the login and a failed connection does not',
   await context.route('**/api/v1/**', (route) => route.abort());
   await form(page).getByLabel('Name').fill(NAME);
   await form(page).getByLabel('Password').fill(PASSWORD);
+  await form(page).getByLabel('Code').fill('123456');
   await page.keyboard.press('Enter');
   await form(page).getByRole('alert').getByText(/^Not logged in\./).waitFor();
   assert.equal(await form(page).getByLabel('Password').inputValue(), PASSWORD, 'a failed connection cleared the password');
@@ -357,6 +389,7 @@ await scenario('the whole form fits on a phone without scrolling', `${NAME}:${PA
       await page.setViewportSize({ width, height });
       const parts = {
         logo: page.getByRole('main').locator('img'), name: form(page).getByLabel('Name'), password: form(page).getByLabel('Password'),
+        code: form(page).getByLabel('Code'),
         button: form(page).getByRole('button', { name: 'Log in', exact: true }),
       };
       for (const [part, locator] of Object.entries(parts)) {
@@ -371,10 +404,57 @@ await scenario('the whole form fits on a phone without scrolling', `${NAME}:${PA
   await fits('empty form');
   await form(page).getByLabel('Name').fill(NAME);
   await form(page).getByLabel('Password').fill('wrong');
+  await form(page).getByLabel('Code').fill('123456');
   await form(page).getByRole('button', { name: 'Log in', exact: true }).click();
-  await form(page).getByRole('alert').getByText('Wrong name or password.', { exact: true }).waitFor();
+  await form(page).getByRole('alert').getByText(REFUSED, { exact: true }).waitFor();
   await fits('wrong password');
 }, { hasTouch: true, isMobile: true });
+
+for (const width of [1440, 390]) {
+  await scenario('a recovery code opens the setup of the authenticator', `${NAME}:${PASSWORD}`, width, async ({ page, base, recoveryCode }) => {
+    const steps = page.getByRole('form', { name: 'Set up the authenticator', exact: true });
+    const field = steps.getByLabel('First code of the authenticator'), button = steps.getByRole('button', { name: 'Finish the setup', exact: true });
+    const code = recoveryCode().toLowerCase();
+    const open = async () => {
+      await logIn(page, `${code.slice(0, 8)} ${code.slice(8)}`);
+      const [key, next] = await steps.locator('b').allTextContents();
+      const link = await steps.getByRole('link', { name: 'Open the authenticator', exact: true }).getAttribute('href');
+      assert.equal(link, `otpauth://totp/Market%20Signals:${NAME}?secret=${key.replaceAll(' ', '')}&issuer=Market%20Signals`);
+      assert.match(next, /^([A-Z2-7]{4} ){3}[A-Z2-7]{4}$/);
+      return key;
+    };
+    await page.goto(base + INSTRUMENT);
+    await form(page).waitFor();
+    const key = await open();
+    await steps.getByText(/^Next recovery code: .*Write this code down\. Do not take a screenshot\.$/).waitFor();
+    for (const [w, h] of [[width, 900], [390, 844], [844, 340]]) {
+      await page.setViewportSize({ width: w, height: h });
+      const cut = await page.evaluate(() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll('.login, .login *')].flatMap((el) => {
+        const { left, right, top } = el.getBoundingClientRect();
+        return left < 0 || right > innerWidth || top + scrollY < 0 || el.scrollWidth > el.clientWidth + 1 && el.clientWidth ? [el.outerHTML.slice(0, 80)] : [];
+      })]);
+      assert.deepEqual(cut, [w], `${w} by ${h} px: a part is cut off`);
+      for (const part of [field, button]) {
+        await part.scrollIntoViewIfNeeded();
+        const box = await part.boundingBox();
+        assert.ok(box.y >= 0 && box.y + box.height <= h, `${w} by ${h} px: a part cannot be reached`);
+      }
+    }
+    await page.reload();
+    await form(page).waitFor();
+    assert.equal(await open(), key, 'the same recovery code shows another key');
+
+    await field.fill('12345');
+    await button.click();
+    await steps.getByRole('alert').getByText(REFUSED, { exact: true }).waitFor();
+    assert.ok(await focused(field), 'the first code has no focus after the refusal');
+    authenticator = { secret: key.replaceAll(' ', ''), step: 0 };
+    await page.keyboard.type(await nextCode());
+    await page.keyboard.press('Enter');
+    await heading(page, 'Smoke test').waitFor();
+    assert.equal(page.url(), base + INSTRUMENT);
+  }, width === 390 ? { fresh: true, hasTouch: true, isMobile: true } : { fresh: true });
+}
 
 await browser.close();
 if (failed) { console.error(`${failed} scenario(s) failed`); process.exitCode = 1; }

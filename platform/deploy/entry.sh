@@ -70,5 +70,10 @@ case "${1:-}" in
       sleep 86400 & wait $!
     done ;;
   restore) restore "${2:?usage: entry.sh restore <backup folder>}" ;;
-  *) echo "usage: entry.sh api|worker|console|backup|restore <backup folder>" >&2; exit 2 ;;
+  # works beside a running api and without one. Never the argument of a pod, because its log would then hold the code.
+  recovery-code)
+    name="${2:?usage: entry.sh recovery-code <login name>}"
+    use_db
+    exec /app/bin/api -db "$db" -recovery-code "$name" ;;
+  *) echo "usage: entry.sh api|worker|console|backup|restore <backup folder>|recovery-code <login name>" >&2; exit 2 ;;
 esac

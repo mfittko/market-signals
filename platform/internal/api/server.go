@@ -113,6 +113,11 @@ type Server struct {
 	proposals   sync.Map // confirmation key -> pendingProposal
 	proposalNow func() time.Time
 	sessionNow  func() time.Time
+	// setup is the open setup of a new authenticator, and setupHash the hash of the recovery code that opened it. Only
+	// checkCode uses both, inside db.Write. A restart forgets them, and the row then still holds the old state.
+	setup     factorSetup
+	setupHash string
+	pingEvery time.Duration // of an open event stream, which then also checks its session
 }
 
 func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
@@ -121,7 +126,7 @@ func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
 	}
 	s := &Server{cfg: cfg, st: st, gw: &tools.Gateway{Store: st}, log: log, mux: http.NewServeMux(), boot: time.Now(), hub: newSigHub(), tri: newNewsTriage(), streamsDone: make(chan struct{})}
 	s.prices = &marketdata.PriceSource{Feeds: cfg.Feeds}
-	s.proposalNow, s.sessionNow = time.Now, time.Now
+	s.proposalNow, s.sessionNow, s.pingEvery = time.Now, time.Now, 15*time.Second
 	s.tails.feeds, s.tails.count = cfg.Feeds, 3
 	s.windows.feeds, s.windows.count = cfg.Feeds, liveWindow+1 // the complete bars and the forming one
 	s.windows.places, s.windows.wait = make(chan struct{}, tileReads), tileWait
@@ -325,16 +330,16 @@ func (s *Server) routes() {
 	m.Handle("POST /api/v1/events", s.bearer(s.cfg.IngestToken, s.ingest))
 	m.Handle("POST /api/v1/events/{key}/legacy", s.bearer(s.cfg.IngestToken, s.legacy))
 	// worker runtime protocol
-	m.Handle("GET /api/v1/runtime/tools", s.bearer(s.cfg.WorkerToken, s.toolDefs))
-	m.Handle("GET /api/v1/runtime/llm-config", s.bearer(s.cfg.WorkerToken, s.llmConfig))
-	m.Handle("POST /api/v1/runtime/spend", s.bearer(s.cfg.WorkerToken, s.recordSpend))
-	m.Handle("POST /api/v1/runtime/claim", s.bearer(s.cfg.WorkerToken, s.claim))
-	m.Handle("POST /api/v1/runtime/heartbeat", s.bearer(s.cfg.WorkerToken, s.heartbeat))
-	m.Handle("POST /api/v1/runtime/events", s.bearer(s.cfg.WorkerToken, s.workerEvent))
-	m.Handle("POST /api/v1/runtime/tools/call", s.bearer(s.cfg.WorkerToken, s.toolCall))
-	m.Handle("POST /api/v1/runtime/complete", s.bearer(s.cfg.WorkerToken, s.complete))
-	m.Handle("POST /api/v1/runtime/fail", s.bearer(s.cfg.WorkerToken, s.fail))
-	m.Handle("POST /api/v1/runtime/cancelled", s.bearer(s.cfg.WorkerToken, s.cancelled))
+	m.Handle("GET /api/v1/runtime/tools", s.worker(s.toolDefs))
+	m.Handle("GET /api/v1/runtime/llm-config", s.worker(s.llmConfig))
+	m.Handle("POST /api/v1/runtime/spend", s.worker(s.recordSpend))
+	m.Handle("POST /api/v1/runtime/claim", s.worker(s.claim))
+	m.Handle("POST /api/v1/runtime/heartbeat", s.worker(s.heartbeat))
+	m.Handle("POST /api/v1/runtime/events", s.worker(s.workerEvent))
+	m.Handle("POST /api/v1/runtime/tools/call", s.worker(s.toolCall))
+	m.Handle("POST /api/v1/runtime/complete", s.worker(s.complete))
+	m.Handle("POST /api/v1/runtime/fail", s.worker(s.fail))
+	m.Handle("POST /api/v1/runtime/cancelled", s.worker(s.cancelled))
 }
 
 // --- plumbing ---------------------------------------------------------------
@@ -348,6 +353,18 @@ func (s *Server) bearer(token string, next http.HandlerFunc) http.Handler {
 		}
 		next(w, r)
 	})}
+}
+
+// worker guards a runtime route: the token of the worker and a direct call from the same machine, so no request through
+// the console reaches the route, also not in an encoded form.
+func (s *Server) worker(next http.HandlerFunc) http.Handler {
+	return s.bearer(s.cfg.WorkerToken, func(w http.ResponseWriter, r *http.Request) {
+		if !directLocal(r) {
+			http.NotFound(w, r)
+			return
+		}
+		next(w, r)
+	})
 }
 
 // originGuard rejects browser requests from origins other than the console.
@@ -993,7 +1010,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	poll := time.NewTicker(600 * time.Millisecond)
-	ping := time.NewTicker(15 * time.Second)
+	ping := time.NewTicker(s.pingEvery)
 	defer poll.Stop()
 	defer ping.Stop()
 	for {
@@ -1003,6 +1020,9 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		case <-s.streamsDone:
 			return
 		case <-ping.C:
+			if user, _ := s.sessionUser(r); user == "" { // also after a failed read; the browser then connects again
+				return
+			}
 			fmt.Fprint(w, ": ping\n\n")
 			fl.Flush()
 		case kind := <-sigNotice:

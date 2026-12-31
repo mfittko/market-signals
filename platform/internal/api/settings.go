@@ -39,15 +39,6 @@ func directLocal(r *http.Request) bool {
 	return err == nil && perr == nil && ip.IsLoopback() && !proxied
 }
 
-// localWorker answers 404 itself and returns false unless the request is directLocal.
-func localWorker(w http.ResponseWriter, r *http.Request) bool {
-	if !directLocal(r) {
-		http.NotFound(w, r)
-		return false
-	}
-	return true
-}
-
 // Test hooks for CapAwareLLM.
 var (
 	llmSettings = settings.LLM
@@ -77,12 +68,8 @@ func RecordSpend(d *sql.DB) func(context.Context, runtime.SpendCall) error {
 }
 
 // llmConfig gives the worker its model provider, key included, and the cap state for one model call. It
-// answers only a local worker, so the key never leaves the host, and returns the provider fields and
-// capReached and nothing else.
+// returns the provider fields and capReached and nothing else.
 func (s *Server) llmConfig(w http.ResponseWriter, r *http.Request) {
-	if !localWorker(w, r) {
-		return
-	}
 	w.Header().Set("Cache-Control", "no-store")
 	cfg, err := CapAwareLLM(r.Context(), s.st.DB)
 	if err != nil {
@@ -94,9 +81,6 @@ func (s *Server) llmConfig(w http.ResponseWriter, r *http.Request) {
 
 // recordSpend stores one worker model call. The body carries no cost: the api prices the call from its own table.
 func (s *Server) recordSpend(w http.ResponseWriter, r *http.Request) {
-	if !localWorker(w, r) {
-		return
-	}
 	var c runtime.SpendCall
 	if !decode(w, r, &c, 4<<10) {
 		return

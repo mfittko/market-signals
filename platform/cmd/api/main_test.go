@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -767,8 +768,18 @@ func TestStartAsksForTheLoginOfMSLOGIN(t *testing.T) {
 	defer func() { http.DefaultTransport = network }()
 	ctx, cancel := context.WithCancel(t.Context())
 	addr, done := freeAddr(t), make(chan error, 1)
+	path := filepath.Join(t.TempDir(), "ms.db")
+	var log bytes.Buffer
+	command := func(name string, want int) string {
+		var out, errOut bytes.Buffer
+		if got := recoveryCode(t.Context(), path, name, &out, &errOut); got != want || (want == 0) != (out.Len() == 17) || (want == 0) != (errOut.Len() == 0) {
+			t.Errorf("the command for %q ends with %d, %d characters and the message %q", name, got, out.Len(), &errOut)
+		}
+		return out.String()
+	}
+	command("ops", 1) // no database
 	go func() {
-		done <- start(ctx, slog.New(slog.DiscardHandler), addr, filepath.Join(t.TempDir(), "ms.db"), false, "w", "i")
+		done <- start(ctx, slog.New(slog.NewTextHandler(&log, nil)), addr, path, false, "w", "i")
 	}()
 	code := 0
 	for deadline := time.Now().Add(10 * time.Second); code == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
@@ -777,12 +788,25 @@ func TestStartAsksForTheLoginOfMSLOGIN(t *testing.T) {
 			code = resp.StatusCode
 		}
 	}
+	first := command("ops", 0) // beside the api
+	command("other", 1)
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal("the start with a login ends with an error")
 	}
 	if code != http.StatusUnauthorized {
 		t.Fatalf("settings answer %d without a session, want 401", code)
+	}
+	if !strings.Contains(log.String(), "entry.sh recovery-code ops") {
+		t.Error("the log of the start does not name the command")
+	}
+	if !regexp.MustCompile(`^[A-Z2-7]{16}\n$`).MatchString(first) || command("ops", 0) == first {
+		t.Error("a recovery code has another form, or the command repeats it")
+	}
+	t.Setenv("MS_LOGIN", "")
+	var out, errOut bytes.Buffer
+	if got := recoveryCode(t.Context(), path, "ops", &out, &errOut); got != 0 || out.Len() != 17 || !strings.Contains(errOut.String(), `"ops"`) {
+		t.Errorf("without MS_LOGIN the command ends with %d and the message %q", got, &errOut)
 	}
 }
 
