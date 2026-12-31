@@ -25,9 +25,9 @@ func TestCost(t *testing.T) {
 		{"known model", "cheap", "cheap", 1_000_000, 1_000_000, 4.5},
 		{"other known model", "dear", "dear", 500_000, 0, 1},
 		{"no tokens", "cheap", "cheap", 0, 0, 0},
-		// the highest input and the highest output rate, taken separately
-		{"unknown model", "new-model", spend.MaxPriced, 1_000_000, 1_000_000, 6},
-		{"match is case-sensitive", "Cheap", spend.MaxPriced, 0, 1_000_000, 4},
+		// the highest input rate of the table and the careful output rate, taken separately
+		{"unknown model", "new-model", spend.MaxPriced, 1_000_000, 1_000_000, 6.5},
+		{"match is case-sensitive", "Cheap", spend.MaxPriced, 0, 1_000_000, 4.5},
 	} {
 		got, as := spend.Cost(prices, c.model, c.prompt, c.completion)
 		if math.Abs(got-c.want) > 1e-9 || as != c.as {
@@ -38,9 +38,8 @@ func TestCost(t *testing.T) {
 
 func TestConfigDefaultsAndStoredValues(t *testing.T) {
 	prices, capUSD := spend.Config(map[string]any{})
-	if capUSD != 5 || len(prices) != 2 || prices["gpt-5.4-mini"] != (spend.Price{InputPerMTok: 0.75, OutputPerMTok: 4.5}) ||
-		prices["glm-5"] != (spend.Price{InputPerMTok: 1, OutputPerMTok: 3.2}) {
-		t.Fatalf("absent keys must resolve to the code defaults: %v %v", prices, capUSD)
+	if capUSD != 5 || len(prices) != 0 {
+		t.Fatalf("absent keys must resolve to no own price and the default cap: %v %v", prices, capUSD)
 	}
 	prices, capUSD = spend.Config(map[string]any{
 		"llmDailyCapUsd": float64(12.5),
@@ -111,7 +110,48 @@ func TestRecordPricesAndStoresOneRow(t *testing.T) {
 	}
 }
 
+func TestRecordTakesTheFirstSourceThatKnowsTheModel(t *testing.T) {
+	spend.UseLists(t, spend.Rates{"p/own": {9, 9}, "p/both": {1, 2}, "p/copy": {3, 4}},
+		spend.Rates{"p/own": {9, 9}, "p/both": {2, 3}, "p/public": {5, 6}})
+	pool := testutil.DB(t)
+	ctx := context.Background()
+	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{
+		"llmModelPrices": map[string]any{"own": map[string]any{"inputPerMTok": 0.5, "outputPerMTok": 0.25}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	reading := spend.HeldRead(t) // a call does not wait for a read
+	for _, c := range []struct {
+		model, as string
+		want      float64
+	}{
+		{"own", "own", 0.75},
+		{"both", spend.LiteLLM, 5},
+		{"public", spend.LiteLLM, 11},
+		{"copy", spend.LiteLLM, 7},
+		{"unknown", spend.MaxPriced, 5.5},
+	} {
+		if err := spend.Record(ctx, pool, spend.Call{CallSite: "agent", Provider: "p", Model: c.model, PromptTokens: 1_000_000, CompletionTokens: 1_000_000}); err != nil {
+			t.Fatal(err)
+		}
+		var as string
+		var cost float64
+		if err := pool.QueryRowContext(ctx, `SELECT priced_as, cost_usd FROM model_spend ORDER BY id DESC LIMIT 1`).Scan(&as, &cost); err != nil {
+			t.Fatal(err)
+		}
+		if as != c.as || math.Abs(cost-c.want) > 1e-9 {
+			t.Errorf("%s: got %v %q, want %v %q", c.model, cost, as, c.want, c.as)
+		}
+	}
+	select {
+	case <-reading:
+		t.Error("the read ended before the calls")
+	default:
+	}
+}
+
 func TestTheStoredTableChangesEveryPriceButSpeech(t *testing.T) {
+	spend.UseLists(t, spend.Rates{"gpt-5.4-mini": {0.75, 4.5}, spend.VoiceSpeaking: {50, 50}, spend.VoiceListening: {50, 50}}, nil)
 	pool := testutil.DB(t)
 	ctx := context.Background()
 	stored := map[string]any{"inputPerMTok": float64(100), "outputPerMTok": float64(100)}
@@ -119,10 +159,11 @@ func TestTheStoredTableChangesEveryPriceButSpeech(t *testing.T) {
 		name  string
 		table map[string]any
 		agent float64
+		as    string
 	}{
-		{"without a stored table", nil, 5.25},
+		{"without a stored table", nil, 5.25, spend.LiteLLM},
 		{"with a stored table", map[string]any{"gpt-5.4-mini": stored, "gpt-4o-mini-transcribe": stored, spend.Speech: stored,
-			spend.VoiceSpeaking: stored, spend.VoiceListening: stored}, 200},
+			spend.VoiceSpeaking: stored, spend.VoiceListening: stored}, 200, "gpt-5.4-mini"},
 	} {
 		if c.table != nil {
 			if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"llmModelPrices": c.table}, nil); err != nil {
@@ -134,8 +175,8 @@ func TestTheStoredTableChangesEveryPriceButSpeech(t *testing.T) {
 			want            float64
 		}{
 			{spend.Speech, "gpt-4o-mini-transcribe", spend.Speech, 16},
-			{"agent", "gpt-5.4-mini", "gpt-5.4-mini", c.agent},
-			{spend.Voice, "gpt-5.4-mini", "gpt-5.4-mini", c.agent},
+			{"agent", "gpt-5.4-mini", c.as, c.agent},
+			{spend.Voice, "gpt-5.4-mini", c.as, c.agent},
 			{spend.Voice, spend.VoiceSpeaking, spend.VoiceSpeaking, 15},
 			{spend.Voice, spend.VoiceListening, spend.VoiceListening, 1000.0 / 36},
 		} {

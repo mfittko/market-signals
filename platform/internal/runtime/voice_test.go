@@ -278,9 +278,9 @@ func TestVoiceCallsOfAResponse(t *testing.T) {
 func TestVoiceSpendRows(t *testing.T) {
 	for _, stored := range []bool{false, true} {
 		d := testutil.DB(t)
-		price := spend.Price{InputPerMTok: 0.75, OutputPerMTok: 4.5}
+		price, pricedAs := spend.ModelPrice(nil, "gpt-5.4-mini")
 		if stored {
-			price = spend.Price{InputPerMTok: 100, OutputPerMTok: 200}
+			price, pricedAs = spend.Price{InputPerMTok: 100, OutputPerMTok: 200}, "gpt-5.4-mini"
 			dear := map[string]any{"inputPerMTok": 100.0, "outputPerMTok": 200.0}
 			if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, map[string]any{"llmModelPrices": map[string]any{"gpt-5.4-mini": dear, spend.VoiceSpeaking: dear}}, nil); err != nil {
 				t.Fatal(err)
@@ -297,11 +297,11 @@ func TestVoiceSpendRows(t *testing.T) {
 				if err := d.QueryRowContext(t.Context(), `SELECT call_site, priced_as, cost_usd, estimated FROM model_spend ORDER BY id DESC LIMIT 1`).Scan(&site, &as, &cost, &estimated); err != nil {
 					t.Fatal(err)
 				}
-				want := float64(call.PromptTokens) * 15 / 1e6
+				want, wantAs := float64(call.PromptTokens)*15/1e6, call.Model
 				if call.Model == "gpt-5.4-mini" {
-					want = (float64(call.PromptTokens)*price.InputPerMTok + float64(call.CompletionTokens)*price.OutputPerMTok) / 1e6
+					want, wantAs = (float64(call.PromptTokens)*price.InputPerMTok+float64(call.CompletionTokens)*price.OutputPerMTok)/1e6, pricedAs
 				}
-				if site != "voice" || as != call.Model || math.Abs(cost-want) > 1e-9 || estimated != call.Estimated {
+				if site != "voice" || as != wantAs || math.Abs(cost-want) > 1e-9 || estimated != call.Estimated {
 					t.Errorf("%s, stored table %v: %s %s %v %v, want %v for %+v", name, stored, site, as, cost, estimated, want, call)
 				}
 			}
@@ -350,6 +350,11 @@ func TestVoiceStartsNoResponseWithoutTheLimit(t *testing.T) {
 
 func TestVoiceStopsAtTheStoredLimitBetweenTwoRounds(t *testing.T) {
 	db := testutil.DB(t)
+	if _, _, err := settings.Write(t.Context(), db, settings.FromAPI, map[string]any{
+		"llmModelPrices": map[string]any{"gpt-5.4-mini": map[string]any{"inputPerMTok": 0.75, "outputPerMTok": 4.5}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
 	record, reached := api.RecordSpend(db), storedLimit(db)
 	// 4.995 of 5 USD; the first response costs 0.0186 USD
 	if err := record(t.Context(), runtime.SpendCall{CallSite: "chat", Model: "gpt-5.4-mini", CompletionTokens: 1_110_000}); err != nil {

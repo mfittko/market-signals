@@ -177,10 +177,10 @@ func TestSpendRouteStoresAPricedRow(t *testing.T) {
 	if err := d.QueryRowContext(context.Background(), `SELECT call_site, priced_as, cost_usd, run_id IS NULL FROM model_spend`).Scan(&site, &as, &cost, &noRun); err != nil {
 		t.Fatal(err)
 	}
-	if site != "agent" || as != "glm-5" || math.Abs(cost-4.2) > 1e-9 || !noRun {
-		t.Fatalf("got %s %s %v %v", site, as, cost, noRun)
+	if want, _ := spend.Cost(nil, "glm-5", 1_000_000, 1_000_000); site != "agent" || as != spend.LiteLLM || math.Abs(cost-want) > 1e-9 || !noRun {
+		t.Fatalf("got %s %s %v %v, want %v", site, as, cost, noRun, want)
 	}
-	// a padded model was billed as sent, so it is stored as sent and priced at the highest rates
+	// a padded model was billed as sent, so it is stored as sent and priced at the careful rates
 	for _, model := range []string{"glm-5 ", " glm-5"} {
 		body := `{"callSite":"agent","model":"` + model + `","promptTokens":10}`
 		rec := httptest.NewRecorder()
@@ -289,13 +289,23 @@ func TestLLMConfigReturnsTheProviderFieldsAndCapState(t *testing.T) {
 	if out["capReached"] != false {
 		t.Fatalf("no spend yet: %v", out)
 	}
-	// 1M output tokens of gpt-5.4-mini cost $4.50; a second call passes the $5 default cap
-	for range 2 {
-		if err := spend.Record(context.Background(), st.DB, spend.Call{CallSite: "agent", Model: "gpt-5.4-mini", CompletionTokens: 1_000_000}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	spendNineUSD(t, st.DB)
 	if _, out = get(); out["capReached"] != true {
 		t.Fatalf("at the cap: %v", out)
+	}
+}
+
+// spendNineUSD records two calls of 4.50 USD with an own price; the second one passes the default cap of 5 USD.
+func spendNineUSD(t *testing.T, d *sql.DB) {
+	t.Helper()
+	if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, map[string]any{
+		"llmModelPrices": map[string]any{"gpt-5.4-mini": map[string]any{"inputPerMTok": 0.75, "outputPerMTok": 4.5}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := spend.Record(t.Context(), d, spend.Call{CallSite: "agent", Model: "gpt-5.4-mini", CompletionTokens: 1_000_000}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
