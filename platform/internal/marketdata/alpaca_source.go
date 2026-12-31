@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -38,10 +39,11 @@ type alpacaCallID struct {
 }
 
 type alpacaCall struct {
-	done  chan struct{} // closed once the other fields are set
-	bars  []Candle
-	price AlpacaPrice
-	err   error
+	ticker string
+	done   chan struct{} // closed once the fields below are set
+	bars   []Candle
+	price  AlpacaPrice
+	err    error
 }
 
 // alpacaResult is the newest result of a key: a good answer when the fault has no reason.
@@ -116,16 +118,20 @@ func (s *AlpacaSource) call(ctx context.Context, name, ticker string, run func(c
 	s.mu.Lock()
 	c := s.running[alpacaCallID{key, name}]
 	if c == nil {
-		c = &alpacaCall{done: make(chan struct{})}
+		c = &alpacaCall{ticker: ticker, done: make(chan struct{})}
 		s.running[alpacaCallID{key, name}] = c
 		go func() {
 			own, start := context.WithoutCancel(ctx), time.Now()
 			run(own, c)
 			id, secret, _ := s.keys(own)
 			s.mu.Lock()
-			delete(s.running, alpacaCallID{key, name})
 			if key == (alpacaKey{id, secret}) { // else the client may have sent the call with another key
 				s.note(key, ticker, c.err, start)
+			}
+			if s.running[alpacaCallID{key, name}] == c {
+				delete(s.running, alpacaCallID{key, name})
+			} else { // forgotten
+				c.bars, c.err = nil, AlpacaError{Reason: alpacaUnknownSymbol}
 			}
 			s.mu.Unlock()
 			close(c.done)
@@ -141,6 +147,14 @@ func (s *AlpacaSource) call(ctx context.Context, name, ticker string, run func(c
 	case <-ctx.Done():
 		return alpacaCall{}, ctx.Err()
 	}
+}
+
+// Forget lets the running calls of a removed instrument fail for their callers. So a sweep that still waits for bars
+// stores none, also when the instrument is added again before the answer.
+func (s *AlpacaSource) Forget(ticker string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.DeleteFunc(s.running, func(_ alpacaCallID, c *alpacaCall) bool { return c.ticker == ticker })
 }
 
 // note keeps the result of a call that began at start. The caller holds mu. A stored fault that a pause gave again is
@@ -276,9 +290,18 @@ func addAlpaca(ctx context.Context, tx *sql.Tx, ticker, name, kind string) error
 		Market: kindMarkets[kind], Source: SourceAlpaca, ProviderSymbol: ticker, Kind: kind})
 }
 
-// RemoveAlpacaMarket deletes the market of ticker, which has no signals or agents. Stored bars of a watched pair stay.
+// RemoveAlpacaMarket deletes the market of ticker with its bars and signals. Its decisions and trades stay.
 func RemoveAlpacaMarket(ctx context.Context, tx *sql.Tx, ticker string) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM instruments WHERE source=$1 AND provider_symbol=$2`, SourceAlpaca, ticker)
+	var symbol string
+	err := tx.QueryRowContext(ctx, `DELETE FROM instruments WHERE source=$1 AND provider_symbol=$2 RETURNING symbol`, SourceAlpaca, ticker).Scan(&symbol)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	for _, table := range []string{"candle_spreads", "candles", "signal_snapshots", "rechecks", "signals"} {
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE instrument=$1`, symbol)
+		}
+	}
 	return err
 }
 

@@ -348,6 +348,27 @@ func TestAFundThatComesBackAfterTheCloseLoadsAtOnce(t *testing.T) {
 	d.complete("the return", barsBack("etf", d.bar, sessionSeed, d.clock), d.clock)
 }
 
+// The operator can remove a fund, add it and watch it again between two sweeps.
+func TestAFundThatReturnsBetweenTwoSweepsKeepsNoMark(t *testing.T) {
+	d := newFundDay(t, "M5", 0, "2026-12-15 20:00:00")
+	d.run("2026-12-15 21:14:00", nil)
+	d.price = 250 // the source applies a split
+	d.run("2026-12-15 22:00:00", nil)
+	if h := d.keeper.Health.Load(); !slices.Equal(h.Changed, []string{"ALP/SPY|M5"}) {
+		t.Fatalf("health before the removal: %+v", h)
+	}
+	delete(d.store.bars, "ALP/SPY|M5")
+	d.want("the return", d.run("2026-12-16 14:30:00", nil), "12-15 22:01")
+	if h := d.keeper.Health.Load(); len(h.Changed) != 0 {
+		t.Errorf("health after the return: %+v", h)
+	}
+	d.complete("the return", barsBack("etf", d.bar, sessionSeed, d.clock), d.clock)
+
+	empty := newFundDay(t, "M5", 0, "2026-12-15 22:00:00")
+	empty.none = func(time.Time) bool { return true }
+	empty.want("a fund that never had a bar", empty.run("2026-12-16 14:30:00", nil), "12-15 22:00")
+}
+
 // No bar of the new basis is stored, whether the source changes its old bars before the session or late in it.
 func TestASplitStoresNoBarOnTheNewBasis(t *testing.T) {
 	open, night := utc(t, "2026-12-16 14:30:00"), utc(t, "2026-12-16 09:00:00")

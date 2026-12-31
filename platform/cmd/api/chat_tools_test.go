@@ -180,7 +180,8 @@ exit 1`)
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, _, err := g.Call(ctx, "fxempire_articles", []byte("{}")); err != context.DeadlineExceeded || time.Since(start) > 2*time.Second {
-		t.Fatal(err)
+	// g.Call returns at the end of ctx without waiting for the script. Only the source proves that its process group ended.
+	if _, err := g.Articles(ctx, 12, 6); err != errChatSource || time.Since(start) > 2*time.Second {
+		t.Fatal(err, time.Since(start))
 	}
 }

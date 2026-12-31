@@ -254,6 +254,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | A symbol that is used again after a removal shows no bar and no price of the old instrument | `api/tickers_test.go` `TestASymbolThatIsUsedAgainShowsNothingOfTheOldMarket` |
 | A slow new source never delays the next sweep of `oanda`, and each of its pairs gets its turn | `marketdata/keeper_session_test.go` `TestSlowNewSourcesNeverHoldUpOanda` |
 | A split stores no bar on the new price basis and closes no position, also after a restart; a real jump reaches the stop after its session | `cmd/api/main_test.go` `TestOnlyARealJumpReachesTheStopOfAPosition`, `marketdata/keeper_session_test.go` `TestASplitStoresNoBarOnTheNewBasis` |
+| The removal of an instrument closes its open position once, deletes its bars and signals together or not at all, and a running sweep brings nothing back | `api/remove_test.go`, `marketdata/candles_test.go` `TestABarOfANewSourceNeedsItsInstrument` |
 | No bot, prediction, agent run, flip message or filter call starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundCausesNothingBesideItsBars`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot` |
 | A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
 | A stored Alpaca order is placed once, also after a crash at any point, a late arrival or a restore | `alpaca/send_test.go` `TestACrashNeverDoublesOrLosesTheOrder`, `TestAnOrderThatArrivesLateIsNotDoubled`, `TestOneAccountGetsOneTestOrder` |
@@ -336,11 +337,41 @@ Each change of a console page meets this standard, phones that are held sideways
 
 A landscape phone is a screen that is at most 500 px high and at least 560 px wide. These places hold the
 limits: the media query for landscape phones near the end of `web/app/globals.css`, the query of the login page (`.login`)
-in the same file, the query of the bot table in the same file (only the height), the query of `.chart-wait` and the
-bot table in the block for wide screens in the same file (only the height), `landscapeHeight` in
-`web/components/EquityChart.tsx`, and the query in `tap` in `web/app/strategies/page.tsx`. The copilot repeats only the
-height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in `web/app/globals.css`, and in the
-query for `.copilot-button` in `web/app/designs.css`.
+in the same file, the query of the bot table in the same file (only the height), the query of `.split-side` in the same
+file (only the height), the query of `.chart-wait` and the bot table in the block for wide screens in the same file (only
+the height), `landscapeHeight` in `web/components/EquityChart.tsx`, and the query in `tap` in `web/app/strategies/page.tsx`.
+The copilot repeats only the height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in
+`web/app/globals.css`, and in the query for `.copilot-button` in `web/app/designs.css`.
+
+## The Desk "Split"
+
+"Desk" in Settings, tab "Theme", chooses between the Desk with tiles, "Standard", and a Desk with categories and one list,
+"Split (in test)". The browser keeps the choice as `ms-desk` with the value `split`. Without this value, or with blocked
+storage, the Desk with tiles shows. `web/components/DeskSplit.tsx` draws the list from the reads of `web/app/page.tsx`, and
+`web/lib/desk-order.ts` holds its order, groups, short names and search.
+
+"All instruments" shows each instrument once, in the first section that fits:
+
+1. "Needs you": an open paper position, an agent position that needs attention, "Price data stopped", a paused bot.
+2. "New signals, last hour", the newest first. A signal is new for one hour after the start of its bar, whatever its verdict.
+3. "Your instruments": the favourites in their order, then the others with a bot or an active agent.
+4. One section for each category. Its heading also counts the instruments of the category that stand above it.
+
+- When more than three instruments have only "Price data stopped" as a reason, they stay in their other sections, and one line in
+  "Needs you" stands for all of them.
+- A position whose instrument is not in the list stands in "Needs you" with a link of its own.
+- "Nothing needs you." shows only when the last reads of the instruments, the health, both kinds of positions and the bots
+  were good, the connection is there and the system status has no fault. After a failed read of the health, the last known
+  price faults stay.
+- The box "Mine" limits each category to the favourites and to instruments with a bot, an active agent, an open paper
+  position or an agent position that needs attention. For the copilot it is the filter "Only with a bot or agent".
+- A search covers all instruments, also by category and group, and Enter opens the first match.
+- An OANDA price or an Alpaca trade that is more than 15 minutes old is grey and shows its weekday and time.
+- From 1180 px of page width, without the copilot, the categories stand beside the list. A narrower page has a select. Below
+  700 px each row has two lines.
+
+A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
+`config/candle-symbols.json`.
 
 ## Import the legacy history
 
@@ -484,6 +515,13 @@ The first source that knows the model gives its price, in USD per million tokens
   Without internet, the copy counts. After a restart, the copy counts until the first good read.
 - Store an own price for a dear model without a known price, else the daily limit stops it too late. Store one also when the
   highest price of the list is too high for your provider. `PATCH /api/v1/settings` replaces the whole table.
+- `GET /api/v1/model-price?model=<name>` answers the price that the ledger uses for this name now, for example
+  `{"inputPerMTok": 0.3, "outputPerMTok": 1.2, "source": "litellm"}`. `source` is `own`, `litellm` or `careful`. A blank name or
+  a name with more than 200 characters gets HTTP 400.
+- Under **Settings → Models**, the cards "Chat and model" and "Model of the alert filter" show this price and its source in one
+  line below the name of the model. The line follows the name in the field before the save. The text "assumed" beside a new name
+  means that no list knows it, for example after a typing error. "Chat and model" shows the line for `openai` and
+  `openai-compatible`. The other card shows it when the filter has its own model through that connection.
 
 LiteLLM publishes the list under the MIT license, see [`LICENSE.litellm`](internal/spend/LICENSE.litellm). Write a new copy before
 a release, because the bound compares with it. Run this from the root of the repository, then run the Go tests of
@@ -891,6 +929,29 @@ route stores no message. Its model call has the call site `suggestions` in the s
 - The fixed questions show until the first reply. An error is not shown, and the present questions stay. A reply that arrives
   while the keyboard focus is on a question is dropped.
 
+### Tool calls of an answer
+
+The model can make tool calls in seven of the at most eight rounds of an answer (`internal/chat/rounds.go`,
+`internal/chat/tools.go`). The system text asks it to request all the sources that it needs in one reply.
+
+- Calls that only read run at the same time when they directly follow each other: `market_prediction`, `fxempire_articles`,
+  `sentinel_news`, `truthsocial_posts`, `live_rates` and `price_distance`. Every other call waits for the calls before it, and
+  the calls after it wait for it. So a read after `open_page` uses the opened chart. A new tool keeps its order until its name
+  is in `readTools`.
+- The model gets the results in the order of its calls.
+- The first 4 calls of a reply run. Each further one gets a refusal that asks for it in the next reply.
+- A call has 45 seconds, and `live_rates` has 30. When only this limit ends, or when a read panics, the model reads "tool
+  unavailable" for this call and keeps the other results. A panic also writes one line `chat tool panic` with its stack. A
+  panic in the shared run of `market_prediction` writes the line `prediction panic` with its stack in place of it. A change
+  that reached its limit still counts as the one change of the answer, because it can be stored.
+- After a stop, a typed answer ends at once, also while reads run. In a voice answer, the calls that run end first, and no later
+  call starts.
+- In `sentinel_news.mjs`, GDELT, NewsAPI.ai and GNews start with the other sources and have 3.5 seconds each. The other sources
+  have 15 seconds. The sentinel briefing uses the same limits.
+- The log has one line `chat step` for each round and each call that ran: `kind` (`round` or `call`), `name` (the tool, or `chat` or
+  `voice` for a round), `ms`, `size` (the bytes of the text) and, for a round, `calls`. It holds no question, argument, result
+  or error text. After a stop of a typed answer, the calls that still run write no line.
+
 ### Map of the pages
 
 `internal/chat/pages.json` is the only list of the pages that the copilot can open. The copilot also knows the page
@@ -1097,7 +1158,7 @@ Messages of the api:
   `stop` ends an answer.
 - With `voiceInterrupt` on, speech ends an answer as `stop` does. Both end the present answer and the questions that wait.
   The text so far is stored with `(interrupted)` at its end, and a card that was already made appears. Each waiting question still
-  gets its event `question`, and its stored answer is only `(interrupted)`. A tool that runs ends first, and the later tool calls
+  gets its event `question`, and its stored answer is only `(interrupted)`. The tools that run end first, and the later tool calls
   of that round do nothing. The next question waits for this end.
 - The api finds the language of a question by umlauts and two short lists of words, and it uses the voice Johanna for German and
   Dennis for English. A question without a clear language keeps the language of the answer before. The first one is English.
@@ -1303,6 +1364,8 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
   never fire, so `POST` and `PUT /api/v1/alert-rules` answer 400, and the copilot shows no card for such a rule. A stored
   rule can still be listed, muted and deleted. A chart and a price stay possible.
 - The `feed` of a bot decision is the source of its instrument.
+- `marketdata.Upsert` stores a bar of a new source only while its instrument has a row, so a sweep that still runs brings
+  nothing of a [removed instrument](#add-a-stock-or-fund-by-its-ticker) back.
 
 The rules below hold only for new sources. The requests, bars, prices and waits of `oanda` do not change.
 
@@ -1319,8 +1382,9 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   dates. After the last day, a holiday looks like a day without prices.
 - The keeper follows the calendar for each watched pair of a new source. It asks in the first round after a bar
   is due, so 5 s after the end of the bar plus the delay. It asks once more 15 minutes after the close plus the delay, and
-  then not until the first bar of the next session is due. After a start of the api, and when a pair comes back into the
-  sweep, it asks once at any time, which also loads the bars that are missing.
+  then not until the first bar of the next session is due. After a start of the api, when a pair comes back into the
+  sweep, and when a removal deleted the bars of a pair that is watched again, it asks once at any time, which also loads the
+  bars that are missing.
 - The first load of a pair without a stored bar covers the newest 1,500 session intervals. An interval without a trade has no
   bar, so a pair with a trade in every third interval has the 500 bars of a flip at once. Each later request starts two bars
   before the newest stored bar and brings all bars since then. So it loads an outage of any length that the source answers, and
@@ -1331,9 +1395,9 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   differ by the same factor within 0.5%, and this factor is more than 1% away from 1. It has also changed when the factor of each
   common bar is 1.4 or more, or when each one is 1/1.4 or less. These factors can differ, because a source rounds the prices of
   a split to cents. This second rule also holds for one common bar. The keeper then stores nothing of this pair, and
-  `feed_unreachable` names it. To recover, remove the instrument in Settings and add it again. This works only when the removal
-  also deletes the stored bars. "Remove" does not delete them yet. The slice `remove` of
-  [issue 794](https://github.com/mfittko/market-signals/issues/794) adds this before a pair can be watched.
+  `feed_unreachable` names it. To recover, remove the instrument in Settings and add it again.
+  ["Remove"](#add-a-stock-or-fund-by-its-ticker) deletes the stored bars and also takes the pairs of the instrument out of
+  the watched list.
 - When the running session opens at 1.4 times the close before it or more, or at 1/1.4 of it or less, a split can be missing in
   the older bars of the source. The keeper then stores nothing before the end of this session, and the pair becomes stale. After
   the end, it stores all bars unless the source has changed its older bars. A correction of one bar, a dividend and a smaller
@@ -1361,12 +1425,12 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - A source can deliver a bar late. When the newest bar that has ended is missing in a good answer, the page and the tile
   show the other bars and ask once more after 2 minutes, or when the next bar is due if that is earlier. An interval
   without a trade therefore costs at most one extra read.
-- In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and `mid` is then the last trade. The
-  page then shows no spread. A quote without a time is refused. A price, also a failed one, is asked again only after
-  `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. On the Desk, only
-  an instrument whose price is on the screen or at most 200 px above or below it asks for its price. While the market
-  is closed, no request leaves, and the price route answers 502 with the code `market_closed`. The page then shows "market
-  closed" with the time of the last candle, and the Desk tile shows "Market closed" in the place of the price.
+- In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and the page then shows no spread. A
+  price without a time is refused. A price, also a failed one, is asked again only after `SourceInfo.QuoteEvery`, at least
+  3 s. The console polls every 2 s, so the next poll gets a slow answer. On the Desk, only an instrument whose price is on
+  the screen or at most 200 px above or below it asks for its price. While the market is closed, no request leaves, and the
+  price route answers 502 with the code `market_closed`. The page then shows "market closed" with the time of the last
+  candle, and the Desk tile shows "Market closed" in the place of the price.
 - The live and price routes wait at most 0.9 s for a source. After this wait, the price route answers 502 with `timeout`,
   and the live route shows the last good window, if any. The read goes on, and the next poll gets its result. At most 4
   window reads of all new sources run at the same time, apart from the 4 places for the tiles of `oanda`.
@@ -1480,17 +1544,23 @@ To see the first funds:
 2. Connect the test account under **Settings → Providers**.
 3. Press "Add first funds" in the card "Alpaca prices". This adds SPY, QQQ, GLD and USO as `ALP/SPY`, `ALP/QQQ`, `ALP/GLD` and
    `ALP/USO`. Nothing is added without this click. The button goes away when all four funds are there.
-4. Open a fund by its link in the card. To see the funds on the Desk, clear the box "Only with a bot or agent" there, and choose
-   the market "all" or "funds". The search box "Find an instrument" on the Desk also finds a fund, with any choice of the
-   filters.
+4. Open a fund by its link in the card. To see a fund on the Desk, enter its ticker in the box
+   "Find an instrument" there. The search finds it with any choice of the filters.
 
 A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5. The buttons above the chart
 choose another timeframe, and the address keeps it, for example `/instruments/alp-spy?granularity=M15`. The program stores no
 bar of a fund.
 
+The price `mid` of an Alpaca instrument is always the last trade, and `time` is the time of this trade. `bid`, `ask` and
+`spread` come from the newest quote, so the page shows a wide spread beside the price. They are `null` when a side is missing
+or the bid is above the ask. An answer without a trade is a `bad_answer`. When the last trade is older than 15 minutes during
+the session, the Desk shows the price in grey with the weekday and time of the trade, and the page says for example
+"last trade Wed 21:58" in place of "live · updated". With "Split", an OANDA price that is more than 15 minutes old is also
+grey with its weekday and time. For each other price, the tooltip on the Desk says "Live price" with the time of the price.
+
 | Route | Answer |
 |---|---|
-| `GET /api/v1/sources` | `sources`, a list with the source `alpaca`: `id`, `name`, `state` (`ok`, `fault`, `off`), `reason`, `since`, `delay` in seconds, and its `instruments` with `symbol`, `name` and `ticker`. The ticker is the name at Alpaca, for example `BRK.B` of `ALP/BRKB`. `reason` is null for `ok`, else one of the reasons above. `since` is null when the start of the state is not known. |
+| `GET /api/v1/sources` | `sources`, a list with the source `alpaca`: `id`, `name`, `state` (`ok`, `fault`, `off`), `reason`, `since`, `delay` in seconds, and its `instruments` with `symbol`, `name`, `ticker` and, while a paper position is open, `closing`. The ticker is the name at Alpaca, for example `BRK.B` of `ALP/BRKB`. `reason` is null for `ok`, else one of the reasons above. `since` is null when the start of the state is not known. |
 | `POST /api/v1/sources/alpaca/first-instruments` | Adds the four funds in one transaction and answers `instruments`. While the source does not work, it answers 409 with `source_not_working`, stores nothing and names the recovery: connect a key, or try again later. |
 
 - The state is the result of the newest request with the stored key. When none exists, the route asks for
@@ -1529,15 +1599,31 @@ It asks for the key ID and the secret, sends up to 19 requests and stores nothin
 While the source works, the card "Alpaca prices" has the field "Ticker". Enter for example AAPL and press "Find". A dialog
 shows the ticker, the name and the exchange. "Add" stores the instrument, and nothing is stored before. The new instrument
 has the same charts and the same price as the first funds, and it has no signals, bots, agents, predictions or alert rules.
-The card also writes it into the favourites of the Desk in this browser, so the Desk shows it with each filter. An open Desk
-in another tab can overwrite this entry. To see the instrument then, clear the box "Only with a bot or agent" on the Desk or
-press "Show all instruments" there.
+The card also writes it into the favourites of the Desk in this browser, so the Desk "Standard" shows it with each filter.
+"Split" shows it under "All instruments" and under its category "US stocks" or "Funds", also with "Mine". An open Desk in
+another tab can overwrite this entry. To see the instrument then, enter its ticker in the box "Find an instrument" on the
+Desk.
 
 "Remove" beside an instrument deletes it after a dialog, also a first fund, also without a key and during a fault. Its page
-and its price then answer 404. The program has no signals or agents of such an instrument. Stored bars of a watched pair and
-a chat of the instrument stay in the store. "Add first funds" brings a removed first fund back.
+and its price then answer 404. "Add first funds" brings a removed first fund back. The removal has three steps:
 
-The routes need the login when one is configured, and no operator token. No token is needed, because they move no money.
+1. The api checks that no bot of the instrument is on and that a pair of another instrument is watched. The default pair
+   counts as watched while no other pair is.
+2. It closes each open paper position at the last stored close of its pair, with the reason `removed`. A position whose pair
+   has no stored bar closes at its last mark. The dialog names the prices.
+3. One transaction repeats the checks and makes sure that no paper position is open. It takes the pairs out of the watched
+   and the muted list, removes the entries of bots that are off and the leverage of the instrument, and deletes the
+   instrument with its candles, spreads, signals, signal snapshots and rechecks.
+
+The card reads the list again before the dialog opens, so the dialog also names a position that was opened later. When this
+read fails, an instrument with a known position stays. An instrument without a known position can still be removed, and the
+dialog then names no position.
+
+Decisions, trades and chats of the instrument stay. When the program stops between the steps 2 and 3, the position is closed
+and the instrument is still there. Press "Remove" again to finish the work. No position is closed twice.
+
+The routes need the login when one is configured, and no operator token. No token is needed, because they send no order to
+Alpaca. A removal can close paper positions, which changes the paper balance.
 
 | Route | Answer |
 |---|---|
@@ -1545,8 +1631,12 @@ The routes need the login when one is configured, and no operator token. No toke
 | The same with `"confirm": true` | Asks Alpaca again, stores the instrument and answers `ok` and `instruments`. An instrument that exists gives the same answer without a request and stays as it is. |
 | `DELETE /api/v1/sources/alpaca/instruments/{ticker}` | Removes the instrument and answers `ok` and `instruments`. An instrument that does not exist gives the same answer. |
 
+An entry of `instruments` also has `closing` while the instrument has an open paper position. It lists the price at which a
+removal closes each position.
+
 A ticker has 1 to 5 letters, then optionally a dot and 1 to 3 letters. The api removes outer spaces and accepts small
-letters. A refused request changes nothing:
+letters. A refused request changes nothing, with one exception: when a bot is switched on or a position is opened during a
+removal, the positions that it closed before stay closed.
 
 | Refusal | Status and code | Recovery |
 |---|---|---|
@@ -1556,6 +1646,7 @@ letters. A refused request changes nothing:
 | Without `confirm`: the instrument exists | 409 `instrument_exists` | Open it in the list. |
 | Another instrument has the symbol: `ABC.U` and `ABCU` both give `ALP/ABCU` | 409 `symbol_taken` | Remove the instrument that the text names. |
 | 16 instruments are added | 409 `instrument_limit` | Remove one of them. |
+| Removal: a bot of the instrument is on, only its pairs are watched, or a position was opened during the removal | 409 `instrument_in_use` | Switch the bot off, watch another pair first, or remove the instrument again. The text names the cause. |
 | No connected account | 409 `alpaca_not_connected` | Connect a test account. |
 | Alpaca refused the key | 422 `alpaca_key_refused` | Create a key in the test account. |
 | Too many requests, or no usable answer within 10 seconds | 502 `alpaca_unreachable` | Try again later. |
@@ -1565,7 +1656,7 @@ window in M1 per minute, which is 7 requests. The 20 instruments together need 1
 minute, which has one more window for each. The free plan of Alpaca allows 200.
 
 A name with the word ETF, ETN or Fund puts the instrument into the market "funds" of the Desk, and each other one stands
-under "stocks". When a company changes its ticker, its instrument shows no price any more, or later the prices of another
+under "stocks", or "US stocks" with "Split". When a company changes its ticker, its instrument shows no price any more, or later the prices of another
 company that gets the old ticker. Remove the instrument and add it again with the new ticker.
 
 ## Candle keeper

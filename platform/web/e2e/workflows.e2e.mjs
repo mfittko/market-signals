@@ -193,6 +193,24 @@ scenario('an answer continues over two quick page changes, and each question car
   expect(sent).toEqual(want);
 });
 
+scenario('each running tool call has its own mark, and it ends when this call ends', async (page) => {
+  const chats = await holdChats(page);
+  await openCopilotOn(page, '/portfolio');
+  await ask(page, 'What is new?');
+  const tool = (state, ...names) => names.map((name) => ({ type: 'tool', name, state }));
+  const marks = conversation(page).getByRole('list', { name: 'Tools used', exact: true }).getByRole('listitem');
+  await chats.send(0, { type: 'turn', id: 'go:message:1' }, ...tool('running', 'sentinel_news', 'fxempire_articles', 'fxempire_articles'));
+  await expect(marks).toHaveText(['sentinel_news running', 'fxempire_articles running', 'fxempire_articles running'], { timeout: WAIT_MS });
+  await chats.send(0, ...tool('done', 'fxempire_articles'));
+  await expect(marks).toHaveText(['sentinel_news running', 'fxempire_articles done', 'fxempire_articles running']);
+  await expect(conversation(page).getByText(/^Fetching data… \d+s$/)).toBeVisible();
+  await chats.send(0, ...tool('done', 'sentinel_news'));
+  await expect(marks).toHaveText(['sentinel_news done', 'fxempire_articles done', 'fxempire_articles running']);
+  await chats.send(0, ...tool('done', 'fxempire_articles'));
+  await expect(marks).toHaveText(['sentinel_news done', 'fxempire_articles done', 'fxempire_articles done']);
+  await expect(conversation(page).getByText(/^Reading the results… \d+s$/)).toBeVisible();
+});
+
 const suggestions = (page) => copilot(page).getByRole('group', { name: 'Questions about this page', exact: true }).getByRole('button');
 
 scenario('the copilot names the data of each page, and a tap or a double click on a suggestion sends it once and keeps the typed text', async (page) => {
@@ -4318,6 +4336,32 @@ scenario('each filter and form field of the map has its control, and the copilot
     await expect(page.locator('main [data-filled]')).toHaveCount(0);
   }
   expect(writes.map((r) => r.url())).toEqual([]);
+});
+
+scenario('on the Desk "Split" one answer with both filters gives the same list in both orders and from each start state', async (page) => {
+  const FILTERS = [['Market', 'indices'], ['Only with a bot or agent', 'on']];
+  const chats = await holdChats(page), title = page.locator('.split-title h2'), mine = control(page, 'Only with a bot or agent'), names = page.locator('.split-name');
+  await page.addInitScript(() => { localStorage.setItem('ms-desk', 'split'); localStorage.setItem('ms-desk-favs', '["DE30/EUR","XAU/USD"]'); });
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await openCopilotOn(page, '/');
+    await expect(names, `${width} px`).not.toHaveCount(0, { timeout: WAIT_MS });
+    await ask(page, 'Question 0');
+    const fill = async (fields) => {
+      const label = fields.map(([field, value]) => `${field}: ${value}`).join(', ');
+      await chats.send(0, filling(label, Object.fromEntries(fields)));
+      await expect(line(page)).toHaveText(`Filled in ${label}`, { timeout: WAIT_MS });
+    };
+    for (const market of ['all', 'commodities', 'indices']) for (const on of ['off', 'on']) for (const search of ['', 'gold']) for (const fields of [FILTERS, FILTERS.toReversed()]) {
+      if (search && width === 390) continue; // there the open copilot covers the search box
+      await fill([['Market', market], ['Only with a bot or agent', on]]);
+      if (search) await page.getByRole('textbox', { name: 'Find an instrument', exact: true }).fill(search);
+      await fill(fields);
+      await expect(title, `${width} px, from ${market}, ${on} and "${search}"`).toHaveText('Indices, only mine');
+      await expect(mine).toBeChecked();
+      await expect(names).toHaveText(['DAX 40, DE30/EUR']);
+    }
+  }
 });
 
 scenario('with typed text the copilot asks before it fills in a form, and it asks before it leaves its own text', async (page) => {

@@ -885,6 +885,115 @@ await scenario('the alert filter offers the connection only with a stored key', 
   assert.doesNotMatch(await own.innerText(), /sk-marked/);
 }, { provider: 'none' });
 
+const priceIn = (card) => card.getByText(/ per million tokens \(|^The price could not be read\.$/);
+const saysPrice = (card, text) => card.getByText(text, { exact: true }).waitFor();
+// longer than the delay of the line, so a late line is found
+const noPrice = async (card) => { await delay(600); assert.equal(await priceIn(card).count(), 0, 'the card shows a price'); };
+const LISTED = '0.30 USD input, 1.2345 USD output per million tokens (LiteLLM, highest of its providers)';
+const ASSUMED = '1.00 USD input, 4.50 USD output per million tokens (assumed, because no price is known for this name)';
+// Fixed answers for some names, because the list changes each day. The api answers the others.
+const answerPrices = async (page, answers) => {
+  const asked = [];
+  const nameOf = (request) => new URL(request.url()).searchParams.get('model');
+  page.on('request', (r) => { if (r.url().includes('/api/v1/model-price?')) asked.push({ name: nameOf(r), at: Date.now() }); });
+  await page.route('**/api/v1/model-price?*', async (route) => {
+    const answer = await answers[nameOf(route.request())];
+    return answer ? route.fulfill(answer) : route.fallback();
+  });
+  return asked;
+};
+const listed = { json: { inputPerMTok: 0.3, outputPerMTok: 1.2345, source: 'litellm' } };
+
+for (const width of [1280, 390]) {
+  await scenario('both model cards show the price of the name and its source', width, async ({ open }) => {
+    const page = await open('/settings#models');
+    const [llm, own] = [cardNamed(page, 'Chat and model'), cardNamed(page, 'Model of the alert filter')];
+    await saysPrice(llm, ASSUMED); // the stored old-model
+    await noPrice(own);
+    const asked = await answerPrices(page, { 'listed-model': listed, 'gpt-5.4-mini': listed });
+    await own.getByLabel('Provider').selectOption('openai');
+    await noPrice(own);
+    for (const [card, field] of [[llm, 'Model'], [own, 'Model name']]) {
+      for (const [name, line] of [['listed-model', LISTED], [' own/Model+1 &x ', '0.25 USD input, 0.00 USD output per million tokens (your own price)'], ['unknown-model', ASSUMED]]) {
+        await card.getByLabel(field).fill(name);
+        await saysPrice(card, line);
+        assert.equal(await priceIn(card).count(), 1);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the page scrolls sideways');
+      }
+    }
+
+    await own.getByLabel('Provider').selectOption('claude-code');
+    await own.getByLabel('Model name').fill('listed-model');
+    await noPrice(own);
+    await own.getByLabel('Provider').selectOption(SHARED);
+    await noPrice(own);
+
+    const [provider, model] = [llm.getByLabel('Provider'), llm.getByLabel('Model')];
+    await model.fill('');
+    await noPrice(llm);
+    await provider.selectOption('claude-code');
+    await model.fill('listed-model');
+    await noPrice(llm);
+    await provider.selectOption('none');
+    await noPrice(llm);
+    const before = asked.length;
+    await provider.selectOption('openai');
+    assert.equal(await model.inputValue(), '');
+    await saysPrice(llm, LISTED);
+    assert.deepEqual(asked.slice(before).map((a) => a.name), ['gpt-5.4-mini']);
+  }, { ...GO_SETTINGS, llmModelPrices: { 'own/Model+1 &x': { inputPerMTok: 0.25, outputPerMTok: 0 } } });
+}
+
+await scenario('an unsupported provider shows no price', 1280, async ({ open }) => {
+  const page = await open('/settings#models');
+  const llm = cardNamed(page, 'Chat and model');
+  assert.equal(await llm.getByLabel('Provider').inputValue(), 'anthropic');
+  await llm.getByLabel('Model').fill('listed-model');
+  await noPrice(llm);
+}, { ANTHROPIC_API_KEY: 'sk-a' });
+
+await scenario('the price follows the name, and an older answer never replaces a newer one', 1280, async ({ open }) => {
+  const page = await open('/settings#models');
+  const llm = cardNamed(page, 'Chat and model');
+  const model = llm.getByLabel('Model');
+  await saysPrice(llm, ASSUMED);
+  let release;
+  const held = new Promise((done) => { release = () => done({ json: { inputPerMTok: 9, outputPerMTok: 9, source: 'own' } }); });
+  const asked = await answerPrices(page, { first: held, second: listed });
+  const start = Date.now();
+  const older = page.waitForRequest((r) => r.url().endsWith('model=first'));
+  await model.fill('first');
+  await older;
+  assert.ok(asked[0].at - start >= 290, `the price was read ${asked[0].at - start} ms after the change`);
+  assert.equal(await priceIn(llm).isVisible(), false, 'the price of the old name stands beside the new one');
+  await model.fill('second');
+  await saysPrice(llm, LISTED);
+  const answered = page.waitForResponse((r) => r.url().endsWith('model=first'));
+  release();
+  await (await answered).finished();
+  await delay(200);
+  assert.equal(await priceIn(llm).innerText(), LISTED);
+  assert.deepEqual(asked.map((a) => a.name), ['first', 'second']);
+}, GO_SETTINGS);
+
+await scenario('a failed read of the price shows its text, and both cards can be saved', 1280, async ({ stack, open, context }) => {
+  await context.route('**/api/v1/model-price?*', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  const page = await open('/settings#models');
+  const [llm, own] = [cardNamed(page, 'Chat and model'), cardNamed(page, 'Model of the alert filter')];
+  await saysPrice(llm, 'The price could not be read.');
+  await llm.getByLabel('Model').fill('new-model');
+  await saveIn(llm).click();
+  await says(llm, 'status', 'Saved. The next calls use these settings.');
+  await saysPrice(llm, 'The price could not be read.');
+  await own.getByLabel('Provider').selectOption('openai');
+  await own.getByLabel('Model name').fill('own-model');
+  await saysPrice(own, 'The price could not be read.');
+  await saveIn(own).click();
+  await says(own, 'status', 'Saved. The next flip uses this setting.');
+  const { settings } = await stack.stored();
+  assert.deepEqual([settings.models, settings.filterModel], [{ 'openai-compatible': 'new-model' }, { provider: 'openai', model: 'own-model' }]);
+}, GO_SETTINGS);
+
 await scenario('a failed first read offers Reload and shows no card', 1280, async ({ open, context }) => {
   let answer = { status: 500, json: { error: 'store down' } };
   await context.route('**/api/v1/settings', (route) => (answer ? route.fulfill(answer) : route.fallback()));
@@ -2958,7 +3067,7 @@ const FUND_BARS = Array.from({ length: 60 }, (_, i) => {
   const open = 500 + Math.sin(i / 6) * 4;
   return { time: new Date(Date.UTC(2026, 11, 29, 16, 5 * i)).toISOString(), open, high: open + 1, low: open - 1, close: open + (i % 3 ? 0.6 : -0.5), volume: 100, complete: true };
 });
-const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', time: '2026-12-30T16:00:00Z', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
+const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
 const FUND_FRAMES = ['M1', 'M5', 'M15', 'M30'];
 // The routes of a fund at the address of the seeded instrument, because the console server knows only that address.
 const prepareFund = async (context, fund) => {
@@ -2984,7 +3093,7 @@ const prepareCandles = async (context, slug, fund) => {
     if (granularity === 'H1') return refuses(400, 'no_timeframe', 'the kind etf has no timeframe H1; choose M1, M5, M15 or M30')(route);
     return route.fulfill({ json: { source: 'provider', symbol: 'ALP/SPY', granularity, fetchedAt: '2026-12-30T01:00:00Z', candles: FUND_BARS, supertrend: [], signals: [], quote: { last: FUND_BARS.at(-1).close } } });
   });
-  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: FUND_PRICE } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
+  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: { ...FUND_PRICE, time: new Date().toISOString() } } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
 };
 const prepareDesk = async (context, funds) => {
   await context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: {
@@ -3247,7 +3356,7 @@ await scenario('a stock is added by its ticker with the keyboard, shows on the D
 
   await tickerField(page).press('Enter');
   await addDialog(page).getByRole('button', { name: 'Add', exact: true }).press('Enter');
-  await says(card, 'status', 'AAPL is added. The Desk shows it under Favourites.');
+  await says(card, 'status', 'AAPL is added. The Desk shows it with your favourites.');
   await focusShows(tickerField(page));
   assert.equal(await tickerField(page).inputValue(), '');
   assert.deepEqual(fake.sent.slice(1), [['POST', 'aapl', false], ['POST', 'AAPL', true]]);
@@ -3289,7 +3398,7 @@ await scenario('the card names the way to a new market when the browser stores n
   const page = await open('/settings#providers');
   await findTicker(page, 'AAPL');
   await pressIn(addDialog(page), 'Add');
-  await says(pricesOf(page), 'status', 'AAPL is added. To see it on the Desk, clear the box "Only with a bot or agent" or press "Show all instruments" there.');
+  await says(pricesOf(page), 'status', 'AAPL is added. To see it on the Desk, search for its ticker there.');
 }, BOTS_OFF);
 
 await scenario('leaving the tab Providers during a ticker search opens no hidden dialog', 390, async ({ open, context }) => {
@@ -3360,7 +3469,7 @@ await scenario('a refused ticker shows its reason, and a lost answer shows what 
   await addDialog(page).waitFor();
   fake.answers = [(route) => { fake.down = true; return route.fulfill({ json: { ok: true, instruments: [stockOf('BRK.B')] } }); }];
   await pressIn(addDialog(page), 'Add');
-  await says(card, 'status', 'BRK.B is added. The Desk shows it under Favourites.');
+  await says(card, 'status', 'BRK.B is added. The Desk shows it with your favourites.');
   assert.equal(await favourites(page), '["ALP/BRKB"]');
 }, BOTS_OFF);
 
@@ -3393,6 +3502,7 @@ await scenario('the button for the first funds stays beside four stocks, and the
   assert.equal(await pricesOf(page).getByRole('link').count(), 0);
 }, BOTS_OFF);
 
+const IN_USE = 'This instrument cannot be removed now. ALP/BRKB, Paper bot M5: Switch the bot off.';
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
   await scenario(`the ticker field, the list and both dialogs are readable at a height of ${height} px`, width, async ({ open, context }) => {
     await prepareAlpaca(context, CONNECTED);
@@ -3426,10 +3536,23 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await focusShows(tickerField(page));
     await removeOf(page, 'BRK.B').press('Enter');
     await leaveDialog(page).waitFor();
+    const gone = `${stockOf('BRK.B', long).name}: its page, its chart and its price go away. Its signals and candles are deleted. `;
+    await shows(leaveDialog(page), `${gone}Decisions and trades stay. You can add it again at any time.`);
     await seen('remove', leaveDialog(page));
     await page.keyboard.press('Escape');
     await focusShows(removeOf(page, 'BRK.B'));
-    // WebKit scrolls to a focused control in a later task, and here the dialog opens before that
+    // each position opens after the last read of the card, and the dialog names it all the same
+    const stock = fake.instruments.at(-1);
+    for (const [closing, text] of [[[187.2], 'The open paper position closes at 187.20, the last stored price.'], [[187.2, 1188.0625], 'The open paper positions close at 187.20 and 1188.0625, the last stored prices.']]) {
+      stock.closing = closing;
+      await removeOf(page, 'BRK.B').press('Enter');
+      await shows(leaveDialog(page), `${gone}${text} Decisions and trades stay. You can add it again at any time.`);
+      await seen(`remove-position-${closing.length}`, leaveDialog(page));
+      await page.keyboard.press('Escape');
+      await focusShows(removeOf(page, 'BRK.B'));
+    }
+    delete stock.closing;
+    // the button is not on the screen when the click comes
     await removeOf(page, 'BRK.B').evaluate((el) => { el.blur(); scrollTo(0, 0); el.focus(); el.click(); });
     await leaveDialog(page).waitFor();
     await page.keyboard.press('Escape');
@@ -3447,6 +3570,13 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     };
     await resultShows('The answer was lost.');
     await seen('result');
+    fake.answers = [refuses(409, 'instrument_in_use', IN_USE)];
+    await removeOf(page, 'BRK.B').press('Enter');
+    await pressIn(leaveDialog(page), 'Remove');
+    await says(pricesOf(page), 'alert', `Not removed. ${IN_USE}`);
+    await resultShows(IN_USE);
+    assert.equal(await removeOf(page, 'BRK.B').count(), 1);
+    await seen('in-use');
     // the results of "Find" and "Add" are on the screen, also when the field stands at its lower edge
     const fieldLow = () => tickerField(page).evaluate((el) => el.scrollIntoView({ block: 'end' }));
     const unknown = 'Alpaca does not know this ticker. Check the spelling. Some tickers with a dot cannot be added.';
@@ -3467,6 +3597,75 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await seen('added');
   });
 }
+
+await scenario('a removal reads the list first, which can fail or show that the instrument is gone', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  fake.instruments = [stockOf('AAPL'), stockOf('F')];
+  const page = await open('/settings#providers');
+  const card = pricesOf(page);
+  await removeOf(page, 'AAPL').waitFor();
+  const read = Promise.withResolvers();
+  await context.route('**/api/v1/sources', async (route) => { await read.promise; await route.fallback(); }, { times: 1 });
+  await removeOf(page, 'AAPL').click();
+  await card.getByRole('button', { name: 'Reading… AAPL', exact: true }).waitFor();
+  assert.equal(await removeOf(page, 'F').count(), 1, 'another button shows the read');
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'the dialog is open before the read ends');
+  fake.instruments = [stockOf('F')]; // another tab removes it
+  read.resolve();
+  await says(card, 'status', 'AAPL is removed already.');
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'the dialog of a removed instrument is open');
+  await focusShows(card.getByText(WORKS[2], { exact: true }));
+  const failRead = async (closing) => {
+    Object.assign(fake, { down: false, instruments: [{ ...stockOf('F'), closing }] });
+    await page.reload();
+    await removeOf(page, 'F').waitFor();
+    fake.down = true;
+    await removeOf(page, 'F').click();
+  };
+  await failRead([187.2]);
+  await says(card, 'alert', 'Not removed, because the price of its open position could not be read. Try again.');
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'a dialog without a price is open');
+  // no position is known, so a failed read does not stop the removal
+  await failRead();
+  await leaveDialog(page).getByText(`${stockOf('F').name}: its page, its chart and its price go away.`).waitFor();
+  await page.keyboard.press('Escape');
+  await focusShows(card.getByText('State unknown. The page tries again every 30 seconds.', { exact: true }));
+  await failRead();
+  await pressIn(leaveDialog(page), 'Remove');
+  await says(card, 'status', 'F is removed.');
+  assert.deepEqual(fake.sent, [['DELETE', 'F']]);
+}, BOTS_OFF);
+
+await scenario('after a removal that changes a setting, another card saves its draft on the new revision', 390, async ({ stack, open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  fake.instruments = [stockOf('AAPL'), stockOf('F')];
+  const page = await open('/settings#filter');
+  const sent = patchesOf(page);
+  const filter = cardNamed(page, 'Signal filter and news');
+  const lost = (route) => route.abort();
+  for (const [ticker, mutedPairs, freshBars, answer] of [['AAPL', 'XAU/USD|H1', 4, (route) => route.fulfill({ json: { ok: true, instruments: fake.instruments } })], ['F', 'WTICO/USD|M5', 5, lost]]) {
+    await filter.getByLabel('Fresh flip window').fill(String(freshBars));
+    let revision;
+    fake.answers = [async (route) => { // the change of the settings, as the api stores it with the removal
+      ({ revision } = await stack.call('PATCH', '/settings', { mutedPairs, baseRevision: (await stack.stored()).revision }));
+      fake.instruments = fake.instruments.filter((m) => m.ticker !== ticker);
+      await answer(route);
+    }];
+    await tabNamed(page, 'Providers').click();
+    await removeOf(page, ticker).click();
+    await pressIn(leaveDialog(page), 'Remove');
+    await says(pricesOf(page), 'status', `${ticker} is removed.`);
+    await tabNamed(page, 'Filter').click();
+    const saved = page.waitForResponse((r) => r.request().method() === 'PATCH');
+    await saveIn(filter).click();
+    assert.equal((await saved).status(), 200, `the save after the removal of ${ticker}`);
+    assert.deepEqual(sent.at(-1), { freshBars, baseRevision: revision }, 'the save lost the draft or the new revision');
+    const { settings } = await stack.stored();
+    assert.deepEqual([settings.freshBars, settings.mutedPairs], [freshBars, mutedPairs]);
+  }
+}, BOTS_OFF);
 
 await scenario('a tile asks no more for a timeframe that its market does not have', 390, async ({ open, context }) => {
   const fund = { open: true };
@@ -4057,8 +4256,8 @@ for (const [device, width] of [['light', 1280], ['dark', 390]]) {
     const page = await open('/settings#theme');
     const errors = pageErrors(page);
     await chosen(page, 'As the device');
-    // the text stands below each of the two groups
-    assert.equal(await page.locator('section.card').filter({ has: choices(page) }).getByText('Applies to this browser only.', { exact: true }).count(), 2);
+    // the text stands below each of the three groups
+    assert.equal(await page.locator('section.card').filter({ has: choices(page) }).getByText('Applies to this browser only.', { exact: true }).count(), 3);
     const looks = await deviceLooks(page);
     await page.emulateMedia({ colorScheme: device });
     for (const mode of [other, device]) { // the second choice replaces the first
@@ -4144,6 +4343,40 @@ await scenario('a tap on a design changes the page at once, and each design stay
   }
   assert.deepEqual(errors, []);
 }, PAUSE_SETTINGS);
+
+await scenario('Settings offers the Desk "Split", the choice stays after a reload, and without a known or readable value the present Desk shows', 1280, async ({ open, context }) => {
+  const page = await open('/settings#theme');
+  const errors = pageErrors(page), stored = () => page.evaluate(() => localStorage.getItem('ms-desk'));
+  page.on('console', (m) => { if (m.type() === 'error' && /react|hydrat/i.test(m.text())) errors.push(m.text()); });
+  const desk = async (split, when) => {
+    await page.goto(BASE + '/');
+    await page.locator(split ? '.split-title' : '.filters').waitFor();
+    assert.equal(await page.locator(split ? '.filters' : '.split-desk').count(), 0, `${when}: both layouts show`);
+    await page.goto(`${BASE}/settings#theme`);
+  };
+  await chosen(page, 'Standard', 'Desk');
+  assert.deepEqual(await choices(page, 'Desk').getByRole('button').allTextContents(), ['Standard', 'Split (in test)']);
+  assert.equal(await stored(), null);
+  await desk(false, 'without a value');
+  await choose(page, 'Split (in test)', 'Desk');
+  await page.reload();
+  await chosen(page, 'Split (in test)', 'Desk');
+  assert.equal(await stored(), 'split');
+  await desk(true, 'after the choice');
+  await choose(page, 'Standard', 'Desk');
+  assert.equal(await stored(), null);
+  await desk(false, 'after Standard');
+  for (const value of ['Split', '"split"', '', 'dark']) {
+    await page.evaluate((v) => localStorage.setItem('ms-desk', v), value);
+    await desk(false, `the stored value ${value}`);
+    await chosen(page, 'Standard', 'Desk');
+  }
+  await page.evaluate(() => localStorage.setItem('ms-desk', 'split'));
+  await context.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } }));
+  await desk(false, 'with blocked storage');
+  await chosen(page, 'Standard', 'Desk');
+  assert.deepEqual(errors, []);
+});
 
 await scenario('no frame of a page load shows the other colours', 1280, async ({ open, context }) => {
   let scripts = Promise.resolve(); // React runs only after this

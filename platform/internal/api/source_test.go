@@ -77,17 +77,19 @@ func TestEveryReaderAsksOnlyTheSourceOfTheInstrument(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			st := queue.NewDB(testutil.DB(t))
-			switch {
-			case c.row && c.symbol == spy.Symbol:
+			if c.symbol == spy.Symbol {
 				addInstrument(t, st.DB, spy)
-			case c.row:
-				if _, err := st.DB.Exec(`INSERT INTO instruments (symbol,name,market) VALUES (?,'Gold','metals')`, c.symbol); err != nil {
-					t.Fatal(err)
-				}
+			} else if _, err := st.DB.Exec(`INSERT INTO instruments (symbol,name,market) VALUES (?,'Gold','metals')`, c.symbol); err != nil {
+				t.Fatal(err)
 			}
 			seedAccount(t, st)
-			if _, err := marketdata.Upsert(t.Context(), st.DB, c.symbol, "M5", closedBars(500, 5*time.Minute, 300, testNow().Add(-6*time.Minute))); err != nil {
-				t.Fatal(err)
+			if n, err := marketdata.Upsert(t.Context(), st.DB, c.symbol, "M5", closedBars(500, 5*time.Minute, 300, testNow().Add(-6*time.Minute))); err != nil || n != 300 {
+				t.Fatal(n, err)
+			}
+			if !c.row { // an older store can still hold the bars of a removed instrument
+				if _, err := st.DB.Exec(`DELETE FROM instruments WHERE symbol=?`, c.symbol); err != nil {
+					t.Fatal(err)
+				}
 			}
 			switch c.off {
 			case "":

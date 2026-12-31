@@ -1,16 +1,24 @@
 package chat
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 )
@@ -167,8 +175,6 @@ func TestModelStepsRejectBeforeDispatch(t *testing.T) {
 		})
 	}
 	for name, msg := range map[string]map[string]any{
-		"oversized": {"role": "assistant", "tool_calls": []any{draft, toolRequest("2", "sentinel_news", "{}"),
-			toolRequest("3", "sentinel_news", "{}"), toolRequest("4", "sentinel_news", "{}"), toolRequest("5", "sentinel_news", "{}")}},
 		"blank": {"role": "assistant", "content": "  "}, "wrong role": {"role": "system", "content": "bad"},
 		"refusal":     {"role": "assistant", "content": "bad", "refusal": "no"},
 		"bad calls":   {"role": "assistant", "content": "bad", "tool_calls": 1},
@@ -358,7 +364,7 @@ func TestModelStepsPriceDistance(t *testing.T) {
 				described := false
 				for _, tool := range req.Tools {
 					described = described || tool.Function.Name == priceDistance &&
-						strings.Contains(tool.Function.Description, "Use it for each distance between two prices, and calculate none yourself. Send at most 4 tool calls in one reply.")
+						strings.Contains(tool.Function.Description, "Use it for each distance between two prices, and calculate none yourself.")
 				}
 				if !described {
 					t.Errorf("tools: %+v", req.Tools)
@@ -502,7 +508,7 @@ func TestModelStepsLimits(t *testing.T) {
 					return map[string]any{"role": "assistant", "content": "answer"}, "stop"
 				}
 				return map[string]any{"role": "assistant", "tool_calls": []any{
-					toolRequest("1", "fxempire_articles", "{}"), toolRequest("2", "fxempire_articles", "{}"),
+					toolRequest("1", "fxempire_articles", "{}"), toolRequest("2", priceDistance, `{"from":1,"to":2}`),
 				}}, "tool_calls"
 			})
 			wantRounds, wantTools, wantEvents := 1, 0, 0
@@ -518,7 +524,7 @@ func TestModelStepsLimits(t *testing.T) {
 				wantEvents = 2
 				fallthrough
 			case "exhausted":
-				wantRounds, wantTools = 8, 14
+				wantRounds, wantTools = 8, 7
 			}
 			err := StreamReply(ctx, d, thread, user, ModelSteps(model, g, "", ""), func(e Event) error {
 				events++
@@ -531,6 +537,251 @@ func TestModelStepsLimits(t *testing.T) {
 			}
 		})
 	}
+}
+
+// answerCalls answers a question whose first reply makes the calls, and returns what the model reads for each of them.
+func answerCalls(t *testing.T, g *ToolGateway, calls ...any) (results []string) {
+	t.Helper()
+	model := scriptedModel(t, func(_ context.Context, req chatRequest) (map[string]any, any) {
+		for _, m := range req.Messages {
+			if m["role"] == "tool" {
+				if id := calls[len(results)].(map[string]any)["id"]; m["tool_call_id"] != id {
+					t.Errorf("result of %v, want %v", m["tool_call_id"], id)
+				}
+				results = append(results, m["content"].(string))
+			}
+		}
+		if results != nil {
+			return map[string]any{"role": "assistant", "content": "Done"}, "stop"
+		}
+		return map[string]any{"role": "assistant", "content": "marked thought", "tool_calls": calls}, "tool_calls"
+	})
+	answer := ""
+	for step := range ModelSteps(model, g, "marked system", "marked question") {
+		for text, err := range step(t.Context()) {
+			if answer += text; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if answer != "Done" || len(results) != len(calls) {
+		t.Fatalf("answer %q, results %q", answer, results)
+	}
+	return results
+}
+
+// slowTools gives sources that call wait with the name of their tool before they answer.
+func slowTools(wait func(ctx context.Context, name string) error) *ToolGateway {
+	return &ToolGateway{DB: new(sql.DB), Pages: Pages, View: Thread{Instrument: new("WTICO/USD")}, // a card needs a DB, and nothing reads it
+		Articles: func(ctx context.Context, _, _ int) (string, error) {
+			return "articles", wait(ctx, "fxempire_articles")
+		},
+		Sentinel: func(ctx context.Context, instrument string, _, _ int) ([]byte, error) {
+			return []byte(`{"items":[{"title":"marked headline of ` + instrument + `"}]}`), wait(ctx, "sentinel_news "+instrument)
+		},
+		Rates: func(ctx context.Context, _ string) ([]byte, error) {
+			return []byte(`{"prices":{"gold":{"last":3456}}}`), wait(ctx, "live_rates")
+		},
+		Open: func(ctx context.Context, _ Page, _ string) (json.RawMessage, Thread, error) {
+			return json.RawMessage("opened"), Thread{Instrument: new("XAG/USD")}, wait(ctx, openPage)
+		},
+		Run: func(ctx context.Context, action string, _ map[string]any) (json.RawMessage, error) {
+			return json.RawMessage("shown"), wait(ctx, action)
+		}}
+}
+
+var (
+	readArticles = toolRequest("articles", "fxempire_articles", "{}")
+	readNews     = toolRequest("news", "sentinel_news", "{}")
+	readRates    = toolRequest("rates", "live_rates", `{"market":"commodities","slugs":"gold"}`)
+	openSilver   = toolRequest("open", openPage, `{"page":"instrument","id":"XAG/USD"}`)
+	proposeRule  = toolRequest("memory", saveMemory, `{"content":"marked memory"}`)
+)
+
+func TestNeighboringReadsRunAtTheSameTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var all sync.WaitGroup
+		all.Add(3)
+		var events []string
+		g := slowTools(func(_ context.Context, name string) error {
+			all.Done()
+			all.Wait() // one after the other, the first read would wait forever
+			time.Sleep(map[string]time.Duration{"fxempire_articles": 3, "sentinel_news WTICO/USD": 2, "live_rates": 1}[name] * time.Second)
+			return nil
+		})
+		g.Progress = func(name, state string) error { events = append(events, name+" "+state); return nil }
+		start := time.Now()
+		results := answerCalls(t, g, readArticles, readNews, readRates)
+		if took := time.Since(start); took != 3*time.Second {
+			t.Errorf("the reads took %v", took)
+		}
+		for i, want := range []string{"articles", "headline", "3456"} {
+			if !strings.Contains(results[i], want) {
+				t.Errorf("result %d is %s, want %s", i, results[i], want)
+			}
+		}
+		if want := []string{"fxempire_articles running", "sentinel_news running", "live_rates running", "live_rates done", "sentinel_news done", "fxempire_articles done"}; !slices.Equal(events, want) {
+			t.Errorf("events %q", events)
+		}
+	})
+}
+
+func TestOtherCallsKeepTheirOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var steps []string
+		g := slowTools(func(_ context.Context, name string) error {
+			steps = append(steps, name)
+			time.Sleep(time.Second)
+			steps = append(steps, "end")
+			return nil
+		})
+		answerCalls(t, g, readNews, openSilver, readRates, proposeRule)
+		if want := []string{"sentinel_news WTICO/USD", "end", openPage, "end", "live_rates", "end", saveMemory, "end"}; !slices.Equal(steps, want) {
+			t.Errorf("steps %q, want %q", steps, want)
+		}
+	})
+}
+
+func TestReadsTakeTheChartAtTheirPlace(t *testing.T) {
+	g := slowTools(func(context.Context, string) error { return nil })
+	results := answerCalls(t, g, readNews, openSilver, toolRequest("later", "sentinel_news", "{}"))
+	if !strings.Contains(results[0], "headline of WTICO/USD") || !strings.Contains(results[2], "headline of XAG/USD") {
+		t.Errorf("results %q", results)
+	}
+}
+
+func TestOnlyKnownReadsRunAtTheSameTime(t *testing.T) {
+	reads := map[string]bool{"market_prediction": true, "fxempire_articles": true, "sentinel_news": true, "truthsocial_posts": true, "live_rates": true, "price_distance": true,
+		"open_page": false, "fill_form": false, "run_action": false, "draft_alert_rule": false, "save_memory": false, "save_strategy": false, "save_gate_prompt": false}
+	g := slowTools(nil)
+	g.Fill = func(context.Context, string, []FieldValue) error { return nil }
+	names := []string{"market_prediction"} // offered only with a key in the settings
+	for _, def := range g.Defs() {
+		names = append(names, def.Name)
+	}
+	if len(names) != len(reads) {
+		t.Errorf("tools %q", names)
+	}
+	for _, name := range names {
+		if want, known := reads[name]; !known || isRead(toolCall{name: name}) != want {
+			t.Errorf("%s: known %v, a read %v", name, known, !want)
+		}
+	}
+	if isRead(toolCall{name: "new_tool"}) {
+		t.Error("a new name counts as a read")
+	}
+}
+
+func TestTheFifthCallOfAReplyIsRefused(t *testing.T) {
+	var ran atomic.Int32
+	g := slowTools(func(context.Context, string) error { ran.Add(1); return nil })
+	results := answerCalls(t, g, readNews, readRates, readArticles, toolRequest("more", "fxempire_articles", "{}"), proposeRule)
+	if ran.Load() != 4 || !strings.Contains(results[3], "articles") ||
+		results[4] != toolOutput("one reply can make at most 4 tool calls, so this one did not run. Ask for it in the next reply") {
+		t.Errorf("%d calls ran, results %q", ran.Load(), results)
+	}
+}
+
+func TestAFailedReadKeepsTheOtherResults(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		g := slowTools(func(ctx context.Context, name string) error {
+			switch name {
+			case "fxempire_articles":
+				<-ctx.Done()
+				return ctx.Err()
+			case "live_rates":
+				panic("broken read")
+			}
+			return nil
+		})
+		g.Log = slog.New(slog.NewTextHandler(&log, nil))
+		start := time.Now()
+		results := answerCalls(t, g, readArticles, readRates, readNews)
+		if took := time.Since(start); took != 45*time.Second {
+			t.Errorf("the hanging read took %v", took)
+		}
+		if failed := toolOutput("tool unavailable or invalid arguments"); results[0] != failed || results[1] != failed || !strings.Contains(results[2], "headline") {
+			t.Errorf("results %q", results)
+		}
+		if strings.Count(log.String(), `msg="chat tool panic" name=live_rates`) != 1 || strings.Count(log.String(), "\n") != 6 { // and 5 lines of the steps
+			t.Errorf("log %s", &log)
+		}
+	})
+}
+
+// The change can be stored in spite of its limit, so the answer must not make a second one.
+func TestAChangeThatReachedItsLimitIsTheOnlyOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ran := 0
+		g := slowTools(func(ctx context.Context, _ string) error { ran++; <-ctx.Done(); return ctx.Err() })
+		results := answerCalls(t, g, proposeRule, toolRequest("again", saveMemory, `{"content":"again"}`))
+		if ran != 1 || !strings.Contains(results[0], "tool unavailable") || !strings.Contains(results[1], "already made one change") {
+			t.Errorf("%d changes, results %q", ran, results)
+		}
+	})
+}
+
+func TestAStopEndsTheWaitForReadsAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var events []string
+		g := slowTools(func(ctx context.Context, name string) error {
+			if name == "live_rates" { // a source that ends late
+				time.Sleep(time.Minute)
+				return nil
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		g.Progress = func(name, state string) error { events = append(events, state); return nil }
+		model := scriptedModel(t, func(context.Context, chatRequest) (map[string]any, any) {
+			time.AfterFunc(time.Second, cancel)
+			return map[string]any{"role": "assistant", "tool_calls": []any{readArticles, readNews, readRates, openSilver}}, "tool_calls"
+		})
+		start := time.Now()
+		// without a database, an attempt to store the answer would end the test
+		err := StreamReply(ctx, nil, "", "", ModelSteps(model, g, "", ""), func(e Event) error { events = append(events, e.Type); return nil })
+		if took := time.Since(start); err != context.Canceled || took != time.Second {
+			t.Errorf("err %v after %v", err, took)
+		}
+		time.Sleep(time.Hour)
+		if want := []string{"running", "running", "running"}; !slices.Equal(events, want) {
+			t.Errorf("events %q", events)
+		}
+	})
+}
+
+func TestTheLogHasTheTimeOfEachStep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		g := slowTools(func(_ context.Context, name string) error {
+			if name == "live_rates" {
+				time.Sleep(1500 * time.Millisecond)
+				return errors.New("marked error")
+			}
+			time.Sleep(2 * time.Second)
+			return nil
+		})
+		g.Log = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		}}))
+		results := answerCalls(t, g, readNews, toolRequest("rates", "live_rates", `{"market":"commodities","slugs":"marked"}`))
+		want := fmt.Sprintf(`level=INFO msg="chat step" kind=round name=chat ms=0 size=14 calls=2
+level=INFO msg="chat step" kind=call name=live_rates ms=1500 size=%d
+level=INFO msg="chat step" kind=call name=sentinel_news ms=2000 size=%d
+level=INFO msg="chat step" kind=round name=chat ms=0 size=4 calls=0
+`, len(results[1]), len(results[0]))
+		if log.String() != want {
+			t.Errorf("log %s, want %s", &log, want)
+		}
+		if !strings.Contains(results[0], "marked headline") || strings.Contains(log.String(), "marked") {
+			t.Errorf("results %q, log %s", results, &log)
+		}
+	})
 }
 
 func TestModelStepsOutputLimit(t *testing.T) {

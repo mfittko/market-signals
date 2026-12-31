@@ -1,0 +1,1 @@
+- CI: the browser checks take WebKit and its Ubuntu packages from a cache, so a slow Ubuntu server no longer delays or stops them. Each version of the runner image and of Playwright has its own cache. Without a usable cache, the job downloads the packages as before. It stops a slow try after 2 minutes instead of 4, keeps the complete packages and continues with the second mirror.

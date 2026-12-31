@@ -49,7 +49,7 @@ func TestAlpacaSourceAnswersAsASource(t *testing.T) {
 			t.Errorf("delay %v %v, info %+v", d, known, s.Info())
 		}
 		p, err := s.Quote(t.Context(), spyFund)
-		if err != nil || p.Time != "2026-12-29T15:00:00.5Z" || p.Mid != 500.5 || *p.Bid != 500 || *p.Ask != 501 || *p.Spread != 1 {
+		if err != nil || p.Time != "2026-12-29T14:59:00Z" || p.Mid != 499 || *p.Bid != 500 || *p.Ask != 501 || *p.Spread != 1 {
 			t.Errorf("price %+v, %v", p, err)
 		}
 		f.answer = func(int, *http.Request) (*http.Response, error) {
@@ -295,6 +295,36 @@ func TestAHangingAlpacaPausesAlthoughEachCallerGivesUp(t *testing.T) {
 			t.Errorf("%d requests to a service that hangs, want 1", f.count())
 		}
 		wantState(t, s, "fault", "timeout")
+	})
+}
+
+func TestAForgottenCallFailsAndTheNextOneAsksAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &alpacaFake{answer: func(int, *http.Request) (*http.Response, error) {
+			time.Sleep(2 * time.Second)
+			return alpacaAnswer(200, alpacaSnapshot), nil
+		}}
+		s, _ := alpacaSource(f)
+		var forgotten, next error
+		var wg sync.WaitGroup
+		wg.Go(func() { _, forgotten = s.Quote(t.Context(), spyFund) })
+		synctest.Wait()
+		s.Forget("AAPL") // another instrument changes nothing
+		s.Forget("SPY")
+		wg.Go(func() { _, next = s.Quote(t.Context(), spyFund) })
+		wg.Wait()
+		if e, _ := errors.AsType[SourceError](forgotten); e.Reason != "unknown_symbol" || next != nil || f.count() != 2 {
+			t.Errorf("the forgotten call: %v, the next one: %v, %d requests", forgotten, next, f.count())
+		}
+		wantState(t, s, "ok", "")
+
+		wg.Go(func() { _, next = s.Quote(t.Context(), spyFund) })
+		synctest.Wait()
+		s.Forget("AAPL")
+		wg.Wait()
+		if next != nil {
+			t.Errorf("a call of SPY after the removal of AAPL: %v", next)
+		}
 	})
 }
 

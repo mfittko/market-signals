@@ -247,6 +247,72 @@ func Holding(uses map[string][]Use) (held []Use) {
 	return held
 }
 
+// Removal returns the patch for WriteTx that takes the pairs of symbol out of the watched and the muted list and drops its
+// bots, their leverage and its pairs of a flat bot, so that the instrument can be deleted. It refuses while one of these
+// bots is on and while no other instrument is watched. With closed, the paper positions of symbol are closed already, and
+// it also refuses while one is open.
+func Removal(ctx context.Context, q querier, symbol string, closed bool) (map[string]any, error) {
+	snap, err := Load(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	uses, err := Uses(ctx, q, snap.Values)
+	if err != nil {
+		return nil, err
+	}
+	of := func(pair string) bool {
+		inst, _, _ := strings.Cut(NormPair(pair), "|")
+		return inst == symbol
+	}
+	var held []Use
+	for _, u := range uses[symbol] {
+		switch {
+		case u.Recovery == botUnwatch:
+			u.Recovery = "Switch the bot off."
+		case closed && strings.HasPrefix(u.Use, useKinds[0].name):
+			u.Recovery = "Remove the instrument again."
+		default:
+			continue
+		}
+		held = append(held, u)
+	}
+	others := WatchedPairs(snap.Values)
+	maps.DeleteFunc(others, func(pair string, _ bool) bool { return of(pair) })
+	if len(others) == 0 {
+		held = append(held, Use{symbol, "Only watched pair", "Watch another pair first."})
+	}
+	if len(held) > 0 {
+		return nil, UseError{"This instrument cannot be removed now.", held}
+	}
+	patch := map[string]any{}
+	for _, key := range []string{"watchers", "mutedPairs"} {
+		if csv, ok := snap.Values[key].(string); ok {
+			patch[key] = strings.Join(slices.DeleteFunc(strings.Split(csv, ","), of), ",")
+		}
+	}
+	if inst, _ := snap.Values["instrument"].(string); of(inst) {
+		patch["instrument"] = nil // the default pair, which no list needs now
+	}
+	bot, _ := snap.Values["bot"].(map[string]any)
+	before, _ := json.Marshal(bot)
+	for _, key := range []string{"bots", "leverage"} {
+		entries, _ := bot[key].(map[string]any)
+		maps.DeleteFunc(entries, func(key string, _ any) bool { return of(key) }) // an empty map of bots stays: without one, bot is a flat bot
+	}
+	if csv, _ := bot["watchers"].(string); strings.TrimSpace(csv) != "" {
+		csv = strings.Join(slices.DeleteFunc(strings.Split(csv, ","), of), ",")
+		bot["watchers"] = csv
+		if strings.TrimSpace(csv) == "" && bot["bots"] == nil {
+			bot["bots"] = map[string]any{} // a blank list would give a flat bot every pair
+		}
+	}
+	// a block without a change stays out: a bad value of another instrument in an older store would refuse the write
+	if after, _ := json.Marshal(bot); string(after) != string(before) {
+		patch["bot"] = bot
+	}
+	return patch, nil
+}
+
 // Blocked names the setting that stops the prices of an instrument of OANDA, OandaOff or OandaHidden, or "" when it gets
 // prices. An open position or a bot that is on always gets them. It reads the uses only when a setting names the instrument.
 func Blocked(ctx context.Context, q querier, symbol string) (string, error) {

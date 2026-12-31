@@ -74,6 +74,7 @@ type sessionPair struct {
 	turn    int       // the number of its last step; the pair with the lowest one has waited longest
 	err     error
 	changed bool // its source gives the stored bars on another price basis
+	bars    bool // it had bars after its last good step
 }
 
 // Run ticks 5 s after every whole minute until ctx ends.
@@ -265,6 +266,9 @@ func (k *Keeper) keepSession(ctx context.Context, p *sessionPair, f feed, gran s
 	if err != nil {
 		return false, err
 	}
+	if p.bars && len(stored) == 0 { // the instrument was removed and added again since the last step
+		*p = sessionPair{turn: p.turn}
+	}
 	newest := newestRow(time.Time{}, stored)
 	delay, _ := f.source.Delay(kind)
 	ended := now.Add(-delay).Round(0) // Round drops the monotonic reading, so barsDue sees a wall clock that went back
@@ -293,6 +297,7 @@ func (k *Keeper) keepSession(ctx context.Context, p *sessionPair, f feed, gran s
 			p.asked = ended
 		}
 	}
+	p.bars = !newest.IsZero()
 	return sessionStale(kind, bar, newest, ended), nil
 }
 
