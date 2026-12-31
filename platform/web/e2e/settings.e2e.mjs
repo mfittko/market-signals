@@ -2814,7 +2814,7 @@ const prepareDesk = async (context, funds) => {
 };
 const resolution = (page) => page.getByRole('combobox', { name: 'Candle resolution', exact: true });
 const showAll = (page) => page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
-const NOT_OFFERED = 'Signal alerts, agents and predictions are not available yet for this market.';
+const NOT_OFFERED = 'Signal alerts, agents and predictions are not available yet for this instrument.';
 
 await scenario('the page of a fund offers no signal alerts, no agent and no prediction, and another page offers all three', 1280, async ({ open, context }) => {
   const asked = new Set();
@@ -3107,7 +3107,7 @@ await scenario('a refused ticker shows its reason, and a lost answer shows what 
   const page = await open('/settings#providers');
   const card = pricesOf(page);
   const alert = async (text) => { await says(card, 'alert', text); assert.equal(await card.getByRole('alert').textContent(), text); };
-  const [unknown, later, limit] = ['Alpaca does not know this ticker. Check the spelling. Some tickers with a dot cannot be added.', 'Alpaca gave no usable answer. Try again later.', '16 instruments are added already, which is the limit. Remove one of them first.'];
+  const [unknown, later, limit] = ['Alpaca does not know this ticker. Check the spelling. Some tickers with a dot cannot be added.', 'Alpaca gave no usable answer. Try again later.', 'SPY, QQQ, GLD and USO do not count, and 16 other instruments are added already, which is the limit. Remove one of them first.'];
   fake.answers = [refuses(404, 'unknown_ticker', unknown), refuses(502, 'alpaca_unreachable', later), (route) => route.abort()];
   for (const text of [unknown, later, 'The answer was lost. Press "Find" again.']) {
     await findTicker(page, 'ZZZZZ');

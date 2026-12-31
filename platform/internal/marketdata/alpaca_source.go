@@ -230,7 +230,7 @@ const alpacaMarkets = 16
 
 var (
 	ErrSymbolTaken = errors.New("The symbol of this ticker belongs to the instrument")
-	ErrMarketLimit = fmt.Errorf("%d instruments are added already, which is the limit. Remove one of them first.", alpacaMarkets)
+	ErrMarketLimit = fmt.Errorf("SPY, QQQ, GLD and USO do not count, and %d other instruments are added already, which is the limit. Remove one of them first.", alpacaMarkets)
 )
 
 // AlpacaMarketExists reports whether the market of ticker is stored. For another one it returns ErrSymbolTaken or

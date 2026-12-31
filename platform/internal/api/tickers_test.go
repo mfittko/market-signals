@@ -244,7 +244,7 @@ func TestEachRefusalNamesItsRecovery(t *testing.T) {
 			code: "422 ticker_not_supported", recovery: "Choose an active US stock or fund of an exchange."},
 		{name: "exists", before: func(t *testing.T, d *sql.DB) { storedStock(t, d, "AAPL", "stock") }, confirm: []bool{false}, code: "409 instrument_exists", recovery: "This instrument exists already. Open it in the list."},
 		{name: "taken", ticker: "ABCU", before: func(t *testing.T, d *sql.DB) { storedStock(t, d, "ABC.U", "stock") }, code: "409 symbol_taken", recovery: "The symbol of this ticker belongs to the instrument ABC.U. Remove that instrument first."},
-		{name: "limit", before: func(t *testing.T, d *sql.DB) { storeStocks(t, d, 16) }, code: "409 instrument_limit", recovery: "16 instruments are added already, which is the limit. Remove one of them first."},
+		{name: "limit", before: func(t *testing.T, d *sql.DB) { storeStocks(t, d, 16) }, code: "409 instrument_limit", recovery: "SPY, QQQ, GLD and USO do not count, and 16 other instruments are added already, which is the limit. Remove one of them first."},
 		{name: "no account", before: func(t *testing.T, d *sql.DB) {
 			if _, _, err := settings.Write(t.Context(), d, settings.FromOperator, map[string]any{settings.AlpacaKeyID: nil, settings.AlpacaSecret: nil, settings.AlpacaAccount: nil}, nil); err != nil {
 				t.Fatal(err)

@@ -58,6 +58,8 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
   const line = useRef<HTMLParagraphElement>(null); // the state, which takes the focus when a control goes away
   const field = useRef<HTMLInputElement>(null);
   const result = useRef<HTMLParagraphElement>(null); // the message of note
+  const card = useRef<HTMLDivElement>(null);
+  const linked = useRef(false); // the link of the Desk opened this page, and the first answer did not come yet
   const [confirm, remove] = [useRef<HTMLDialogElement>(null), useRef<HTMLDialogElement>(null)];
   const read = useCallback(async (repeated = false) => {
     const n = ++reads.current;
@@ -83,6 +85,21 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     if (note && document.activeElement === document.body) line.current?.focus();
     result.current?.scrollIntoView({ block: 'nearest' }); // on a low screen it can stand below the edge
   }, [note]);
+  // The link of the Desk marks the address with ?ticker. The card removes the mark, so a reload does not move the page.
+  useEffect(() => {
+    if (!new URLSearchParams(location.search).has('ticker')) return;
+    linked.current = true;
+    history.replaceState(null, '', location.pathname + location.hash);
+  }, []);
+  // the first answer brings the field into view, or the card when the source does not work
+  useLayoutEffect(() => {
+    if (!linked.current || source === undefined) return;
+    linked.current = false;
+    if (document.activeElement !== document.body) return; // the operator already uses another control
+    if (!field.current) return card.current?.scrollIntoView({ block: 'start' });
+    field.current.scrollIntoView({ block: 'center' }); // the card above can still grow by its answer
+    field.current.focus({ preventScroll: true });
+  }, [source]);
 
   const addFunds = async () => {
     if (busy) return;
@@ -143,7 +160,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
   const markets = source?.instruments ?? [];
   const works = source?.state === 'ok';
   return (
-    <div role="group" aria-label="Alpaca prices">
+    <div ref={card} role="group" aria-label="Alpaca prices">
       <Card title="Alpaca prices">
         <p ref={line} tabIndex={-1} className="source-state">{source === undefined ? 'Reading the state…' : source === null ? 'State unknown. The page tries again every 30 seconds.' : sentence(source)}</p>
         {works && FIRST_FUNDS.some((ticker) => !markets.some((m) => m.ticker === ticker)) && <p><button type="button" onClick={() => void addFunds()}>{busy === 'funds' ? 'Adding…' : 'Add first funds'}</button></p>}
