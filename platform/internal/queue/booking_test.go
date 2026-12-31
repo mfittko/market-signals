@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -137,7 +138,15 @@ func bookingStore(t *testing.T) *Store {
 	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("bot")))
 	must(t, ledger.Seed(ctx, s.DB, 1000, bookingStart))
+	watch(t, s, "WTICO/USD|M5")
 	return s
+}
+
+// watch replaces the watched pairs.
+func watch(t *testing.T, s *Store, pairs string) {
+	t.Helper()
+	_, _, err := settings.Write(t.Context(), s.DB, settings.FromAPI, map[string]any{"watchers": pairs}, nil)
+	must(t, err)
 }
 
 func reopenBook(t *testing.T, s *Store) (*Store, string) {
@@ -453,5 +462,102 @@ func TestBookPaperDecisionRefusalsJournalOnce(t *testing.T) {
 				t.Fatal("a refusal booked an effect or journaled other than once")
 			}
 		})
+	}
+}
+
+func TestBookPaperDecisionRefusesAnOpenAfterThePairIsUnwatched(t *testing.T) {
+	for name, terms := range map[string]PaperTerms{"uncapped": bookingTerms, "capped": {Leverage: 10, RiskPct: 1, MaxPositions: 3}} {
+		t.Run(name, func(t *testing.T) {
+			s := bookingStore(t)
+			at := recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful)
+			apply := func() error { return s.BookPaperDecision(t.Context(), "WTICO/USD", "M5", at, terms) }
+			watch(t, s, "WTICO/USD|M1,EUR/USD|M5")
+			// The update of the request is the last write before the commit.
+			exec(t, s, "CREATE TRIGGER interrupt BEFORE UPDATE ON ledger_requests WHEN NEW.op='open' BEGIN SELECT RAISE(ABORT,'interrupt'); END")
+			if apply() == nil || count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='skip'") != 0 {
+				t.Fatal("an interrupted refusal left its skip")
+			}
+			s, _ = reopenBook(t, s)
+			exec(t, s, "DROP TRIGGER interrupt")
+			for _, step := range []string{"first", "repeated", "after a restart", "watched again"} {
+				switch step {
+				case "after a restart":
+					s, _ = reopenBook(t, s)
+				case "watched again":
+					watch(t, s, "WTICO/USD|M5")
+				}
+				must(t, apply())
+				if count(t, s, "SELECT count(*) FROM ledger_positions") != 0 || count(t, s, "SELECT cash FROM ledger_account") != 1000 ||
+					count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='skip'") != 1 ||
+					count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='skip' AND idempotency_key=? AND reason='the pair WTICO/USD|M5 is not watched any more'",
+						PaperDecisionKey("WTICO/USD", "M5", at)+":open") != 1 {
+					t.Fatalf("%s: the refused open booked an effect or journaled other than one skip", step)
+				}
+			}
+		})
+	}
+}
+
+func TestBookPaperDecisionOpensOnTheDefaultPair(t *testing.T) {
+	s := bookingStore(t)
+	_, _, err := settings.Write(t.Context(), s.DB, settings.FromAPI, map[string]any{"watchers": nil, "instrument": "WTICO/USD", "granularity": "M5"}, nil)
+	must(t, err)
+	must(t, book(t, s, recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful)))
+	if count(t, s, "SELECT count(*) FROM ledger_positions") != 1 || count(t, s, "SELECT cash FROM ledger_account") != 899 {
+		t.Fatal("the default pair opened no position")
+	}
+}
+
+func TestBookPaperDecisionFailsWithoutTheSettings(t *testing.T) {
+	s := bookingStore(t)
+	at := recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful)
+	exec(t, s, "ALTER TABLE settings RENAME TO away")
+	if book(t, s, at) == nil || count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='mark'") != 1 ||
+		count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='open'") != 0 || count(t, s, "SELECT count(*) FROM ledger_positions") != 0 ||
+		count(t, s, "SELECT cash FROM ledger_account") != 1000 || count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='skip'") != 0 {
+		t.Fatal("a failed read of the watched pairs did not roll back the open")
+	}
+	exec(t, s, "ALTER TABLE away RENAME TO settings")
+	must(t, book(t, s, at))
+	if count(t, s, "SELECT count(*) FROM ledger_positions") != 1 {
+		t.Fatal("the retry opened no position")
+	}
+}
+
+func TestBookPaperDecisionClosesOnAnUnwatchedPair(t *testing.T) {
+	s := bookingStore(t)
+	must(t, book(t, s, recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful)))
+	// settings.Write refuses to unwatch the pair of an open position, but an older store can hold one.
+	exec(t, s, `UPDATE settings SET value='"EUR/USD|M5"' WHERE key='watchers'`)
+	must(t, book(t, s, recordBar(t, s, 1, 105, 98, domain.Decision{Action: "close", PositionID: 1}, ledger.DecisionSuccessful)))
+	if count(t, s, "SELECT count(*) FROM ledger_trades WHERE close_price=105 AND close_reason='decision'") != 1 {
+		t.Fatal("the close on an unwatched pair booked no trade")
+	}
+}
+
+func TestOpenAndUnwatchAtTheSameTime(t *testing.T) {
+	ctx, s := t.Context(), bookingStore(t)
+	for i := range 20 {
+		watch(t, s, "WTICO/USD|M5")
+		m5 := "M5"
+		in := ledger.OpenInput{Instrument: "WTICO/USD", Granularity: &m5, Price: 100, Side: "long", Notional: 100, Leverage: 10, Stop: 95,
+			WatchedPair: "WTICO/USD|M5"}
+		var id int64
+		var openErr, unwatchErr error
+		var wg sync.WaitGroup
+		wg.Go(func() { id, openErr = ledger.Open(ctx, s.DB, fmt.Sprint("open", i), in, bookingStart) })
+		wg.Go(func() {
+			_, _, unwatchErr = settings.Write(ctx, s.DB, settings.FromAPI, map[string]any{"watchers": "EUR/USD|M5"}, nil)
+		})
+		wg.Wait()
+		open := count(t, s, "SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL")
+		var held settings.PositionError
+		switch {
+		case openErr == nil && errors.As(unwatchErr, &held) && open == 1:
+			must(t, ledger.Close(ctx, s.DB, fmt.Sprint("close", i), id, 100, "test", bookingStart))
+		case errors.Is(openErr, ledger.ErrRefused) && unwatchErr == nil && open == 0:
+		default:
+			t.Fatalf("round %d: open %v, unwatch %v, %d open positions", i, openErr, unwatchErr, open)
+		}
 	}
 }
