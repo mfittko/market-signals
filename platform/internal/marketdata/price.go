@@ -32,13 +32,13 @@ type Price struct {
 	Spread     float64  `json:"spread"`
 }
 
-// PriceSource answers live quotes from the price provider. Each instrument has one cache
+// PriceSource answers live quotes from the source of each instrument. Each instrument has one cache
 // entry: callers share the pending load, a result is reused for 1 s from when it arrives, and a failure is not
 // kept. Loads of one instrument never overlap, so the move history stays in request order. Nothing is
-// persisted, so a new source starts with no cache and no history. The zero value is ready to use.
+// persisted, so a new PriceSource starts with no cache and no history.
 type PriceSource struct {
-	URL string           // "" means PricingEndpoint; tests point it at a fake provider
-	Now func() time.Time // nil means time.Now; tests inject a clock
+	Feeds *Feeds
+	Now   func() time.Time // nil means time.Now; tests inject a clock
 
 	mu    sync.Mutex
 	loads map[string]*priceLoad
@@ -89,7 +89,7 @@ func (s *PriceSource) now() time.Time {
 func (s *PriceSource) load(ctx context.Context, instrument string, l *priceLoad) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	p, err := s.fetch(ctx, instrument)
+	p, err := s.Feeds.Quote(ctx, instrument)
 	s.mu.Lock()
 	if err != nil {
 		delete(s.loads, instrument) // the next call retries upstream
@@ -115,18 +115,16 @@ type priceLevel struct {
 	Price any `json:"price"`
 }
 
-func (s *PriceSource) fetch(ctx context.Context, instrument string) (Price, error) {
-	endpoint := s.URL
-	if endpoint == "" {
-		endpoint = PricingEndpoint
-	}
+// fetchPrice requests the top of the book with the Node engine's query and headers. A non-2xx status is an error that
+// names it. The context sets the time limit, and there is no retry.
+func fetchPrice(ctx context.Context, client *http.Client, endpoint, instrument string) (Price, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+url.Values{"instruments": {instrument}}.Encode(), nil)
 	if err != nil {
 		return Price{}, err
 	}
 	req.Header.Set("accept", "application/json,*/*")
 	req.Header.Set("user-agent", "Mozilla/5.0 (market-signals; supertrend)")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return Price{}, err
 	}

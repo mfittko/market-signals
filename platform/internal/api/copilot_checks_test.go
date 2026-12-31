@@ -38,7 +38,7 @@ func (a *actionServer) seedChecks() {
 		io.WriteString(w, `{"prices":[{"bids":[{"price":"71.10"}],"asks":[{"price":"71.14"}]}]}`)
 	}))
 	a.t.Cleanup(price.Close)
-	a.prices.URL = price.URL
+	a.prices.Feeds = oandaAt(a.st.DB, price.URL)
 	seedExec(a.t, a.Server, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
 		('trend',1,'first','test',$1,0,0,0), ('trend',2,'second','test',$1,1,0,0), ('trend',3,'third','chat',$1,0,0,0)`, db.TS(time.Now()))
 	a.agent(checkAgent())

@@ -235,6 +235,21 @@ func TestBotHookStrategyRecovery(t *testing.T) {
 	}
 }
 
+// The feed of a decision is the source of the instrument. Without a source there is no decision and no model call.
+func TestBotHookStoresTheSourceAsTheFeed(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.exec(`INSERT INTO candles SELECT 'ALP/SPY', granularity, time, open, high, low, close, volume FROM candles`)
+	r.write(settings.FromAPI, map[string]any{"watchers": "ALP/SPY|M5", "bot": map[string]any{"bots": map[string]any{
+		"ALP/SPY|M5": map[string]any{"enabled": true, "strategyName": "trend"}}}})
+	if err := r.run(); err == nil || !strings.Contains(err.Error(), "the instrument ALP/SPY does not exist") || r.calls.Load() != 0 || r.count("SELECT count(*) FROM snapshots") != 0 {
+		t.Fatalf("no row: %v calls=%d", err, r.calls.Load())
+	}
+	addInstrument(t, r.st.DB, spy)
+	if err := r.run(); err != nil || r.count("SELECT count(*) FROM snapshots WHERE instrument='ALP/SPY' AND payload->>'$.feed'='alpaca'") != 1 {
+		t.Fatalf("a fund: %v rows=%v", err, r.rows())
+	}
+}
+
 func TestBotHookDecidesAndBooks(t *testing.T) {
 	for _, agents := range []int{0, 1} {
 		t.Run(fmt.Sprint(agents, " agents"), func(t *testing.T) {

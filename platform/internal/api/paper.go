@@ -300,7 +300,11 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 		case !paidDecisions(b.values):
 			return b.skip("paid model calls are off")
 		}
-		e.Feed, e.Strategy, e.AvailableAt, e.ResolvedAt = "oanda", act, b.now, b.now
+		in, err := marketdata.LookupInstrument(ctx, b.st.DB, b.instrument)
+		if err != nil {
+			return err
+		}
+		e.Feed, e.Strategy, e.AvailableAt, e.ResolvedAt = in.Source, act, b.now, b.now
 		raw, err := CapturePaperSnapshot(ctx, b.st.DB, e)
 		if err != nil {
 			return err

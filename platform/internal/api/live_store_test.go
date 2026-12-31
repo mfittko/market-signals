@@ -78,7 +78,7 @@ func newStoreEnv(t *testing.T) *storeEnv {
 	if _, err := e.st.DB.Exec(`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
 		t.Fatal(err)
 	}
-	e.srv = New(Config{WorkerToken: "w", IngestToken: "i", CandlesURL: url}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.srv = New(Config{WorkerToken: "w", IngestToken: "i", Feeds: oandaAt(e.st.DB, url)}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.hs = httptest.NewServer(e.srv.Handler())
 	t.Cleanup(e.hs.Close)
 	return e
@@ -378,7 +378,7 @@ func TestLiveStoreFreshServerReadsTheTailOnItsFirstCall(t *testing.T) {
 		t.Fatalf("the first call of a fresh server reads the tail once: %s, %d requests", a.Source, e.upCalls.Load())
 	}
 	// a replacement server on the same store starts with an empty cache
-	e.srv = New(Config{CandlesURL: e.srv.cfg.CandlesURL}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.srv = New(Config{Feeds: e.srv.cfg.Feeds}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.hs = httptest.NewServer(e.srv.Handler())
 	t.Cleanup(e.hs.Close)
 	if a := e.live(t, "M5"); a.Source != "store" || e.upCalls.Load() != 2 {
@@ -459,7 +459,7 @@ var tileStart = time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 func newTileEnv(t *testing.T, offset time.Duration) (*storeEnv, *tailCache, *time.Time) {
 	t.Helper()
 	e, clock := &storeEnv{}, tileStart.Add(offset)
-	e.srv = New(Config{CandlesURL: e.provider(t)}, queue.NewDB(nil), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.srv = New(Config{Feeds: oandaAt(nil, e.provider(t))}, queue.NewDB(nil), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.srv.windows.now = func() time.Time { return clock }
 	e.upBars = closedBars(90, time.Minute, 20, tileStart.Add(-time.Hour))
 	return e, &e.srv.windows, &clock
