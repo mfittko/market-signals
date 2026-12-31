@@ -26,7 +26,7 @@ const CASES = {
     lines: ['Swing: DE30 long since Mon 1 Dec, price unavailable'],
   },
   none: { stub: answer([]), lines: [] },
-  noInstruments: { stub: answer([]), lines: [], desk: { headers, json: { instruments: [] } } },
+  noInstruments: { stub: answer([]), lines: [], desk: { headers, json: { instruments: [], realized: 0, trades: 0, wins: 0 } } },
   journal: { stub: answer([], 'Swing trades unavailable: the journal failed.'), lines: [], alert: 'Swing trades unavailable: the journal failed.' },
   refused: { stub: { status: 500, json: { error: 'raw cause' } }, lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
   malformed: { stub: { headers, json: { ok: true } }, lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },

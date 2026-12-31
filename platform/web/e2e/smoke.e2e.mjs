@@ -2062,6 +2062,7 @@ const stubDesk = async (page, state) => {
     let json = state[path];
     if (state.hang === true || state.hang === path) return;
     if (state.down || !json) return route.fulfill({ status: 500, json: { error: 'down' } });
+    if (path === '/desk') json = { ...Object.fromEntries(['realized', 'trades', 'wins'].map((key) => [key, json.instruments.reduce((sum, r) => sum + r[key], 0)])), ...json };
     const status = searchParams.get('status');
     if (json.positions && status) json = { positions: json.positions.filter((p) => p.status === status) };
     return route.fulfill({ headers: { 'X-MS-Contract': '1' }, json });
@@ -2877,10 +2878,12 @@ Object.assign(PAGE_CHECKS, {
     expect(await step.count() === 0 && (await tileNames(page)).length === 6, 'not every instrument shows');
   },
   'the Desk on a phone shows the text of its header, its filter and a tile, one pair of controls and no empty Favourites section': async (page) => {
-    await openDesk(page, deskState(), VIEWPORTS.phone);
+    const state = deskState();
+    Object.assign(state['/desk'], { realized: -70, trades: 28, wins: 7 }); // the sums also count a hidden instrument
+    await openDesk(page, state, VIEWPORTS.phone);
     await page.getByRole('link', { name: HEALTHY, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-    const header = (await page.locator('.top').innerText()).replace(/\s+/g, ' ').trim();
-    expect(header === `Desk Paper trading only Realized −60.00 · 6 of 24 trades won ${HEALTHY}`, `the header reads ${header}`);
+    const header= (await page.locator('.top').innerText()).replace(/\s+/g, ' ').trim();
+    expect(header === `Desk Paper trading only Realized −70.00 · 7 of 28 trades won ${HEALTHY}`, `the header reads ${header}`);
     for (const name of ['Tile size', 'Candle resolution']) {
       const shown = await page.locator(`[aria-label="${name}"]`).filter({ visible: true }).count();
       expect(shown === 1, `the control ${name} shows ${shown} times`);

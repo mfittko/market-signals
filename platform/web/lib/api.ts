@@ -117,3 +117,6 @@ export type PositionEvent = { id: number; at: string; kind: string; payload: Rec
 export const slugOf = (instrument: string) => instrument.toLowerCase().replace('/', '-');
 // Whether the program stores no bars of a market, by its symbol or slug. Mirrors settings.NoSignals.
 export const noSignals = (market: string) => /^(ALP|ALA|MAS)[/-]/i.test(market);
+// The hidden instruments of the setting oandaHidden. A value that the api refuses counts as not stored. Mirrors symbols in settings/schema.go.
+export const hiddenOf = (stored: unknown): string[] =>
+  (Array.isArray(stored) && stored.length <= 200 && stored.every((s) => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9/_]{0,31}$/.test(s) && !noSignals(s)) ? stored : []);
