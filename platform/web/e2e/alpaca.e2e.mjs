@@ -47,7 +47,8 @@ async function scenario(name, width, run, { at = OPEN_HOURS, state = EMPTY } = {
     return route.abort();
   });
   const page = await context.newPage();
-  page.on('pageerror', (e) => faults.push(e.message));
+  // WebKit reports a request that a page change cancels, such as the prefetch of a link, as a page error
+  page.on('pageerror', (e) => { if (!/^Fetch API cannot load .* due to access control checks/.test(String(e))) faults.push(String(e)); });
   try {
     await page.clock.install({ time: at });
     await run({ page, fake, main: page.locator('main'), poll: () => Promise.all([page.waitForResponse('**/api/v1/alpaca'), page.clock.runFor(5100)]) });
