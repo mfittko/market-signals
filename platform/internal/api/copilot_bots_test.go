@@ -12,6 +12,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 // botChat is the rig of the paper bot with a chat on the same database, so a test can run the bot after the click.
@@ -292,6 +293,10 @@ func TestARefusedSwitchOfAPairGivesNoCard(t *testing.T) {
 		"messages without a timeframe":  {nil, messages("WTICO/USD", false), "pair: not watched, expected one of: WTICO/USD M5 on. For another pair, tell the operator: watch the pair in Settings"},
 		"messages without a direction":  {nil, toolCalls("run_action", `{"action":"switch_pair_messages","pair":"WTICO/USD M5"}`), "on: expected true or false"},
 		"messages that are on":          {nil, messages("WTICO/USD M5", true), "the messages of WTICO/USD M5 are already on, so nothing changed"},
+		"a fund of an older store": {func(b *botChat) {
+			testutil.StoreSettings(t, b.st.DB, map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5", "bot": map[string]any{"bots": map[string]any{
+				"ALP/SPY|M5": map[string]any{"enabled": false, "strategyName": "trend"}}}})
+		}, bot("ALP/SPY M5", true), settings.ErrNoSignals.Error()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBotChat(t)

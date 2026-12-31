@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -38,6 +39,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/spend"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
+	"github.com/mfittko/market-signals/platform/migrations"
 )
 
 func TestNewsQueriesPathLoadsFromPlatform(t *testing.T) {
@@ -811,9 +813,17 @@ func TestStartFillsAnEmptyDatabaseAndStartsWithoutAList(t *testing.T) {
 					code = resp.StatusCode
 				}
 			}
+			var sources []byte
+			if resp, err := local.Get("http://" + addr + "/api/v1/sources"); err == nil {
+				sources, _ = io.ReadAll(resp.Body)
+				resp.Body.Close()
+			}
 			cancel()
 			if err := <-done; err != nil || code != http.StatusOK {
 				t.Fatalf("health answers %d, the start ends with %v", code, err)
+			}
+			if !strings.Contains(string(sources), `"id":"alpaca"`) || !strings.Contains(string(sources), `"reason":"no_key"`) || strings.Contains(out.String(), "alpaca request") {
+				t.Errorf("a program without a key: sources %s, log %s", sources, out.String())
 			}
 			d, err := db.Open(t.Context(), path)
 			if err != nil {
@@ -945,6 +955,43 @@ func TestFirstContentKeepsAnExistingAccount(t *testing.T) {
 		if err := d.QueryRow(`SELECT (SELECT count(*) FROM ledger_account), (SELECT count(*) FROM ledger_journal WHERE action='init')`).Scan(&accounts, &inits); err != nil || accounts != 1 || inits != 1 {
 			t.Errorf("balance %v: %d accounts and %d init entries, want one each: %v", balance, accounts, inits, err)
 		}
+	}
+}
+
+// A start of another version keeps the funds, and the version before, which has no source for them, still serves its pages.
+func TestTheFundsOfAlpacaSurviveAnotherVersion(t *testing.T) {
+	d, log := testutil.DB(t), slog.New(slog.DiscardHandler)
+	if err := firstContent(t.Context(), d, symbolList(t, goldList), log); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Write(t.Context(), d, func(tx *sql.Tx) error { return marketdata.AddAlpacaFunds(t.Context(), tx) }); err != nil {
+		t.Fatal(err)
+	}
+	rows := func() (out string) {
+		if err := d.QueryRow(`SELECT json_group_array(json_array(symbol,name,market,source,provider_symbol,kind) ORDER BY symbol) FROM instruments`).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	before := rows()
+	if strings.Count(before, `"alpaca"`) != 4 {
+		t.Fatalf("stored %s", before)
+	}
+	if err := db.MigrateSQLite(t.Context(), d, migrations.SQLite); err != nil {
+		t.Fatal(err)
+	}
+	if err := firstContent(t.Context(), d, symbolList(t, longerList), log); err != nil {
+		t.Fatal(err)
+	}
+	h := api.New(api.Config{Feeds: marketdata.NewFeeds(d, marketdata.Oanda{Client: &http.Client{Transport: offline{}}})}, queue.NewDB(d), log).Handler()
+	for path, want := range map[string]int{"health": 200, "desk": 200, "instruments/alp-spy": 200, "instruments/alp-spy/price": 502} {
+		w := httptest.NewRecorder()
+		if h.ServeHTTP(w, httptest.NewRequest("GET", "http://localhost/api/v1/"+path, nil)); w.Code != want {
+			t.Errorf("%s: %d %s, want %d", path, w.Code, w.Body, want)
+		}
+	}
+	if after := rows(); after != before {
+		t.Errorf("the funds changed from %s to %s", before, after)
 	}
 }
 

@@ -9,10 +9,23 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/rules"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 // Test hook for the rule routes.
 var ruleNow = time.Now
+
+var errNoAlerts = errors.New("Alerts for this market are not available yet, because the program does not store its bars. Choose another market.")
+
+// parseRule reads a new or changed rule of a route or a card. It refuses a market without stored bars, where the rule
+// would never fire.
+func parseRule(raw []byte) (domain.Rule, error) {
+	rule, err := domain.ParseRule(raw)
+	if err == nil && settings.NoSignals(rule.Instrument) {
+		err = errNoAlerts
+	}
+	return rule, err
+}
 
 func (s *Server) rules() rules.Store { return rules.Store{DB: s.st.DB, Now: ruleNow} }
 
@@ -97,7 +110,7 @@ func decodeRule(w http.ResponseWriter, r *http.Request) (domain.Rule, bool) {
 	if !decodeStrict(w, r, &body) {
 		return domain.Rule{}, false
 	}
-	rule, err := domain.ParseRule(body)
+	rule, err := parseRule(body)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 	}

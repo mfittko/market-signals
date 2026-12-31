@@ -1,6 +1,7 @@
 package marketdata
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -118,6 +119,9 @@ func inSession(kind string, bar time.Duration, t time.Time) bool {
 	return marketOpen(kind, t) && marketOpen(kind, t.Add(bar-1))
 }
 
+// ErrNoTimeframe marks a timeframe that the kind of an instrument never has.
+var ErrNoTimeframe = errors.New("has no timeframe")
+
 // barLength is the length of a timeframe that a new source has for kind. A clock hour of a fund or a stock would mix two
 // sessions.
 func barLength(kind, granularity string) (time.Duration, error) {
@@ -127,10 +131,10 @@ func barLength(kind, granularity string) (time.Duration, error) {
 	}
 	if hasSessions(kind) {
 		if !slices.Contains([]string{"M1", "M5", "M15", "M30"}, granularity) {
-			return 0, fmt.Errorf("the kind %s has no timeframe %s; choose M1, M5, M15 or M30", kind, granularity)
+			return 0, fmt.Errorf("the kind %s %w %s; choose M1, M5, M15 or M30", kind, ErrNoTimeframe, granularity)
 		}
 	} else if granularity[0] == 'M' && bar >= time.Hour || bar >= 24*time.Hour {
-		return 0, fmt.Errorf("the kind %s has no timeframe %s; choose M1 to M59 or H1 to H23", kind, granularity)
+		return 0, fmt.Errorf("the kind %s %w %s; choose M1 to M59 or H1 to H23", kind, ErrNoTimeframe, granularity)
 	}
 	return bar, nil
 }

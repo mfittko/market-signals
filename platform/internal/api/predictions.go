@@ -12,6 +12,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/prediction"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 func (s *Server) predictionCandles(ctx context.Context, symbol, gran string) ([]indicator.Candle, error) {
@@ -46,6 +47,10 @@ func (s *Server) predict(w http.ResponseWriter, r *http.Request) {
 	delete(body, "reuse")
 	if len(body) != 2 || supplied && !valid {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "expected instrument, granularity and optional boolean reuse"})
+		return
+	}
+	if settings.NoSignals(instrument) {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": settings.ErrNoSignals.Error()})
 		return
 	}
 	run, err := s.gw.Predictions.Current(r.Context(), s.st.DB, instrument, gran, reuse)

@@ -153,6 +153,8 @@ func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request, o setting
 			"hint": "reload to see the current settings", "code": "stale_base_revision", "currentRevision": stale.Current})
 	case errors.Is(err, settings.ErrInvalid):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "invalid_setting"})
+	case errors.Is(err, settings.ErrNoSignals):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "market_without_signals"})
 	case errors.As(err, &pe):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "bot_needs_pair", "pairs": pe.Pairs})
 	case errors.As(err, &held):
