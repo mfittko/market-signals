@@ -28,6 +28,7 @@ type Entry struct {
 	At                string           `json:"at"`
 	Action            string           `json:"action"`
 	Reason            *string          `json:"reason"`
+	Skip              *string          `json:"skip,omitempty"` // why the ledger refused this decision
 	Instrument        *string          `json:"instrument"`
 	Granularity       *string          `json:"granularity"`
 	Event             *string          `json:"event"`
@@ -136,7 +137,7 @@ func readTrades(ctx context.Context, d *sql.Tx) ([]ScoreRow, error) {
 
 func readJournal(ctx context.Context, d *sql.Tx, instrument, gran string, strategyID int64) ([]Entry, *Gate, error) {
 	// The envelope's asOf has nine fractional digits, SQLite stores six.
-	rows, err := d.QueryContext(ctx, `SELECT j.id,j.at,j.action,j.reason,j.context,
+	rows, err := d.QueryContext(ctx, `SELECT j.id,j.at,j.action,j.reason,j.context,COALESCE(j.idempotency_key,''),
 		s.instrument,s.granularity,s.event,s.payload->>'$.engineStrategy.id',
 		s.payload->>'$.engineStrategy.name',s.payload->>'$.engineStrategy.dbVersion',
 		s.payload->'sentinel',g.verdict
@@ -145,7 +146,7 @@ func readJournal(ctx context.Context, d *sql.Tx, instrument, gran string, strate
 			AND json_type(j.context,'$.snapshotId')='integer' AND s.id=j.context->>'snapshotId'
 		LEFT JOIN signals g ON s.event='flip' AND g.instrument=s.instrument AND g.granularity=s.granularity
 			AND g.kind='supertrend-flip' AND g.time=substr(s.payload->>'asOf',1,26)||'Z'
-		WHERE j.action IN ('decision','halt','reset') ORDER BY j.id DESC`)
+		WHERE j.action IN ('decision','halt','reset','skip') ORDER BY j.id DESC`)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -154,7 +155,9 @@ func readJournal(ctx context.Context, d *sql.Tx, instrument, gran string, strate
 	var gate Gate
 	// Halts and resets consume the audit window but never the decision window.
 	decisions := 0
-	for scanned := 0; ; scanned++ {
+	// The booking stores a skip after its decision, so this loop reads the skip first. A skip consumes no window.
+	skips := map[string]*string{}
+	for scanned := 0; ; {
 		wantAudit := len(audit) < 50 && scanned < 20000
 		wantGate := gate.Checked < 10 && decisions < 2000
 		if (!wantAudit && !wantGate) || !rows.Next() {
@@ -162,10 +165,19 @@ func readJournal(ctx context.Context, d *sql.Tx, instrument, gran string, strate
 		}
 		var e Entry
 		var at time.Time
+		var key string
 		var raw, news, verdict *string
-		if err := rows.Scan(&e.ID, &at, &e.Action, &e.Reason, &raw, &e.Instrument, &e.Granularity, &e.Event, &e.StrategyID, &e.StrategyName, &e.StrategyDBVersion, &news, &verdict); err != nil {
+		if err := rows.Scan(&e.ID, &at, &e.Action, &e.Reason, &raw, &key, &e.Instrument, &e.Granularity, &e.Event, &e.StrategyID, &e.StrategyName, &e.StrategyDBVersion, &news, &verdict); err != nil {
 			return nil, nil, err
 		}
+		if e.Action == "skip" {
+			key = strings.TrimSuffix(strings.TrimSuffix(key, ":open"), ":skip")
+			if skips[key] == nil { // the newest skip wins
+				skips[key] = e.Reason
+			}
+			continue
+		}
+		scanned++
 		e.At = at.Format(marketdata.EngineTime)
 		e.ToolTrace = []any{}
 		if e.Action == "decision" {
@@ -181,6 +193,7 @@ func readJournal(ctx context.Context, d *sql.Tx, instrument, gran string, strate
 				return nil, nil, err
 			}
 			e.Decision = detail.Proposal
+			e.Skip = skips[key]
 			if news != nil {
 				e.News = json.RawMessage(*news)
 			}
