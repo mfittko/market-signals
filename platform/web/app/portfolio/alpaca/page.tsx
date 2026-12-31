@@ -55,15 +55,17 @@ export default function AlpacaPage() {
       // it ends before the next read starts, so a slow api cannot keep the newest read open for ever
       const next = await api<State>('/alpaca', { signal: AbortSignal.timeout(4500) }).catch(() => undefined);
       if (!alive || n !== latest) return;
-      const good = typeof next?.connected === 'boolean';
+      const good = next?.connected === false || (next?.connected === true && Array.isArray(next.positions) && next.order !== undefined && next.stop !== undefined);
       setFailed(!good);
       if (!good) return;
       setState(next);
       if (!next.connected || next.order?.state !== 'waiting') setNote((old) => (old?.ok ? undefined : old)); // the order is on its way
     };
     void load();
-    const id = setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 5000);
-    return () => { alive = false; clearInterval(id); };
+    const loadVisible = () => { if (document.visibilityState === 'visible') void load(); };
+    const id = setInterval(loadVisible, 5000);
+    document.addEventListener('visibilitychange', loadVisible); // a returning tab shows the new state at once
+    return () => { alive = false; clearInterval(id); document.removeEventListener('visibilitychange', loadVisible); };
   }, [sends]);
 
   const focusNotes = () => notes.current?.focus({ preventScroll: true });
@@ -73,7 +75,8 @@ export default function AlpacaPage() {
     clearToken();
     setBusy(true); setRefusal('');
     try {
-      if (!(await operatorWrite('alpaca/test-order', 'POST', typed)).ok) throw new Error('the answer does not confirm the order');
+      // the limit starts at the click, so an order that waits too long behind a settings request never leaves
+      if (!(await operatorWrite('alpaca/test-order', 'POST', typed, undefined, AbortSignal.timeout(10_000))).ok) throw new Error('the answer does not confirm the order');
       leave({ ok: true, text: 'The test order is stored. The program sends it within seconds.' });
     } catch (e) {
       const { badToken, text } = operatorFailure(e as ApiError);

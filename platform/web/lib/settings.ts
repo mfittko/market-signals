@@ -46,10 +46,11 @@ export function loadSettings(): Promise<boolean> {
 
 // Sends a request to an operator route that can change a setting. The held revision follows only the change of this call.
 // When another change came first or an answer was lost, it stays, and the next save is refused.
-export function operatorWrite(path: string, method: 'PUT' | 'POST' | 'DELETE', token: string, body?: object): Promise<Record<string, unknown>> {
+// A signal that aborts while the request still waits for its turn keeps it from leaving.
+export function operatorWrite(path: string, method: 'PUT' | 'POST' | 'DELETE', token: string, body?: object, signal?: AbortSignal): Promise<Record<string, unknown>> {
   return inTurn(async () => {
     const answer = await api<{ revision?: number; changed?: string[] }>(`/operator/${path}`,
-      { method, headers: { Authorization: `Bearer ${token}` }, body: body && JSON.stringify(body) });
+      { method, headers: { Authorization: `Bearer ${token}` }, body: body && JSON.stringify(body), signal });
     const { revision, changed } = answer;
     if (changed?.length && held.data && revision === held.data.revision + 1) set({ data: { ...held.data, revision } });
     return answer;

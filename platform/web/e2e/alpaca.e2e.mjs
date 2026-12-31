@@ -120,7 +120,10 @@ await scenario('a failed read keeps no old value, and the next good one shows th
   fake.state = FILLED;
   await poll();
   await shows(main, '512.123456789');
-  for (const broken of [undefined, {}]) {
+  for (const broken of [undefined, {}, { ...FILLED, positions: null }, { ...FILLED, order: undefined }, { ...FILLED, stop: undefined }]) {
+    fake.state = FILLED;
+    await poll();
+    await shows(main, '512.123456789');
     fake.state = broken;
     await poll();
     await shows(main, FAILED);
@@ -140,6 +143,22 @@ await scenario('an older read that ends later does not replace the newer state',
   late.resolve();
   await page.waitForTimeout(300);
   await shows(main, '100000.12');
+});
+
+await scenario('a returning tab reads again at once, and a hidden one does not', 390, async ({ page, fake, main }) => {
+  await page.goto(PAGE);
+  await shows(main, '100000.12');
+  await page.clock.pauseAt(new Date(Date.parse(OPEN_HOURS) + 3_600_000)); // from here no timer of the page runs
+  await page.waitForTimeout(300);
+  const turn = (to) => page.evaluate((state) => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state }); document.dispatchEvent(new Event('visibilitychange')); }, to);
+  const before = fake.reads;
+  fake.state = FILLED;
+  await turn('hidden');
+  await page.waitForTimeout(300);
+  assert.equal(fake.reads, before, 'a hidden tab reads');
+  await turn('visible');
+  await shows(main, '512.123456789');
+  assert.equal(fake.reads, before + 1);
 });
 
 for (const width of [390, 1440]) {
@@ -206,8 +225,39 @@ await scenario('a refusal stays readable in the dialog, and a double click sends
   assert.equal(await main.getByRole('status').innerText(), '', 'the message stays after the order left');
 });
 
+const LOST = 'The answer was lost. The order may be stored. Check the stored state on this page.';
+// the clock of the scenario does not move the limit of the request, so both cases wait for 10 real seconds
+await scenario('an order request without an answer ends, and the dialog closes', 390, async ({ page, fake, main }) => {
+  await page.goto(PAGE);
+  await button(page).click();
+  await tokenOf(page).fill('invented-token');
+  fake.answers.push(() => {});
+  await pressIn(page, 'Send order');
+  await main.getByRole('alert').getByText(LOST, { exact: true }).waitFor({ timeout: 15_000 });
+  await dialogOf(page).waitFor({ state: 'hidden' });
+  assert.equal(fake.sent.length, 1);
+});
+
+await scenario('an order that waits too long behind a settings request never leaves', 390, async ({ page, fake, main }) => {
+  const settings = Promise.withResolvers();
+  await page.route('**/api/v1/settings', async (route) => { await settings.promise; await route.fulfill({ status: 503, json: { error: 'late' } }); });
+  const asked = page.waitForRequest('**/api/v1/settings');
+  await page.goto('/settings');
+  await asked;
+  await page.getByRole('link', { name: 'Portfolio', exact: true }).first().click(); // without a reload, so the queue stays
+  await main.getByRole('link', { name: 'Alpaca test account', exact: true }).click();
+  await button(page).click();
+  await tokenOf(page).fill('invented-token');
+  await pressIn(page, 'Send order');
+  await page.waitForTimeout(10_500);
+  assert.equal(await dialogOf(page).isVisible(), true, 'the order did not wait in the queue');
+  settings.resolve();
+  await shows(main.getByRole('alert'), LOST);
+  await page.waitForTimeout(300);
+  assert.deepEqual(fake.sent, []);
+});
+
 await scenario('after a lost answer the page shows the stored state', 390, async ({ page, fake, main }) => {
-  const LOST = 'The answer was lost. The order may be stored. Check the stored state on this page.';
   await page.goto(PAGE);
   for (const lose of [(route) => route.abort(), (route) => route.fulfill({ contentType: 'text/html', body: '<p>proxy</p>' }), (route) => { fake.state = WAITING; return route.abort(); }]) {
     fake.answers.push(lose);
@@ -231,8 +281,9 @@ await scenario('the copilot sees no data of the page', 1440, async ({ page }) =>
   await page.getByText('This page: the copilot sees no data of this page', { exact: true }).waitFor();
 });
 
-for (const width of [390, 1440]) {
+for (const [width, height] of SIZES) {
   await scenario('the Portfolio page links to a connected account and names a stop', width, async ({ page, fake, main }) => {
+    await page.setViewportSize({ width, height });
     const links = async (want) => {
       const read = page.waitForResponse('**/api/v1/alpaca');
       await page.goto('/portfolio');
