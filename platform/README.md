@@ -908,7 +908,8 @@ The model can make tool calls in seven of the at most eight rounds of an answer 
 - The first 4 calls of a reply run. Each further one gets a refusal that asks for it in the next reply.
 - A call has 45 seconds, and `live_rates` has 30. When only this limit ends, or when a read panics, the model reads "tool
   unavailable" for this call and keeps the other results. A panic also writes one line `chat tool panic` with its stack. A
-  change that reached its limit still counts as the one change of the answer, because it can be stored.
+  panic in the shared run of `market_prediction` writes the line `prediction panic` with its stack in place of it. A change
+  that reached its limit still counts as the one change of the answer, because it can be stored.
 - After a stop, the answer ends at once, also while reads run.
 - In `sentinel_news.mjs`, GDELT, NewsAPI.ai and GNews start with the other sources and have 3.5 seconds each. The other sources
   have 15 seconds. The sentinel briefing uses the same limits.
