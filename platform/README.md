@@ -1288,7 +1288,9 @@ while the tab of the browser is visible, and at once when you return to the tab.
 "Choose instruments" in the box "OANDA prices" opens a list with one checkbox for each instrument of OANDA. Each change is
 saved at once. A hidden instrument is left out of the answer of `GET /api/v1/desk`, and so of the Desk and of the lists of
 instruments in the console. A list that is already open keeps it until the page is read again. Its page still opens by its
-address. This choice changes only what is shown: the program still requests its prices and keeps its history.
+address. This choice changes only what is shown: the program still requests its prices and keeps its history. The realized
+result in the head of the Desk still counts its closed trades: `realized`, `trades` and `wins` beside `instruments` in the
+answer are the sums over all instruments.
 
 The setting `oandaHidden` holds the choice as a list of symbols, for example `["XAU/USD"]`. It refuses a symbol of another
 [price source](#price-sources) and a list of more than 200 symbols. Without a stored list, or with a stored value of a
@@ -1305,6 +1307,9 @@ what ends it. When the last use of an instrument in the list ends, the instrumen
 | Default pair, which the program watches while no other pair is watched | Watch another pair first. |
 | Alert rule that has not expired, also a muted one | Delete the rule or wait until it expires. |
 | Agent that is on | Switch the agent off. |
+
+The bot does not settle a paper position without a timeframe, and a [balance reset](../docs/job-owners.md#balance-reset)
+closes it together with every other open Go position.
 
 A write that newly hides an instrument in use is refused with `409` and `prices_in_use`.
 [Write preconditions](docs/write-preconditions.md#settings-route) holds the exact rule.

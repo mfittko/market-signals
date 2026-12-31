@@ -173,6 +173,9 @@ func TestAHiddenInstrumentLeavesTheDeskUntilItHasAUse(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: the Desk has %v, want %v", step, got, want)
 		}
+		if sums := [3]any{out["realized"], out["trades"], out["wins"]}; sums != [3]any{-45.0, 2.0, 1.0} {
+			t.Errorf("%s: the sums of the closed trades are %v", step, sums)
+		}
 	}
 	patch := func(body string, code int) map[string]any {
 		t.Helper()
@@ -182,18 +185,21 @@ func TestAHiddenInstrumentLeavesTheDeskUntilItHasAUse(t *testing.T) {
 		}
 		return out
 	}
-	desk("at first", true)
-	patch(`{"baseRevision":1,"oandaHidden":["XAU/USD"]}`, 200)
-	desk("hidden", false)
-	hs = start()
-	desk("after a restart", false)
-
 	exec := func(q string) {
 		t.Helper()
 		if _, err := d.Exec(q); err != nil {
 			t.Fatal(err, q)
 		}
 	}
+	exec(`INSERT INTO trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason)
+		VALUES ('t1',1,'WTICO/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',2,'2026-01-01T01:00:00.000000Z',20,5,'target'),
+		('t2',2,'XAU/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',1,'2026-01-01T02:00:00.000000Z',20,-50,'stop')`)
+	desk("at first", true)
+	patch(`{"baseRevision":1,"oandaHidden":["XAU/USD"]}`, 200)
+	desk("hidden", false)
+	hs = start()
+	desk("after a restart", false)
+
 	for _, use := range [][2]string{
 		{`INSERT INTO alert_rules (version,instrument,timeframe,conditions,cooldown_bars,mode,expires_at,evaluated_to)
 			VALUES (1,'XAU/USD','M5','[]',5,'once','2099-01-01T00:00:00.000000Z','2026-01-01T00:00:00.000000Z')`, `DELETE FROM alert_rules`},

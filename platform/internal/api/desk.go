@@ -194,6 +194,14 @@ func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
+	// the sums also count the closed trades of the hidden instruments
+	var realized float64
+	var trades, wins int
+	for _, d := range out {
+		realized += d.Realized
+		trades += d.Trades
+		wins += d.Wins
+	}
 	out = slices.DeleteFunc(out, func(d deskRow) bool { return slices.Contains(hidden, d.Symbol) })
 	// the store's newest bar per watched pair (watchers and bot keys)
 	feed := map[string]time.Time{}
@@ -203,7 +211,7 @@ func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.overlayLive(r.Context(), out, feed)
-	writeJSON(w, http.StatusOK, map[string]any{"instruments": out})
+	writeJSON(w, http.StatusOK, map[string]any{"instruments": out, "realized": realized, "trades": trades, "wins": wins})
 }
 
 type histCandle struct {

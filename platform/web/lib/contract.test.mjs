@@ -241,14 +241,24 @@ test('the compatibility message names the path and the recovery', async () => {
   assert.match(e.message, /Rebuild and restart the console and the api from one commit\./);
 });
 
+const SUMS = { realized: -50, trades: 2, wins: 1 };
+test('a desk response keeps the sums of the closed trades, and a missing sum fails closed', async () => {
+  stub({ ...SUMS, instruments: [] });
+  assert.deepEqual(await api('/desk', undefined, deskSchema), { ...SUMS, instruments: [] });
+  for (const field of Object.keys(SUMS)) {
+    stub({ ...SUMS, instruments: [], [field]: undefined });
+    assert.equal((await contractError(api('/desk', undefined, deskSchema))).field, field);
+  }
+});
+
 test('a desk response parses and an unknown desk agent status or runtime fails closed', async () => {
   const agent = { id: 'a1', name: 'WTI scout', granularity: 'M5', runtime: 'llm', enabled: true, legacy: false, lastRunId: 7, lastStatus: 'running', lastAt: '2026-12-03T10:00:00Z' };
   const row = { symbol: 'WTICO/USD', slug: 'wtico-usd', name: 'WTI', market: 'commodities', granularities: ['M5'], live: true, signals: 1, trades: 0, wins: 0, realized: 0, agents: [agent] };
-  stub({ instruments: [row] });
+  stub({ ...SUMS, instruments: [row] });
   assert.equal((await api('/desk', undefined, deskSchema)).instruments[0].agents[0].runtime, 'llm');
-  stub({ instruments: [{ ...row, agents: [{ ...agent, runtime: 'remote' }] }] });
+  stub({ ...SUMS, instruments: [{ ...row, agents: [{ ...agent, runtime: 'remote' }] }] });
   assert.equal((await contractError(api('/desk', undefined, deskSchema))).field, 'instruments.0.agents.0.runtime');
-  stub({ instruments: [{ ...row, agents: [{ ...agent, lastStatus: 'half_done' }] }] });
+  stub({ ...SUMS, instruments: [{ ...row, agents: [{ ...agent, lastStatus: 'half_done' }] }] });
   assert.equal((await contractError(api('/desk', undefined, deskSchema))).field, 'instruments.0.agents.0.lastStatus');
 });
 
@@ -256,20 +266,20 @@ test('a desk agent keeps the proposal and the validation of its last run, and nu
   const last = { lastProposal: { action: 'open', side: 'long', stop: 99, reasoning: 'Trend is up.' }, lastValidation: { valid: false, reasons: ['the price is stale'], freshnessSeconds: 3, priceUsed: 93.02, committed: false } };
   const agent = { id: 'a1', name: 'WTI scout', granularity: 'M5', runtime: 'llm', enabled: true, legacy: false, lastRunId: 7, lastStatus: 'succeeded', lastAt: '2026-12-03T10:00:00Z', ...last };
   const row = { symbol: 'WTICO/USD', slug: 'wtico-usd', name: 'WTI', market: 'commodities', granularities: ['M5'], signals: 1, trades: 0, wins: 0, realized: 0, agents: [agent] };
-  stub({ instruments: [row] });
+  stub({ ...SUMS, instruments: [row] });
   const { lastProposal, lastValidation } = (await api('/desk', undefined, deskSchema)).instruments[0].agents[0];
   assert.deepEqual({ lastProposal, lastValidation }, last);
   for (const field of Object.keys(last)) {
-    stub({ instruments: [{ ...row, agents: [{ ...agent, [field]: null }] }] });
+    stub({ ...SUMS, instruments: [{ ...row, agents: [{ ...agent, [field]: null }] }] });
     assert.equal((await contractError(api('/desk', undefined, deskSchema))).field, `instruments.0.agents.0.${field}`);
   }
 });
 
 test('a desk row keeps stale through parsing and a non-boolean stale fails closed', async () => {
   const row = { symbol: 'WTICO/USD', slug: 'wtico-usd', name: 'WTI', market: 'commodities', granularities: ['M5'], live: true, stale: true, signals: 1, trades: 0, wins: 0, realized: 0, agents: [] };
-  stub({ instruments: [row] });
+  stub({ ...SUMS, instruments: [row] });
   assert.equal((await api('/desk', undefined, deskSchema)).instruments[0].stale, true);
-  stub({ instruments: [{ ...row, stale: 'yes' }] });
+  stub({ ...SUMS, instruments: [{ ...row, stale: 'yes' }] });
   assert.equal((await contractError(api('/desk', undefined, deskSchema))).field, 'instruments.0.stale');
 });
 

@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { api } from '@/lib/api';
+import { api, hiddenOf } from '@/lib/api';
 import { useGoSave, useSettings } from '@/lib/settings';
 import { day, timeMs, when } from '@/lib/time';
 import { SaveNote } from '@/components/MoreSettings';
@@ -12,7 +12,6 @@ type Source = { state: 'ok' | 'fault' | 'unknown'; checkedAt: string | null; fai
 const READ_MS = 30_000;
 
 const named = (pairs: Pair[]) => pairs.map((p) => `${p.name} ${p.granularity}`).join(', ');
-const hiddenOf = (stored: unknown): string[] => (Array.isArray(stored) ? stored : []);
 
 function sentence({ state, checkedAt, failing, stale }: Source): string {
   if (!checkedAt) return 'OANDA prices were not checked yet.';

@@ -202,7 +202,8 @@ const deskRowSchema = z.object({
   lastSignalAt: z.string().optional(), trades: z.number(), wins: z.number(), realized: z.number(), agents: z.array(deskAgentSchema),
 });
 
-export const deskSchema = z.object({ instruments: z.array(deskRowSchema) });
+// realized, trades and wins also count the instruments that the operator hides.
+export const deskSchema = z.object({ instruments: z.array(deskRowSchema), realized: z.number(), trades: z.number(), wins: z.number() });
 
 export const alertRulesSchema = z.object({
   rules: z.array(z.object({
