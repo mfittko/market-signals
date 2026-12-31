@@ -4,7 +4,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { api, LOADING_RETRY_MS, money, noSignals, type ApiError, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
-import { BotBadge, useActiveBots, usePauses } from '@/lib/bots';
+import { BotBadge, decisionsLink, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
 import { AgentsPanel } from '@/components/AgentsPanel';
 import { useCopilot } from '@/components/Copilot';
@@ -62,7 +62,8 @@ function GoBot({ detail }: { detail: InstrumentDetail }) {
       <Link href={BOT_SETTINGS} className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</Link>
       {bot.strategyName && <span>{bot.strategyName}</span>}
       {position && <span>{position.side} {money(position.unrealized)}</span>}
-      {bar && <span className="muted" title={bar}>Last decision · {decisions[bar].outcome === 'failed' ? 'failed' : decisions[bar].action}</span>}
+      {/* the margin takes back the height that the tap area adds */}
+      <Link href={decisionsLink(pair)} title={bar} style={{ lineHeight: '44px', marginBlock: -10 }}>{bar ? `Last decision · ${decisions[bar].outcome === 'failed' ? 'failed' : decisions[bar].action}` : 'Decisions'}</Link>
     </span>
   );
 }

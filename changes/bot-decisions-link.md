@@ -1,0 +1,1 @@
+- Console: the last decision in the header of an instrument page opens the decisions of that bot on the Evaluation page. In Settings, each bot links to its decisions and to its strategy, and "Add bot" offers no instrument without signals. The Evaluation page always shows the pair of its address, also when that pair has no bot (#908)
