@@ -1,8 +1,15 @@
 name: CI
 
+# a pull request runs once, on its merge with main; only main runs on a push
 on:
   push:
+    branches: [main]
   pull_request:
+
+# a new push to a pull request stops the run of its older commit; each run on main ends
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 # least privilege: every job only reads the repo, except publish-image; caches and artifacts use the runtime token
 permissions:
@@ -44,7 +51,7 @@ jobs:
           node-version: lts/*
       - name: Go vet
         run: go vet ./...
-      # the package internal/api comes close to the 10 minutes that Go allows by default
+      # the limit of 15 minutes for each package leaves room for slower runners
       - name: Go tests (race detector, SQLite only)
         run: go test -race -count=1 -timeout 15m ./...
       - name: Golden replays (named in the log)
@@ -194,16 +201,21 @@ jobs:
           docker push "$TARGET"
 
   console-e2e:
-    # Builds the console and drives every route family in WebKit against an isolated Go stack, then checks the
+    # Builds the console and drives every route family in WebKit against an isolated Go stack, checks the
     # swing trade lines and the scorecards and runs the operator workflow scenarios; the last scenario stops the worker.
     # Only a test database file (/tmp/ms-console-e2e.db), test ports (API 18080, console 13000) and test
     # tokens. No provider key or notification token is set: the smoke and workflow tests stub the market data
     # routes in the browser, and the swing and evaluation tests stub only their own routes. One case of the swing test
     # also stubs an empty /desk answer. The Alpaca test stubs every Alpaca route. The settings test starts its own api on a free port, with a temporary database.
     # The login test does the same and also starts its own console.
+    # The three parts run at the same time, each with its own stack. A new test step must name its part.
     runs-on: ubuntu-latest
-    # green runs take 7 to 9 min; the limit leaves room for two stopped tries of the WebKit install
+    # the limit leaves room for two stopped tries of the WebKit install
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [smoke, settings, workflows]
     defaults:
       run:
         working-directory: platform/web
@@ -288,31 +300,38 @@ jobs:
           curl -fsS -o /dev/null --retry 30 --retry-connrefused --retry-delay 1 "$E2E_BASE_URL/"
           echo "console on $E2E_BASE_URL, proxying /api/v1 to $MS_API_URL"
       - name: Route-family smoke (WebKit)
+        if: matrix.part == 'smoke'
         run: pnpm e2e
         env:
           E2E_OUT: ${{ runner.temp }}/console-e2e
       - name: Swing trade lines on the Desk (WebKit)
+        if: matrix.part == 'workflows'
         run: pnpm e2e:swing
         env:
           E2E_OUT: ${{ runner.temp }}/console-e2e
       - name: Evaluation page and paper scorecard (WebKit)
+        if: matrix.part == 'workflows'
         run: pnpm e2e:evaluation
       - name: Alpaca test account page (WebKit)
+        if: matrix.part == 'settings'
         run: pnpm e2e:alpaca
         env:
           E2E_OUT: ${{ runner.temp }}/console-e2e
       - name: Settings and paper bot saves (WebKit)
+        if: matrix.part == 'settings'
         run: pnpm e2e:settings
         env:
           E2E_API_BIN: ${{ runner.temp }}/ms-api
           E2E_OUT: ${{ runner.temp }}/console-e2e
       - name: Login form and logout (WebKit)
+        if: matrix.part == 'settings'
         run: pnpm e2e:login
         env:
           E2E_API_BIN: ${{ runner.temp }}/ms-api
           E2E_OUT: ${{ runner.temp }}/console-e2e
       # runs last: its last scenario stops the worker
       - name: Operator workflows (WebKit)
+        if: matrix.part == 'workflows'
         run: pnpm e2e:workflows
         env:
           E2E_OUT: ${{ runner.temp }}/console-e2e
@@ -321,7 +340,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: console-e2e-failures
+          name: console-e2e-failures-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/console-e2e
             ${{ runner.temp }}/*.log

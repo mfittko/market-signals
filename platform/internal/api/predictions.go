@@ -54,6 +54,12 @@ func (s *Server) predict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, err := s.gw.Predictions.Current(r.Context(), s.st.DB, instrument, gran, reuse)
+	if err == prediction.ErrNoCandles || err == prediction.ErrStale {
+		if off := s.cfg.Feeds.Allowed(r.Context(), instrument); off != nil {
+			writeJSON(w, predictionStatus(err), map[string]any{"ok": false, "error": off.Error(), "code": pricesOffCode})
+			return
+		}
+	}
 	if err != nil {
 		s.predictionError(w, err)
 		return
@@ -76,21 +82,27 @@ func (s *Server) predictions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) predictionError(w http.ResponseWriter, err error) {
-	var code int
-	switch err {
-	case prediction.ErrPair:
-		code = http.StatusBadRequest
-	case prediction.ErrDisabled:
-		code = http.StatusConflict
-	case prediction.ErrNoCandles:
-		code = http.StatusNotFound
-	case prediction.ErrStale:
-		code = http.StatusServiceUnavailable
-	case prediction.ErrProvider, prediction.ErrAnswer:
-		code = http.StatusBadGateway
-	default:
+	code := predictionStatus(err)
+	if code == 0 {
 		s.fail500(w, err)
 		return
 	}
 	writeJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
+}
+
+// predictionStatus is the HTTP status of a known prediction error, else 0.
+func predictionStatus(err error) int {
+	switch err {
+	case prediction.ErrPair:
+		return http.StatusBadRequest
+	case prediction.ErrDisabled:
+		return http.StatusConflict
+	case prediction.ErrNoCandles:
+		return http.StatusNotFound
+	case prediction.ErrStale:
+		return http.StatusServiceUnavailable
+	case prediction.ErrProvider, prediction.ErrAnswer:
+		return http.StatusBadGateway
+	}
+	return 0
 }

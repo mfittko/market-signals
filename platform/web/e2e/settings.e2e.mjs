@@ -67,6 +67,13 @@ async function startStack(goSettings) {
         VALUES (?, ?, 'long', 200, 2, 100, '2026-01-02T12:01:00.000000Z', 2, 100, 95, 103, '2026-01-02T12:02:00.000000Z')`).run(instrument, granularity);
       store.close();
     },
+    candles(instrument) { // 60 old M5 bars
+      const store = new DatabaseSync(db);
+      store.exec('PRAGMA busy_timeout = 5000');
+      const insert = store.prepare("INSERT INTO candles (instrument, granularity, time, open, high, low, close, volume) VALUES (?, 'M5', ?, 70, 71, 69, ?, 10)");
+      for (let i = 0; i < 60; i++) insert.run(instrument, new Date(Date.UTC(2026, 0, 2, 12, 5 * i)).toISOString().replace('Z', '000Z'), 70 + Math.sin(i / 5));
+      store.close();
+    },
     journal(action, reason, context) {
       const store = new DatabaseSync(db);
       store.exec('PRAGMA busy_timeout = 5000');
@@ -124,7 +131,7 @@ async function startStack(goSettings) {
   return stack;
 }
 
-const OANDA_OK = { id: 'oanda', name: 'OANDA', state: 'ok', checkedAt: '2026-12-31T14:05:06.123456789Z', failing: [], stale: [], instruments: 18, instrumentUses: [] };
+const OANDA_OK = { id: 'oanda', name: 'OANDA', state: 'ok', checkedAt: '2026-12-31T14:05:06.123456789Z', failing: [], stale: [], instruments: 18, instrumentUses: [], offSince: null, holding: [], alertRules: 0 };
 
 const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 let failed = 0;
@@ -1980,6 +1987,20 @@ for (const width of [1440, 390]) {
   }, TUNE_SETTINGS);
 }
 
+await scenario('each bot links to its own decisions, and a bot with a strategy also to that strategy', 390, async ({ open }) => {
+  const page = await open();
+  await cardOf(page).locator('.bot-links').nth(1).waitFor();
+  const links = await cardOf(page).locator('.bot-links a').evaluateAll((all) => all.map((a) => [a.ariaLabel, a.textContent, a.getAttribute('href')]));
+  assert.deepEqual(links, [
+    ['Decisions of SMOKE/TEST M5', 'Decisions', '/evaluation?instrument=SMOKE%2FTEST&granularity=M5#bot-decisions'],
+    ['Read and edit the strategy of SMOKE/TEST M5', 'Read and edit', '/strategies?name=Oil%20breakout%20M5'],
+    ['Decisions of XAU/USD H1', 'Decisions', '/evaluation?instrument=XAU%2FUSD&granularity=H1#bot-decisions'],
+  ]);
+  const low = await cardOf(page).locator('.bot-links a').evaluateAll((all) => all.map((a) => a.getBoundingClientRect().height).filter((h) => h < 44));
+  assert.deepEqual(low, [], 'a link is lower than 44 px');
+  await fits(page);
+}, { ...BOTS_OFF, bot: { bots: { 'SMOKE/TEST | M5': { enabled: false, strategyName: 'Oil breakout M5' }, 'XAU/USD|H1': { enabled: false } } } });
+
 await scenario('openai needs a key and no model', 1280, async ({ stack, open }) => {
   const page = await open('/settings#models');
   const llm = cardNamed(page, 'Chat and model');
@@ -2913,10 +2934,22 @@ await scenario('the Settings page refuses signals and a bot of a fund with the r
   await box.click();
   await says(watchersOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
   await ticked(box, false);
-  await tabNamed(page, 'Bots').click();
-  await addBot(page, 'ALP/SPY', 'M5');
-  await says(cardOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
   assert.deepEqual((await stack.stored()).settings, before);
+
+  // "Add bot" does not offer the fund, and a bot of an older store can only be switched off
+  stack.enableBot('ALP/SPY|M5');
+  await page.goto(BASE + '/settings#bots');
+  await page.reload();
+  await ready(fieldOf(page, 'Instrument'));
+  assert.deepEqual(await fieldOf(page, 'Instrument').locator('option').evaluateAll((all) => all.map((o) => o.value).filter((v) => v.startsWith('ALP/') || v === 'SMOKE/TEST')), ['SMOKE/TEST']);
+  const bot = botBox(page, 'ALP/SPY M5');
+  await ticked(bot, true);
+  await bot.click();
+  await says(cardOf(page), 'status', 'Saved. The ALP/SPY M5 paper bot is off.');
+  await bot.click();
+  await says(cardOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
+  await ticked(bot, false);
+  assert.equal((await stack.stored()).settings.bot.bots['ALP/SPY|M5'].enabled, false);
   await fits(page);
 }, BOTS_OFF);
 
@@ -2925,7 +2958,7 @@ const FUND_BARS = Array.from({ length: 60 }, (_, i) => {
   const open = 500 + Math.sin(i / 6) * 4;
   return { time: new Date(Date.UTC(2026, 11, 29, 16, 5 * i)).toISOString(), open, high: open + 1, low: open - 1, close: open + (i % 3 ? 0.6 : -0.5), volume: 100, complete: true };
 });
-const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', time: '2026-12-30T16:00:00Z', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
+const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
 const FUND_FRAMES = ['M1', 'M5', 'M15', 'M30'];
 // The routes of a fund at the address of the seeded instrument, because the console server knows only that address.
 const prepareFund = async (context, fund) => {
@@ -2951,7 +2984,7 @@ const prepareCandles = async (context, slug, fund) => {
     if (granularity === 'H1') return refuses(400, 'no_timeframe', 'the kind etf has no timeframe H1; choose M1, M5, M15 or M30')(route);
     return route.fulfill({ json: { source: 'provider', symbol: 'ALP/SPY', granularity, fetchedAt: '2026-12-30T01:00:00Z', candles: FUND_BARS, supertrend: [], signals: [], quote: { last: FUND_BARS.at(-1).close } } });
   });
-  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: FUND_PRICE } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
+  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: { ...FUND_PRICE, time: new Date().toISOString() } } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
 };
 const prepareDesk = async (context, funds) => {
   await context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: {
@@ -3513,6 +3546,8 @@ await scenario('the card OANDA prices names each state and the number of instrum
     [{ state: 'fault', failing: [WTI] }, OANDA_FAILS],
     [{ state: 'fault', stale: [WTI] }, 'At 14:05, the prices of WTI M1 were late.'],
     [{ state: 'fault', failing: [WTI], stale: GOLD }, `${OANDA_FAILS} At 14:05, the prices of Gold M5, Gold H1 were late.`],
+    [{ state: 'fault', failing: [WTI], stale: GOLD, offSince: '2026-12-31T14:00:00Z' },
+      `OANDA is switched off since 14:00. ${OANDA_FAILS} At 14:05, the prices of Gold M5, Gold H1 were late.`],
     [{ state: 'unknown', failing: [WTI] }, 'The last check ended at 14:05. No newer one has ended.'],
     [{ state: 'unknown', checkedAt: '2026-12-30T14:05:06Z' }, 'The last check ended at 14:05 on Dec 30. No newer one has ended.'],
   ]) {
@@ -3611,7 +3646,8 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]
   }, GO_SETTINGS, IN_UTC);
 }
 
-const HIDDEN_NOTE = 'A hidden instrument is left out of the Desk and the lists. Its history stays.';
+const MISSING_CANDLES = 'The program loads missing candles when the prices come back. After more than 3 days, some M1 candles stay missing. After more than 17 days, some M5 candles too.';
+const HIDDEN_NOTE = `A hidden instrument gets no prices. Its history stays. ${MISSING_CANDLES}`;
 const shownBox = (page, name) => oandaOf(page).getByRole('checkbox', { name, exact: true });
 const belowNav = (item) => item.evaluate((el) => scrollTo(0, el.getBoundingClientRect().top + scrollY - document.querySelector('.nav').getBoundingClientRect().height - 8));
 const uncovered = (item) => item.evaluate((el) => { const q = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2)); });
@@ -3706,6 +3742,182 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]
     await shows(card, OANDA_LOST);
     assert.equal(await card.getByRole('checkbox').count(), 0, 'old uses stay after a failed read');
   }, { ...GO_SETTINGS, oandaHidden: ['BTC/USD'] }, IN_UTC);
+}
+
+const OFF_TEXT = 'OANDA is switched off. Switch it on in Settings, tab Providers.';
+const turnOf = (page, name) => oandaOf(page).getByRole('button', { name, exact: true });
+const offDialog = (page) => page.getByRole('dialog', { name: 'Switch OANDA off?', exact: true });
+
+await scenario('the operator switches OANDA off after a dialog and on again without one', 390, async ({ stack, open, context }) => {
+  await context.unroute('**/api/v1/sources/oanda'); // the switch needs the answers of the real api
+  await stack.call('POST', '/alert-rules', { version: 1, instrument: 'BTC/USD', timeframe: 'M5', conditions: [{ kind: 'close_beyond', dir: 'above', level: 1 }],
+    cooldownBars: 5, mode: 'once', expiresAt: new Date(Date.now() + 86400_000).toISOString() });
+  await stack.call('POST', '/agents', { id: 'trend', name: 'Trend', instrument: 'WTICO/USD', granularity: 'M5', runtime: 'llm', allowedTools: [], enabled: true });
+  const { instrumentUses } = await stack.call('GET', '/sources/oanda');
+  const [wti, gold] = ['WTICO/USD', 'XAU/USD'].map((symbol) => instrumentUses.find((i) => i.symbol === symbol).name);
+  const page = await open('/settings#providers');
+  const card = oandaOf(page), dialog = offDialog(page);
+  const stored = async () => (await stack.stored()).settings.oandaOff;
+  await turnOf(page, 'Switch off').click();
+  for (const text of [`Watched pairs: ${wti} M5, ${gold} H1.`, 'Alert rules that wait: 1.', 'Agents without new candles: Trend.',
+    'While OANDA is off, you get no signal alerts for these instruments. Signals from this time are not sent later. Alert rules can expire meanwhile.',
+    MISSING_CANDLES, 'The daily index test reads its own prices and goes on.']) await dialog.getByText(text).waitFor();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await stored(), undefined, 'Cancel stores a value');
+
+  await turnOf(page, 'Switch off').click();
+  await dialog.getByRole('button', { name: 'Switch off', exact: true }).click();
+  await says(card, 'status', 'Saved. OANDA is switched off.');
+  await card.getByText(/^OANDA is switched off since \d\d:\d\d\.$/).waitFor();
+  assert.equal(await stored(), true);
+  assert.ok(await focused(card), 'the focus is lost with the button');
+
+  // the api refuses a bot now
+  const bots = await open('/settings');
+  await botBox(bots, 'BTC/USD M5').click();
+  await says(cardOf(bots), 'alert', /Not watched: BTC\/USD M5/);
+  await botBox(bots, 'WTICO/USD M5').click();
+  await says(cardOf(bots), 'alert', 'Not saved. OANDA is switched off, so the bot would get no prices. WTICO/USD, Paper bot M5: Switch OANDA on first.');
+  assert.equal((await stack.stored()).settings.bot.bots['WTICO/USD|M5'].enabled, false);
+
+  await turnOf(page, 'Switch on').click();
+  await says(card, 'status', 'Saved. OANDA is switched on.');
+  await turnOf(page, 'Switch off').waitFor();
+  assert.equal(await stored(), false, 'the time of the switch needs a stored value');
+}, BOTS_OFF, IN_UTC);
+
+await scenario('the open dialog of the OANDA switch stays while the state cannot be read', 390, async ({ open, context }) => {
+  const fake = await prepareOanda(context);
+  const page = await open('/settings#providers');
+  const card = oandaOf(page), dialog = offDialog(page);
+  await turnOf(page, 'Switch off').click();
+  await dialog.waitFor();
+  const { reads } = fake;
+  fake.answer = undefined;
+  await page.clock.fastForward(31_000);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(fake.reads, reads, 'the card reads the state behind the dialog');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.clock.fastForward(31_000);
+  await shows(card, OANDA_LOST);
+}, GO_SETTINGS, IN_UTC);
+
+await scenario('the dialog of the OANDA switch stays open when a read from before it fails', 390, async ({ open, context }) => {
+  const fake = await prepareOanda(context);
+  const page = await open('/settings#providers');
+  const card = oandaOf(page), dialog = offDialog(page);
+  await shows(card, OANDA_WORKS);
+  const late = Promise.withResolvers();
+  await context.route('**/api/v1/sources/oanda', async (route) => { await late.promise; await route.fulfill(fake.lost); }, { times: 1 });
+  const asked = page.waitForRequest('**/api/v1/sources/oanda');
+  await page.clock.fastForward(31_000);
+  await asked;
+  await turnOf(page, 'Switch off').click();
+  await dialog.waitFor();
+  const ends = page.waitForResponse('**/api/v1/sources/oanda');
+  late.resolve();
+  await (await ends).finished();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await dialog.isVisible(), 'the failed read closes the dialog');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  fake.answer = undefined;
+  await page.clock.fastForward(31_000);
+  await shows(card, OANDA_LOST);
+}, GO_SETTINGS, IN_UTC);
+
+await scenario('a tile that shows fresh candles again no longer says that OANDA is off', 390, async ({ context }) => {
+  const fund = { open: true };
+  await prepareFund(context, fund);
+  await prepareDesk(context, [{ ...FUNDS[2], slug: 'smoke-test' }]);
+  const page = await context.newPage();
+  await page.clock.install();
+  await page.goto(BASE);
+  await showAll(page);
+  await page.getByRole('img', { name: /^M5 candles, last / }).waitFor();
+  await context.route('**/api/v1/instruments/smoke-test/live?granularity=M15&*', refuses(503, 'prices_off', OFF_TEXT.slice(0, -1)));
+  await resolution(page).selectOption('M15');
+  await shows(page.locator('.tile'), OFF_TEXT);
+  await resolution(page).selectOption('M5');
+  await page.getByRole('img', { name: /^M5 candles, last / }).waitFor();
+  assert.equal(fund.asked.filter((g) => g === 'M5').length, 1, 'the tile asked again, so this check proves nothing');
+});
+
+const HOLDING = [{ symbol: 'WTICO/USD', use: 'Open paper position M5', recovery: WAIT }, { symbol: 'WTICO/USD', use: 'Paper bot M5', recovery: 'Switch the bot off.' }];
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
+  await scenario(`the switch of OANDA is readable at a height of ${height} px`, width, async ({ open, context }) => {
+    const fake = await prepareOanda(context, { instruments: USES.length, instrumentUses: USES, holding: HOLDING, alertRules: 3 });
+    const page = await open('/settings#providers');
+    await page.setViewportSize({ width, height });
+    const card = oandaOf(page), dialog = offDialog(page);
+    const pictures = async (part) => {
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await fits(page);
+        await page.screenshot({ path: join(OUT, `settings-oanda-switch-${part}-${width}-${colorScheme}.png`) });
+      }
+    };
+    await turnOf(page, 'Switch off').and(page.locator(':disabled')).waitFor();
+    await shows(card, `WTI Oil, Open paper position M5: ${WAIT}`);
+    await shows(card, 'WTI Oil, Paper bot M5: Switch the bot off.');
+    await belowNav(card);
+    await pictures('held');
+
+    fake.answer = { ...fake.answer, holding: [] };
+    await page.clock.fastForward(31_000);
+    await turnOf(page, 'Switch off').and(page.locator(':enabled')).waitFor();
+    await belowNav(card);
+    await pictures('on');
+    await turnOf(page, 'Switch off').click();
+    await dialog.getByText('Alert rules that wait: 3.').waitFor();
+    const box = await dialog.boundingBox();
+    assert.ok(box.y >= 0 && box.y + box.height <= height, `the dialog stands at ${JSON.stringify(box)}`);
+    assert.equal(await dialog.evaluate((el) => el.scrollTop), 0, 'the start of the dialog is not on the screen');
+    await pictures('dialog');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    fake.answer = { ...fake.answer, offSince: '2026-12-31T14:05:00.000000Z' };
+    await page.clock.fastForward(31_000);
+    await shows(card, 'OANDA is switched off since 14:05.');
+    await shows(card, 'Still loading prices for WTI Oil, Gold, because a position is open.');
+    await turnOf(page, 'Switch on').waitFor();
+    await belowNav(card);
+    await pictures('off');
+  }, GO_SETTINGS, IN_UTC);
+
+  await scenario(`the Desk, a tile and the page of an instrument say that OANDA is off at a height of ${height} px`, width, async ({ stack, open, context }) => {
+    await stack.call('PATCH', '/settings', { oandaOff: true, baseRevision: (await stack.stored()).revision });
+    const page = await open('/');
+    await page.setViewportSize({ width, height });
+    await showAll(page);
+    const pictures = async (part) => {
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await fits(page);
+        await page.screenshot({ path: join(OUT, `settings-oanda-off-${part}-${width}-${colorScheme}.png`) });
+      }
+    };
+    await shows(page.locator('.system'), 'OANDA is switched off, so its instruments get no new prices. Switch it on in Settings, tab Providers.');
+    await lacks(page.locator('main'), 'All systems working');
+    await page.locator('.system').getByRole('link', { name: 'Open Settings', exact: true }).waitFor();
+    const tile = page.locator('.tile').filter({ hasText: 'SMOKE/TEST' });
+    await tile.scrollIntoViewIfNeeded();
+    await shows(tile, OFF_TEXT);
+    await pictures('tile');
+    await page.evaluate(() => scrollTo(0, 0));
+    await pictures('desk');
+    stack.candles('SMOKE/TEST');
+    await page.goto(`${BASE}/instruments/smoke-test`);
+    await shows(page.locator('.chart-card'), `${OFF_TEXT} The chart shows the stored candles.`);
+    await page.locator('.chart-card svg[role=img]').waitFor();
+    await lacks(page.locator('main'), 'Live data unavailable');
+    await pictures('page');
+    if (width !== 390) return;
+    await stack.call('PATCH', '/settings', { oandaOff: false, oandaHidden: ['SMOKE/TEST'], baseRevision: (await stack.stored()).revision });
+    await shows(page.locator('.chart-card'), 'This instrument is hidden and gets no prices. Show it in Settings, tab Providers. The chart shows the stored candles.');
+  }, BOTS_OFF);
 }
 
 for (const [width, height] of [[390, 844], [844, 340]]) {

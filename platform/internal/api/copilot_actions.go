@@ -126,7 +126,8 @@ func (s *Server) act(ctx context.Context, tx *sql.Tx, action string, args map[st
 // refusedWrite tells a refusal of the stores, which the operator can correct, from a failure.
 func refusedWrite(err error) bool {
 	_, unwatched := errors.AsType[settings.PairError](err)
-	return unwatched || errors.Is(err, settings.ErrNoSignals) || errors.Is(err, settings.ErrInvalid) || errors.Is(err, rules.ErrInvalid) || errors.Is(err, rules.ErrLimit) || errors.Is(err, queue.ErrSnapshotTooLarge)
+	_, noPrices := errors.AsType[settings.UseError](err)
+	return unwatched || noPrices || errors.Is(err, settings.ErrNoSignals) || errors.Is(err, settings.ErrInvalid) || errors.Is(err, rules.ErrInvalid) || errors.Is(err, rules.ErrLimit) || errors.Is(err, queue.ErrSnapshotTooLarge)
 }
 
 // runAction makes a change at once and shows it to the operator. A change that needs a click runs only as a trial, which is
@@ -777,6 +778,8 @@ func (s *Server) readMarket(ctx context.Context, args map[string]any, object str
 	switch {
 	case err == nil:
 		return nil
+	case marketdata.IsPricesOff(err):
+		return chat.Refuse("Nothing started. %w.", err)
 	case errors.Is(err, marketdata.ErrStale):
 		return chat.Refuse("The market data of %s %s is too old or incomplete, so nothing started. The Desk shows the state of the system. Try again when new bars have arrived.", a.Instrument, a.Granularity)
 	}

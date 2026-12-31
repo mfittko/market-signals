@@ -1,4 +1,4 @@
-// Operator workflow checks of the built console, run after the route smoke against the same
+// Operator workflow checks of the built console, run after the swing and evaluation checks against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
 // cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, suggestions of the model, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, a voice conversation with its interruptions, its ends, its strip and its pause, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
@@ -8,7 +8,7 @@
 // The scenarios of the filters and forms that the copilot fills in read the names and values in internal/chat/pages.json.
 //   E2E_BASE_URL         console origin (default http://127.0.0.1:13000)
 //   E2E_OUT              failure artifacts: one screenshot per failing scenario and lines appended
-//                        to failures.jsonl; nothing there is deleted, so the smoke's artifacts stay
+//                        to failures.jsonl; nothing there is deleted, so the artifacts of the swing test stay
 //   E2E_WORKER_PID_FILE  pid of the worker; the last scenario stops it
 //   PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH  another WebKit build (default: the one Playwright pins)
 // Exits non-zero on any failure. A missing browser is a failure, never a skip.
@@ -4146,11 +4146,39 @@ scenario('the Evaluation page shows the bot decisions of the selected pair', asy
   requested('?instrument=XAU%2FUSD&granularity=H1');
   for (const none of [{}, null]) {
     bots = none;
-    await page.reload({ waitUntil: 'load' });
+    await page.goto(BASE + '/evaluation?instrument=XAU%2FUSD&granularity=H1', { waitUntil: 'load' });
+    await see(reason('XAU/USD'), 'Reason for XAU/USD without a bot', 'console.log');
+    await holds(select, 'XAU/USD|H1', 'console.log');
+    requested('?instrument=XAU%2FUSD&granularity=H1');
+    await page.goto(BASE + '/evaluation', { waitUntil: 'load' });
     await see(reason('DEFAULT/PAIR'), 'Reason for DEFAULT/PAIR', 'console.log');
     want(await select.count() === 0, 'the page shows a select without configured bots');
     requested('');
   }
+
+  // the address of the card: it is in view after the report, and stays there when a card above it loads later
+  await page.setViewportSize({ width: 390, height: 844 });
+  const later = Promise.withResolvers();
+  await page.route('**/api/v1/evaluation/shadow', async (route) => {
+    await later.promise;
+    const checks = Array.from({ length: 12 }, (_, i) => ({ name: `Check ${i}`, value: '1', minimum: true, limit: '2', passed: false }));
+    const agent = { id: 'a', name: 'Late agent', instrument: 'XAU/USD', granularity: 'H1', from: '2026-01-02T03:00:00Z', missing: 0, late: 0, pending: 0, invalid: 0, recovered: 0, recoveredOk: 0,
+      freshness: null, latency: null, costUsd: 0, otherViolations: 0, otherDuplicates: 0, checks };
+    return route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: { ok: true, start: '2026-01-01T00:00:00Z', events: 1, agents: [agent] } });
+  });
+  const inView = () => page.waitForFunction(() => {
+    const top = document.querySelector('#bot-decisions h2')?.getBoundingClientRect().top;
+    return top >= document.querySelector('.nav').getBoundingClientRect().bottom && top < innerHeight / 2;
+  }, null, { timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: the card Bot decisions is not in view`); });
+  await page.goto(BASE + '/evaluation?instrument=XAU%2FUSD&granularity=H1#bot-decisions', { waitUntil: 'load' });
+  await see(reason('XAU/USD'), 'Reason for XAU/USD below the late card', 'console.log');
+  await inView();
+  await see(decisions.getByText('Bars without a decision are not listed.', { exact: true }), 'Bars without a decision are not listed.', 'console.log');
+  const before = await page.evaluate(() => scrollY);
+  later.resolve();
+  await see(card('Agents against the paper bots').getByText('Late agent', { exact: true }), 'Late agent', 'console.log');
+  await page.waitForFunction((y) => scrollY > y + 200, before, { timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: the late card did not move the page`); });
+  await inView();
 });
 
 const TEXT_FORM = 'Strategy text', SETTINGS_FORM = 'Signal filter and news';

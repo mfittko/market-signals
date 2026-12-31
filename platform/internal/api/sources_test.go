@@ -68,7 +68,7 @@ func (s *dataService) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		body = fmt.Sprintf(`{"bars":{%q:[%s]},"next_page_token":null}`, q.Get("symbols"), strings.Join(rows, ","))
 	} else if status == 200 {
-		body = fmt.Sprintf(`{%q:{"latestQuote":{"t":%q,"bp":500,"ap":501},"note":%q}}`, q.Get("symbols"), time.Now().UTC().Format(time.RFC3339), dataText)
+		body = fmt.Sprintf(`{%q:{"latestQuote":{"bp":500,"ap":501},"latestTrade":{"t":%q,"p":500.5},"note":%q}}`, q.Get("symbols"), time.Now().UTC().Format(time.RFC3339), dataText)
 	}
 	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
 }

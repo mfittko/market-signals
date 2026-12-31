@@ -4,7 +4,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { api, LOADING_RETRY_MS, money, noSignals, type ApiError, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
-import { BotBadge, useActiveBots, usePauses } from '@/lib/bots';
+import { BotBadge, decisionsLink, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
 import { AgentsPanel } from '@/components/AgentsPanel';
 import { useCopilot } from '@/components/Copilot';
@@ -17,7 +17,7 @@ import { useWatchers } from '@/lib/alerts';
 import { barMs, withPrice, type PollRange } from '@/lib/forming-bar';
 import { leaving, pageChange } from '@/lib/page-change';
 import { alertAt, fmtPrice, signalName, verdictLabel } from '@/lib/signal-class';
-import { timeMs, when } from '@/lib/time';
+import { oldTrade, timeMs, when } from '@/lib/time';
 
 const LIMIT = 10;
 const POLL_MS = 15000;
@@ -62,7 +62,8 @@ function GoBot({ detail }: { detail: InstrumentDetail }) {
       <Link href={BOT_SETTINGS} className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</Link>
       {bot.strategyName && <span>{bot.strategyName}</span>}
       {position && <span>{position.side} {money(position.unrealized)}</span>}
-      {bar && <span className="muted" title={bar}>Last decision · {decisions[bar].outcome === 'failed' ? 'failed' : decisions[bar].action}</span>}
+      {/* the margin takes back the height that the tap area adds */}
+      <Link href={decisionsLink(pair)} title={bar} style={{ lineHeight: '44px', marginBlock: -10 }}>{bar ? `Last decision · ${decisions[bar].outcome === 'failed' ? 'failed' : decisions[bar].action}` : 'Decisions'}</Link>
     </span>
   );
 }
@@ -112,6 +113,7 @@ function InstrumentView() {
   const [liveErr, setLiveErr] = useState<string | null>(null);
   const [price, setPrice] = useState<Price | null>(null);
   const [closed, setClosed] = useState(false); // the api knows that the market is closed; only a market with a calendar says so
+  const [off, setOff] = useState<string | null>(null); // why the instrument gets no prices, while the operator has them off
   const pollRange = useRef<PollRange | null>(null);
   const [news, setNews] = useState<NewsItem[]>([]);
   const [newsErr, setNewsErr] = useState<string | null>(null);
@@ -198,8 +200,12 @@ function InstrumentView() {
       busy = true;
       try {
         const r = await api<Price>(`/instruments/${slug}/price`);
-        if (!dead && Number.isFinite(r.mid)) { setPrice(r); setClosed(false); }
-      } catch (e) { if (!dead) { setPrice(null); setClosed((e as ApiError).code === 'market_closed'); } } // back to the 15s live data
+        if (!dead && Number.isFinite(r.mid)) { setPrice(r); setClosed(false); setOff(null); }
+      } catch (e) {
+        if (dead) return;
+        const { code, message } = e as ApiError;
+        setPrice(null); setClosed(code === 'market_closed'); setOff(code === 'prices_off' ? message : null); // back to the 15s live data
+      }
       finally { busy = false; }
     };
     void pull();
@@ -245,6 +251,7 @@ function InstrumentView() {
   // the market is closed or the provider lags: compared with the time of the answer, because the clock of the browser can be wrong
   const newest = live?.candles.at(-1);
   const old = live && newest && timeMs(live.fetchedAt) - timeMs(newest.time) > 3 * (barMs(live.granularity) ?? Infinity);
+  const trade = live && oldTrade(d.symbol, price?.time, timeMs(live.fetchedAt));
 
   return (
     <main className="wrap low-top">
@@ -268,7 +275,7 @@ function InstrumentView() {
           {connecting ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
             ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>live data unavailable · last update {liveAt}</span>
-            : `${closed && newest ? `market closed · last candle ${when(newest.time)}` : old ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price && price.spread !== null ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
+            : `${closed && newest ? `market closed · last candle ${when(newest.time)}` : trade ? `last trade ${trade}` : newest && (old || off) ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price && price.spread !== null ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
         </span>}>
         {t && !connecting && <AlertLine t={t} kind={kind} alert={alert} now={lastPrice} />}
         {connecting ? (
@@ -281,7 +288,8 @@ function InstrumentView() {
             trades={d.trades.filter((t) => !t.granularity || t.granularity === d.granularity)}
             news={relevantNews.map((n) => ({ time: n.time, title: n.title, source: n.source, escalation: n.escalation, impact: n.tone }))} />
         ) : <div className="empty">No candles for this granularity.</div>}
-        {liveErr && !live && <p className="small muted" role="status">Live data unavailable: {liveErr}.{candles.length > 0 && ' Showing imported history.'}</p>}
+        {off && <p className="small muted" role="status">{off}.{candles.length > 0 && ' The chart shows the stored candles.'}</p>}
+        {liveErr && !live && !off && <p className="small muted" role="status">Live data unavailable: {liveErr}.{candles.length > 0 && ' Showing imported history.'}</p>}
       </Card>
 
           <Card>

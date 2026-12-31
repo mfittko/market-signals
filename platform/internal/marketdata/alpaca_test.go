@@ -257,24 +257,31 @@ func TestAlpacaBarsFollowUpToThreePages(t *testing.T) {
 }
 
 func TestAlpacaPriceTakesQuoteOrLastTrade(t *testing.T) {
-	quoteAt, tradeAt := time.Date(2026, 12, 29, 15, 0, 1, 0, time.UTC), time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
-	trade := AlpacaPrice{Time: tradeAt, Price: 499}
+	at := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	const trade = `,"latestTrade":{"t":"2026-12-29T15:00:00Z","p":328.21}`
 	for name, c := range map[string]struct {
 		bid, ask float64
-		want     AlpacaPrice
+		trade    string
+		want     AlpacaPrice // the zero value: no price
 	}{
-		"both sides":  {500, 501, AlpacaPrice{quoteAt, 500.5, 500, 501}},
-		"equal sides": {500, 500, AlpacaPrice{quoteAt, 500, 500, 500}},
-		"no bid":      {0, 501, trade},
-		"no ask":      {500, 0, trade},
-		"no sides":    {0, 0, trade},
-		"crossed":     {501, 500, trade},
+		"wide":        {323.23, 328.02, trade, AlpacaPrice{at, 328.21, 323.23, 328.02}},
+		"both sides":  {328, 329, trade, AlpacaPrice{at, 328.21, 328, 329}},
+		"equal sides": {328, 328, trade, AlpacaPrice{at, 328.21, 328, 328}},
+		"no bid":      {0, 329, trade, AlpacaPrice{Time: at, Price: 328.21}},
+		"no ask":      {328, 0, trade, AlpacaPrice{Time: at, Price: 328.21}},
+		"no sides":    {0, 0, trade, AlpacaPrice{Time: at, Price: 328.21}},
+		"crossed":     {329, 328, trade, AlpacaPrice{Time: at, Price: 328.21}},
+		"no trade":    {328, 329, "", AlpacaPrice{}},
 	} {
-		body := fmt.Sprintf(`{"SPY":{"latestQuote":{"t":%q,"bp":%v,"ap":%v},"latestTrade":{"t":%q,"p":499}}}`,
-			quoteAt.Format(time.RFC3339), c.bid, c.ask, tradeAt.Format(time.RFC3339))
+		body := fmt.Sprintf(`{"SPY":{"latestQuote":{"t":"2026-12-29T15:00:01Z","bp":%v,"ap":%v}%s}}`, c.bid, c.ask, c.trade)
 		f := &alpacaFake{answer: func(int, *http.Request) (*http.Response, error) { return alpacaAnswer(200, body), nil }}
-		if got, err := alpacaClient(f).Price(context.Background(), "iex", "SPY"); err != nil || got != c.want {
-			t.Errorf("%s: %+v, %v, want %+v", name, got, err, c.want)
+		got, err := alpacaClient(f).Price(context.Background(), "iex", "SPY")
+		reason := ""
+		if err != nil {
+			reason = err.Error()
+		}
+		if got != c.want || (reason == alpacaBadAnswer) != (c.trade == "") {
+			t.Errorf("%s: %+v, %q, want %+v", name, got, reason, c.want)
 		}
 	}
 }
