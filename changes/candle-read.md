@@ -1,0 +1,1 @@
+- Platform: the read of the newest candles finds the spread of a candle by its whole key, so it stays fast when many spreads are stored. Without stored spreads, nothing changes (#864)
