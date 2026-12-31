@@ -433,7 +433,7 @@ has no effect. The command that copied `data/settings.json` into the store exist
 
 The console can connect one test account of Alpaca, which holds test money only. While an account is connected, the api
 [watches it](#watch-of-the-alpaca-account). At present the program only reads this account and sends no order. Without a
-stored key, the api sends no request to Alpaca.
+connected account, the watch loop sends no request to Alpaca.
 
 To connect the account:
 

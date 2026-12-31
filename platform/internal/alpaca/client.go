@@ -56,7 +56,8 @@ func (d *decimal) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// order is one order as Alpaca sent it. Every field can be empty, and its texts can have any form.
+// order is one order as Alpaca sent it. Every field can be missing or null, and its texts can have any form. An empty
+// text in a decimal or a time breaks the whole list.
 type order struct {
 	ID           string    `json:"id"`
 	ClientID     string    `json:"client_order_id"`
