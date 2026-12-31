@@ -1,5 +1,5 @@
-// Package spend is the model spend ledger. It prices each model call from the settings price table, and speech at a
-// fixed price. It is the only writer of the model_spend table. A call with provider ClaudeCode is stored at cost 0 with priced_as
+// Package spend is the model spend ledger. It prices each model call from the settings price table or the LiteLLM price list,
+// and speech at a fixed price. It is the only writer of the model_spend table. A call with provider ClaudeCode is stored at cost 0 with priced_as
 // ClaudeCode, so the daily cap ignores it. The daily cap counts spend in the current UTC calendar day.
 package spend
 
@@ -15,16 +15,13 @@ import (
 // Price is one model's USD rate per 1M tokens.
 type Price struct{ InputPerMTok, OutputPerMTok float64 }
 
-// DefaultPrices apply while llmModelPrices is absent. The rates are assumed, not confirmed by the owner.
-var DefaultPrices = map[string]Price{
-	"gpt-5.4-mini": {InputPerMTok: 0.75, OutputPerMTok: 4.50},
-	"glm-5":        {InputPerMTok: 1.00, OutputPerMTok: 3.20},
-}
+// carefulPrice is the lowest price of a model that no source knows.
+var carefulPrice = Price{InputPerMTok: 1.00, OutputPerMTok: 4.50}
 
 // DefaultCapUSD applies while llmDailyCapUsd is absent.
 const DefaultCapUSD = 5.0
 
-// MaxPriced is the priced_as value of a model without a price entry.
+// MaxPriced is the priced_as value of a model that no source knows.
 const MaxPriced = "*max*"
 
 // ClaudeCode is the provider, and the priced_as value, of calls through the local Claude Code CLI.
@@ -49,31 +46,37 @@ const (
 // voicePrice is 15 USD per million characters and 0.10 USD per hour. It is not a setting.
 var voicePrice = map[string]Price{VoiceSpeaking: {InputPerMTok: 15}, VoiceListening: {InputPerMTok: 0.10 / 3600 * 1e6}}
 
-// Cost prices one call. The lookup is an exact, case-sensitive match on the model. An unknown model is priced at
-// the highest input rate and the highest output rate in the table, taken separately, so it never passes as free.
-func Cost(prices map[string]Price, model string, prompt, completion int64) (usd float64, pricedAs string) {
-	p, ok := prices[model]
-	pricedAs = model
-	if !ok {
-		pricedAs = MaxPriced
-		for _, q := range prices {
-			p.InputPerMTok, p.OutputPerMTok = max(p.InputPerMTok, q.InputPerMTok), max(p.OutputPerMTok, q.OutputPerMTok)
-		}
+// ModelPrice returns the price of a model and its priced_as value. An exact, case-sensitive match in the table comes first,
+// then the LiteLLM price list. Any other model gets the careful price, or the highest input and the highest output rate of
+// the table when they are higher, so it never passes as free.
+func ModelPrice(prices map[string]Price, model string) (p Price, pricedAs string) {
+	if p, ok := prices[model]; ok {
+		return p, model
 	}
+	if p, ok := listPrice(model); ok {
+		return p, LiteLLM
+	}
+	p = carefulPrice
+	for _, q := range prices {
+		p = highest(p, q)
+	}
+	return p, MaxPriced
+}
+
+// Cost prices one call with ModelPrice.
+func Cost(prices map[string]Price, model string, prompt, completion int64) (usd float64, pricedAs string) {
+	p, pricedAs := ModelPrice(prices, model)
 	return float64(prompt)*p.InputPerMTok/1e6 + float64(completion)*p.OutputPerMTok/1e6, pricedAs
 }
 
-// Config resolves the price table and the daily cap from the settings values. An absent key uses the code
-// default; settings.Check has already refused an invalid stored value.
+// Config resolves the price table and the daily cap from the settings values. An absent table is empty, and an absent cap
+// uses the code default; settings.Check has already refused an invalid stored value.
 func Config(vals map[string]any) (map[string]Price, float64) {
 	capUSD := DefaultCapUSD
 	if f, ok := vals["llmDailyCapUsd"].(float64); ok {
 		capUSD = f
 	}
 	m, _ := vals["llmModelPrices"].(map[string]any)
-	if len(m) == 0 {
-		return DefaultPrices, capUSD
-	}
 	prices := map[string]Price{}
 	for name, v := range m {
 		e, _ := v.(map[string]any)
@@ -95,7 +98,7 @@ type Call struct {
 	RunID                          int64
 }
 
-// Record prices the call from the stored price table and inserts one row. A call with provider ClaudeCode is
+// Record prices the call with the stored price table and ModelPrice, and inserts one row. A call with provider ClaudeCode is
 // stored at cost 0 with priced_as ClaudeCode, so the daily cap ignores it. A call with call site Speech,
 // and a call of a speech model with call site Voice, has a fixed price.
 func Record(ctx context.Context, d *sql.DB, c Call) error {
