@@ -1069,12 +1069,12 @@ Messages of the api:
 | `{"type":"ready"}` | the provider is ready for sound |
 | `{"type":"notice","text":...}` | the provider refused the sensitivity and the silence. The browser shows the text, and voice goes on |
 | `{"type":"speech"}` | the operator began to speak. The browser drops the sound that it has not played. It does not come when `voiceInterrupt` is off |
-| `{"type":"question","text":...,"page":...,"id":...,"speechInterrupts":...}` | the transcript of a question and the page that its answer uses. The operator can see another page by now. `id` is empty when the page has none. `speechInterrupts` is `voiceInterrupt` for this answer. The answer starts now |
+| `{"type":"question","text":...,"page":...,"id":...,"speechInterrupts":...}` | the transcript of a question and the page that its answer uses. The operator can see another page by now. `id` is empty when the page has none. `speechInterrupts` is `voiceInterrupt` for this answer. The answer starts now. `stopped` is `true` when `voiceInterrupt` is off and `stop` already ended this answer, and it is missing in each other case. The browser then stays silent and keeps the microphone on |
 | binary | sound of the answer, 16-bit mono with 24,000 samples in each second |
 | `thread`, `turn`, `tool`, `open`, `fill`, `change`, `delta`, `card`, `done` | the events of `POST /api/v1/chat` |
 | `{"type":"error","error":...}` | the last message: the reason for the end and the recovery. The api closes the connection within 1 second |
 
-- After `speech` and after its own `stop`, the browser drops each sound until the next `question`. One piece can still be on its way.
+- After `speech` and after its own `stop`, the browser drops each sound until the next `question` without `stopped`. One piece can still be on its way.
 - The browser plays the answer through an `<audio>` element, so that its echo cancellation knows the sound. When something else
   pauses the element, the browser plays it again. If that fails, voice ends.
 - With `voiceInterrupt` off, speech ends no answer. The browser sends silence in place of the sound of the microphone while the

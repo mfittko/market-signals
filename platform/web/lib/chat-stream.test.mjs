@@ -88,10 +88,10 @@ test('a change event with a missing, wrong or unknown field is refused', async (
 
 test('voice reads the events of the chat and its own, and refuses each other message', () => {
   const question = { type: 'question', text: 'WTI?', page: 'desk', id: '', speechInterrupts: false };
-  for (const event of [{ type: 'ready' }, { type: 'speech' }, { type: 'notice', text: 'Voice goes on.' }, question, { ...question, speechInterrupts: true }, change, activation, { type: 'delta', text: 'a' }, { type: 'done', reply: 'ok' }, { type: 'error', error: 'failed' }]) {
+  for (const event of [{ type: 'ready' }, { type: 'speech' }, { type: 'notice', text: 'Voice goes on.' }, question, { ...question, speechInterrupts: true }, { ...question, stopped: true }, change, activation, { type: 'delta', text: 'a' }, { type: 'done', reply: 'ok' }, { type: 'error', error: 'failed' }]) {
     assert.deepEqual(readSpoken(JSON.stringify(event)), event);
   }
-  for (const wrong of [{ ...question, text: undefined }, { ...question, text: '' }, { ...question, page: undefined }, { ...question, id: undefined }, { ...question, speechInterrupts: undefined }, { ...question, speechInterrupts: 'on' },
+  for (const wrong of [{ ...question, text: undefined }, { ...question, text: '' }, { ...question, page: undefined }, { ...question, id: undefined }, { ...question, speechInterrupts: undefined }, { ...question, speechInterrupts: 'on' }, { ...question, stopped: 'yes' },
     { type: 'notice' }, { type: 'notice', text: '' }, { type: 'ready', rate: 1 }, { type: 'other' }, { ...bot, new: 'deleted' }, { type: 'done' }]) {
     assert.throws(() => readSpoken(JSON.stringify(wrong)), JSON.stringify(wrong));
   }

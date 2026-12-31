@@ -121,7 +121,7 @@ function call(place: Place, threadId: string | null, show: (state: State) => voi
       if (event.type === 'ready') ready = true;
       else if (event.type === 'speech') silence();
       else {
-        if (event.type === 'question') { answering = true; silent = false; interrupts = event.speechInterrupts; }
+        if (event.type === 'question') { answering = true; silent = event.stopped ?? false; interrupts = event.speechInterrupts; }
         if (event.type === 'done') answering = false;
         heard(event);
       }

@@ -1178,13 +1178,27 @@ scenario('without an interruption by speech, the microphone sends silence until 
   await inVoice(page, 'Stop').click();
   expect((await voice.sent()).at(-1)).toEqual({ type: 'stop' });
   await voiceIs(page, 'Listening');
-  await page.clock.runFor(490);
+  await page.clock.runFor(200);
+  await voice.get(done, { ...off('Four?'), stopped: true }); // this question waited, and "Stop" ended its answer too
+  await voiceIs(page, 'Listening');
+  await page.clock.runFor(290);
   await hears('490 ms after Stop', false);
   await page.clock.runFor(20);
   await hears('510 ms after Stop', true);
+  await voiceIs(page, 'Listening');
+  await voice.get(done);
+  await hears('directly after the end of the stopped question', true);
+  await voice.get({ ...off('Five?'), stopped: true });
+  await voiceIs(page, 'Listening');
+  await hears('during a stopped question that comes later', true);
+  await voice.get(done);
+  await hears('directly after the end of the later one', true);
+  await voice.get(off('Six?'));
+  await voiceIs(page, 'Thinking');
+  await hears('during a new question', false);
 
   // the next answer uses the changed setting
-  await voice.get(done, question('Four?'), 60);
+  await voice.get(done, question('Seven?'), 60);
   await hears('during an answer that speech interrupts', true);
   await expect(alert).toHaveText(REFUSED);
   await inVoice(page, 'Stop voice').click();

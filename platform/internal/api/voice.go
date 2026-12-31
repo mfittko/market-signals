@@ -401,7 +401,11 @@ func (c *voiceCall) begin(ctx context.Context, t *voiceTurn) error {
 	t.chartTo = time.Time{}       // a later page changes only the questions that still wait
 	t.ThreadID = c.place.ThreadID // the first question starts the conversation of the later ones
 	t.playsTo = c.quietFrom       // the sound of the answer before can still play
-	c.push(map[string]any{"type": "question", "text": t.text, "page": t.Page, "id": t.ID, "speechInterrupts": c.interrupts})
+	question := map[string]any{"type": "question", "text": t.text, "page": t.Page, "id": t.ID, "speechInterrupts": c.interrupts}
+	if !c.interrupts && t.answer.Stopped() {
+		question["stopped"] = true // the browser then keeps the microphone on
+	}
+	c.push(question)
 	go func() {
 		conversation, err := c.answer(ctx, t.chatQuestion, c.push)
 		t.ThreadID = &conversation // finish reads it

@@ -791,6 +791,29 @@ func TestVoiceThatSpeechCannotInterrupt(t *testing.T) {
 	})
 }
 
+// With the switch off, the event of a question that "Stop" ended while it waited says so.
+func TestVoiceStopMarksAQuestionThatWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newVoiceRig(t, &testutil.VoiceDouble{Answers: [][]event{{created, played("one")}}, Cancel: []event{cancelled}}, nil)
+		r.stored = map[string]any{settings.VoiceInterrupt: false}
+		c := r.dial(voiceStart)
+		c.until("ready")
+		r.speak("One?")
+		got := c.until("sound")
+		r.speak("Two?")
+		synctest.Wait()
+		c.send(`{"type":"stop"}`)
+		got = append(append(got, c.until("done")...), c.until("done")...)
+		first := event{"type": "question", "text": "One?", "page": "desk", "id": "", "speechInterrupts": false}
+		second := event{"type": "question", "text": "Two?", "page": "desk", "id": "", "speechInterrupts": false, "stopped": true}
+		interrupted := event{"type": "done", "reply": "(interrupted)"}
+		if want := []event{first, {"type": "sound", "sound": "one"}, interrupted, second, interrupted}; !reflect.DeepEqual(got, want) {
+			t.Errorf("messages %v, want %v", got, want)
+		}
+		c.conn.CloseNow()
+	})
+}
+
 // With the switch off, a question that waits during a tool gets its own answer, and its sound leaves the present one.
 func TestVoiceQuestionWaitsForAnAnswerWithATool(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
