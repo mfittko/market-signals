@@ -475,6 +475,7 @@ func (s *Server) systemState(ctx context.Context) (map[string]any, error) {
 		degraded = append(degraded, degradedCondition{"schema_newer",
 			"a newer version of the program changed the database; this older version can fail until the newer one runs again"})
 	}
+	degraded = append(degraded, s.calendarEnds(ctx, time.Now())...)
 	// a failed read reports no filter condition instead of failing the whole health answer
 	failing, err := alert.FilterFailing(ctx, s.st.DB, time.Now())
 	if err != nil {
@@ -488,6 +489,24 @@ func (s *Server) systemState(ctx context.Context) (map[string]any, error) {
 		"monitor": map[string]any{"intervalSeconds": monitor.Interval.Seconds(), "lastPassAgeSeconds": pass},
 		"spend":   map[string]any{"todayUsd": spent, "capUsd": capUSD}}
 	return out, s.botHealth(ctx, out)
+}
+
+// calendarEnds reports the end of the trading calendar from 60 days before on, when the store has an instrument that uses
+// it. A failed read reports nothing instead of failing the whole health answer.
+func (s *Server) calendarEnds(ctx context.Context, now time.Time) []degradedCondition {
+	last, soon := marketdata.CalendarEnds(now)
+	if !soon {
+		return nil
+	}
+	var used bool
+	if err := s.st.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM instruments WHERE kind IN ('etf','stock'))`).Scan(&used); err != nil {
+		s.log.Error("calendar health read failed", "err", err)
+	}
+	if !used {
+		return nil
+	}
+	return []degradedCondition{{"calendar_ends", "the trading calendar of US funds and stocks ends on " + last.Format(time.DateOnly) +
+		"; install a version with the next dates"}}
 }
 
 // degradedCondition is one active pipeline problem. The watchdog pushes detail to the owner's phone, so it holds
