@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 )
@@ -123,6 +125,111 @@ func HeldPairs(ctx context.Context, q querier, removed []string) ([]string, erro
 		}
 	}
 	return held, rows.Err()
+}
+
+// Use is one thing that needs the prices of an instrument, and the step that ends it.
+type Use struct {
+	Symbol   string `json:"symbol"`
+	Use      string `json:"use"`
+	Recovery string `json:"recovery"`
+}
+
+// useKinds names each kind of use, in the order of the answer.
+var useKinds = [...]struct{ name, recovery string }{
+	{"Open paper position", "Wait until its stop or target closes it."},
+	{"Open agent position", "Wait until its stop or target closes it."},
+	{"Paper bot", "Switch the bot off, then stop watching the pair."},
+	{"Watched pair", "Stop watching the pair."},
+	{"Default pair", "Watch another pair first."},
+	{"Alert rule", "Delete the rule or wait until it expires."},
+	{"Agent", "Switch the agent off."},
+}
+
+// Uses lists the uses of each instrument. vals are the settings, and q gives the positions, the alert rules and the agents.
+// A bot or an agent that is off and an expired rule are no use. The console shows no mock agent, so nobody could switch
+// it off, and it is no use either.
+func Uses(ctx context.Context, q querier, vals map[string]any) (map[string][]Use, error) {
+	type found struct {
+		symbol string
+		kind   int // the index in useKinds
+		detail string
+	}
+	var all []found
+	add := func(kind int, pairs ...string) {
+		for _, p := range pairs {
+			symbol, gran, _ := strings.Cut(p, "|")
+			all = append(all, found{symbol, kind, gran})
+		}
+	}
+	bot, _ := vals["bot"].(map[string]any)
+	bots, _ := bot["bots"].(map[string]any)
+	for pair, entry := range bots {
+		if e, _ := entry.(map[string]any); e["enabled"] == true {
+			add(2, NormPair(pair))
+		}
+	}
+	add(2, flatPairs(vals)...)
+	watched := 3
+	if len(listedPairs(vals)) == 0 {
+		watched = 4
+	}
+	add(watched, slices.Collect(maps.Keys(WatchedPairs(vals)))...)
+	rows, err := q.QueryContext(ctx, `SELECT instrument, 0, COALESCE(granularity, '') FROM ledger_positions WHERE closed_at IS NULL
+		UNION ALL SELECT instrument, 1, granularity FROM shadow_positions WHERE status = 'open'
+		UNION ALL SELECT instrument, 5, timeframe FROM alert_rules WHERE expires_at > $1
+		UNION ALL SELECT instrument, 6, COALESCE(NULLIF(name, ''), id) FROM agents WHERE enabled AND runtime <> 'mock'`, db.TS(time.Now()))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f found
+		if err := rows.Scan(&f.symbol, &f.kind, &f.detail); err != nil {
+			return nil, err
+		}
+		all = append(all, f)
+	}
+	slices.SortFunc(all, func(a, b found) int {
+		return cmp.Or(cmp.Compare(a.symbol, b.symbol), cmp.Compare(a.kind, b.kind), cmp.Compare(a.detail, b.detail))
+	})
+	out := map[string][]Use{}
+	for _, f := range slices.Compact(all) {
+		kind := useKinds[f.kind]
+		out[f.symbol] = append(out[f.symbol], Use{f.symbol, strings.TrimSpace(kind.name + " " + f.detail), kind.recovery})
+	}
+	return out, rows.Err()
+}
+
+// hiddenList is the stored list of OandaHidden. A value that the schema refuses counts as not stored.
+func hiddenList(vals map[string]any) (list []string) {
+	if v := vals[OandaHidden]; symbols(v) == nil {
+		for _, s := range v.([]any) {
+			list = append(list, s.(string))
+		}
+	}
+	return list
+}
+
+// Hidden lists the instruments that the console leaves out: those of the stored list without a use. An instrument in use is
+// always shown. Without a stored list it reads nothing.
+func Hidden(ctx context.Context, q querier, vals map[string]any) ([]string, error) {
+	list := hiddenList(vals)
+	if len(list) == 0 {
+		return nil, nil
+	}
+	uses, err := Uses(ctx, q, vals)
+	return slices.DeleteFunc(list, func(s string) bool { return len(uses[s]) > 0 }), err
+}
+
+// UseError refuses a write that hides an instrument in use.
+type UseError struct{ Uses []Use }
+
+func (e UseError) Error() string {
+	text := "An instrument in use cannot be hidden."
+	for _, u := range e.Uses {
+		text += fmt.Sprintf(" %s, %s: %s", u.Symbol, u.Use, u.Recovery)
+	}
+	return text
 }
 
 // StaleError refuses a write whose base revision is not the current revision.
@@ -270,6 +377,23 @@ func WriteTx(ctx context.Context, tx *sql.Tx, o Origin, patch map[string]any, ba
 		}
 		if err := out.CheckBotPairs(); err != nil {
 			return fail(err)
+		}
+	}
+	// Only a newly hidden instrument needs the check: one of the stored list that gets a use is shown again.
+	if slices.Contains(changed, OandaHidden) {
+		uses, err := Uses(ctx, tx, next)
+		if err != nil {
+			return fail(err)
+		}
+		var held []Use
+		before := hiddenList(cur.Values)
+		for _, s := range hiddenList(next) {
+			if !slices.Contains(before, s) {
+				held = append(held, uses[s]...)
+			}
+		}
+		if len(held) > 0 {
+			return fail(UseError{held})
 		}
 	}
 	if own, _ := next[FilterModel].(map[string]any); own["provider"] == "openai" && Cleared("OPENAI_API_KEY", next["OPENAI_API_KEY"]) {

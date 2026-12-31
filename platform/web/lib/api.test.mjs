@@ -1,10 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isModelAgent, modeLabel, noSignals, slugOf } from './api.ts';
+import { hiddenOf, isModelAgent, modeLabel, noSignals, slugOf } from './api.ts';
 
 test('noSignals knows the markets of the new sources by symbol and by slug', () => {
   for (const market of ['ALP/SPY', 'alp-spy', 'ALA/SPY', 'mas-spy']) assert.equal(noSignals(market), true, market);
   for (const market of ['XAU/USD', 'xau-usd', 'ALPHA/USD', 'alpha-usd', 'USD/ALP', '']) assert.equal(noSignals(market), false, market);
+});
+
+test('hiddenOf keeps a list that the api accepts and counts each other value as not stored', () => {
+  for (const list of [[], ['XAU/USD'], Array(200).fill('XAU/USD')]) assert.deepEqual(hiddenOf(list), list);
+  for (const wrong of [undefined, 'XAU/USD', ['XAU/USD', 5], ['ALP/SPY'], ['XAU/USD', '/etc/passwd'], Array(201).fill('XAU/USD')]) assert.deepEqual(hiddenOf(wrong), [], JSON.stringify(wrong));
 });
 
 test('slugOf gives each symbol form the address of its page', () => {

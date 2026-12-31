@@ -21,6 +21,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 func TestCutText(t *testing.T) {
@@ -282,6 +283,15 @@ func TestChatPageDataListsAFlatBot(t *testing.T) {
 	seedExec(t, s, `INSERT INTO ledger_journal (at,action,reason,context) VALUES ('2026-01-01T09:00:00.000000Z','pause','closed trades lost',
 		json_object('instrument','EUR/USD','granularity','M5','loss',100,'limit',50,'startingBalance',1000))`)
 	check("paused")
+}
+
+func TestChatPageDataLeavesOutHiddenInstrumentsWithoutAUse(t *testing.T) {
+	s, ask := pageServer(t)
+	seedExec(t, s, `INSERT INTO instruments (symbol,name,market) VALUES ('EUR/USD','Euro','currencies'), ('WTICO/USD','WTI','commodities'), ('XAU/USD','Gold','commodities')`)
+	testutil.StoreSettings(t, s.st.DB, map[string]any{"watchers": "EUR/USD|M5", "oandaHidden": []any{"EUR/USD", "XAU/USD"}})
+	if _, data := ask(`,"page":"desk"`); !strings.Contains(string(data), `"instruments":[{"name":"Euro","symbol":"EUR/USD"},{"name":"WTI","symbol":"WTICO/USD"}]`) {
+		t.Errorf("the Desk data does not hold exactly the shown instruments: %s", data)
+	}
 }
 
 func TestChatPageDataLimit(t *testing.T) {
