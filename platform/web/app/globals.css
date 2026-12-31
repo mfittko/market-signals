@@ -189,7 +189,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .controls.below { display: none; }
 .desk-page .find { width: 240px; height: 44px; padding: 5px 12px; }
 @container page (max-width: 1160px) { .desk-page .finder { flex-basis: 100%; } } /* "Candles" does not fit beside the title here, and without it the controls must not move */
-.found { display: flex; align-items: center; gap: 12px; } .found:has(button) { margin-bottom: 12px; } .found button { min-height: 44px; }
+.found { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; } .found:has(button) { margin-bottom: 12px; } .found button { min-height: 44px; } .found a { line-height: 44px; }
 .desk-page .switch:has(:disabled) { opacity: .5; }
 /* the list of the Desk: the columns have fixed widths, so that they stand in one line over all rows, and the last one takes the free space */
 .lines { list-style: none; margin: 0; padding: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); }

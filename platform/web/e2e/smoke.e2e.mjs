@@ -2620,7 +2620,7 @@ Object.assign(PAGE_CHECKS, {
   },
   'the search box of the Desk finds instruments by name and symbol, ignores the filters and is no typed text for the copilot': async (page) => {
     const filters = () => page.locator('.filters :is(button, input)').evaluateAll((els) => els.map((el) => ({ locked: el.hasAttribute('disabled'), chosen: el.checked ?? el.getAttribute('aria-pressed') === 'true' })));
-    const box = searchBox(page), line = searchLine(page);
+    const box = searchBox(page), line = searchLine(page), add = page.getByRole('link', { name: 'Add a US stock or fund by its ticker', exact: true });
     // waits for the instruments and the line, then reads the filters
     const shows = async (names, text, when) => {
       await page.waitForFunction(([want, said]) => [...document.querySelectorAll('a.card.inst h3')].map((el) => el.textContent).join() === want && document.querySelector('.found [role=status]').textContent === said,
@@ -2628,6 +2628,7 @@ Object.assign(PAGE_CHECKS, {
       const now = await filters();
       expect(now.every((f) => f.locked === !!text), `${when}: the filters are ${JSON.stringify(now)}`);
       if (text) expect(await page.getByText('instruments match these filters').count() === 0, `${when}: the card about the filters shows`);
+      expect(await add.count() === (text === 'No instrument matches.' ? 1 : 0), `${when}: the link to add a ticker is there ${await add.count()} times`);
       return JSON.stringify(now.map((f) => f.chosen));
     };
     const state = deskState();
@@ -2644,7 +2645,7 @@ Object.assign(PAGE_CHECKS, {
       expect(await shows(names, text, `"${typed}"`) === choice, `"${typed}" changes the choice of the filters`);
     }
     const clear = page.getByRole('button', { name: 'Clear search', exact: true });
-    expect(await line.getByRole('button').count() === 0 && await page.locator('.found a').count() === 0, 'the status region holds the button, or the line has a link');
+    expect(await line.locator('a, button').count() === 0, 'the status region holds the link or the button');
     for (const [way, press] of [['Clear search', () => clear.click()], ['Escape', () => box.press('Escape')]]) {
       await box.fill('gold');
       await shows(['Gold'], '1 match', way);
@@ -2685,10 +2686,18 @@ Object.assign(PAGE_CHECKS, {
     await shows([], 'No instrument matches.', '200 letters');
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width <= VIEWPORTS.phone.width, `with 200 letters the page is ${width} px wide`);
+    const { height } = await add.boundingBox();
+    expect(height >= 44, `the link to add a ticker is ${height} px high`);
     await page.setViewportSize(VIEWPORTS.desktop);
     await page.reload({ waitUntil: 'load' });
     await shows(['Gold', 'Germany 40', 'Silver', 'US Nasdaq 100', 'WTI Crude Oil'], '', 'after a reload');
     expect(await box.inputValue() === '', 'the box keeps its text after a reload');
+
+    await box.fill('tesla');
+    await add.click();
+    await page.waitForURL(BASE + '/settings#providers', { timeout: SETTLE_CAP_MS });
+    await page.getByRole('tabpanel', { name: 'Providers', exact: true }).getByRole('heading', { name: 'Alpaca prices', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.goto(BASE + '/', { waitUntil: 'load' });
 
     await box.pressSequentially('gold');
     const events = [{ type: 'open', page: 'portfolio', id: '', label: 'Portfolio' }, { type: 'done', reply: 'Here it is.' }];
