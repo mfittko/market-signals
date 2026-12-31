@@ -108,7 +108,7 @@ func nextTick(now time.Time) time.Time {
 // store error is logged and sets no backoff, so the next tick retries it. A finished sweep stores a snapshot in
 // Health; a read error or a cancelled sweep stores none.
 func (k *Keeper) Tick(ctx context.Context) error {
-	start := k.now()
+	now := k.now()
 	vals, err := k.Store.Settings(ctx)
 	if err != nil {
 		return err
@@ -124,7 +124,6 @@ func (k *Keeper) Tick(ctx context.Context) error {
 		k.probeError = map[string]bool{}
 	}
 	k.requested = false
-	now := k.now()
 	var failing, stale, changed []string
 	var limited context.Context // for the new sources; it starts after the pairs of oanda
 	pairs, feeds := k.sweep(ctx, combos(vals, stored), WatchedPairs(vals))
@@ -149,7 +148,7 @@ func (k *Keeper) Tick(ctx context.Context) error {
 		default:
 			if limited == nil {
 				var cancel context.CancelFunc
-				limited, cancel = context.WithTimeout(ctx, min(newSourcesTime, newSourcesEnd-k.now().Sub(start)))
+				limited, cancel = context.WithTimeout(ctx, min(newSourcesTime, newSourcesEnd-k.now().Sub(now)))
 				defer cancel()
 			}
 			p := k.sessions[combo]
