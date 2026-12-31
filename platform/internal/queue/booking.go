@@ -15,6 +15,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 )
 
@@ -79,8 +80,8 @@ func PositiveOr(v any, def float64) float64 {
 // with identical terms before advancing. It settles the bar with SettlePaperBar, which
 // a caller may already have run, and books nothing on a halted account. Each ledger
 // operation commits separately.
-// An open the ledger refuses and a close of a position outside the combo book nothing
-// and journal one skip with the reason, once per bar.
+// An open the ledger refuses, also because its pair is not watched any more, and a close
+// of a position outside the combo book nothing and journal one skip with the reason, once per bar.
 func (s *Store) BookPaperDecision(ctx context.Context, instrument, granularity string, asOf time.Time, terms PaperTerms) error {
 	length, err := domain.GranularityDuration(granularity)
 	if err != nil {
@@ -101,6 +102,8 @@ func (s *Store) BookPaperDecision(ctx context.Context, instrument, granularity s
 			Side: d.Side, Notional: d.Notional, Stop: d.Stop, Target: d.Target,
 			Leverage: terms.Leverage, Spread: terms.Spread, Commission: terms.Commission,
 			RiskPct: terms.RiskPct, AllocationPct: terms.AllocationPct, MaxPositions: terms.MaxPositions,
+			// The operator can stop watching the pair during the model call, and no later step would judge the stop.
+			WatchedPair: settings.NormPair(instrument + "|" + granularity),
 		}
 		// Invalid terms stop before any ledger write; a misplaced stop or target is the decision's refusal.
 		if err := entry.Validate(at); errors.Is(err, ledger.ErrSide) {

@@ -1570,8 +1570,9 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
 
 `internal/ledger` is the Go paper ledger in SQLite (`ledger_*` tables in `migrations/sqlite/001_schema.sql`). Open, close,
 partial close, fill, mark, halt, halt reset and balance reset (`ResetBalance`) each run in one transaction and take an idempotency key: a repeated key
-books nothing, and a failed operation writes nothing. A capped Open refused by the caps or the cash, and Skip, book
-nothing, journal one skip entry with the reason under their key, and Open returns `ErrRefused`, also on replay. A key is bound to its operation and target position, so a key
+books nothing, and a failed operation writes nothing. A capped Open refused by the caps or the cash, an Open of
+the bot on a pair that is not watched any more, and Skip book
+nothing and journal one skip entry with the reason under their key. Such an Open returns `ErrRefused`, also on replay. A key is bound to its operation and target position, so a key
 reused for another position is refused. A mark also pauses a bot above its [loss limit](../docs/job-owners.md#bot-pause)
 in the same transaction. The resume of a pause (`ResumePause`) runs in its own transaction under a key with the pause ID.
 Seed takes no key; it creates the single account row once (`ON CONFLICT DO
