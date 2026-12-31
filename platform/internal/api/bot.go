@@ -83,7 +83,9 @@ func (s *Server) resumeBot(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-const linkedDecisions = ` FROM ledger_journal j JOIN snapshots s
+// linkedDecisions joins each bot decision with its snapshot. SQLite does not choose the index by itself and then reads
+// every snapshot payload. Postgres has no INDEXED BY.
+const linkedDecisions = ` FROM ledger_journal j JOIN snapshots s INDEXED BY snapshots_paper_idx
 	ON s.id=j.context->>'snapshotId' AND s.idem_key=j.idempotency_key
 	WHERE j.action='decision' AND s.idem_key='paper:'||s.instrument||':'||s.granularity||':'||(s.payload->>'asOf')`
 

@@ -461,9 +461,17 @@ func (s PGStore) Settings(ctx context.Context) (map[string]any, error) {
 }
 
 // Pairs adds the M1 and own pairs of every open shadow position to the stored pairs, so the monitor's store reads
-// stay fresh.
+// stay fresh. It finds each next stored instrument and granularity with one index search. A comparison of both as a row
+// value would search by the instrument alone and read all its bars.
 func (s PGStore) Pairs(ctx context.Context) ([]string, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT instrument || '|' || granularity FROM candles
+	rows, err := s.DB.QueryContext(ctx, `WITH RECURSIVE i(s) AS (
+			SELECT min(instrument) FROM candles
+			UNION ALL SELECT (SELECT min(instrument) FROM candles c WHERE c.instrument > i.s) FROM i WHERE i.s IS NOT NULL),
+		g(s, gran) AS (
+			SELECT i.s, (SELECT min(granularity) FROM candles c WHERE c.instrument = i.s) FROM i WHERE i.s IS NOT NULL
+			UNION ALL SELECT g.s, (SELECT min(granularity) FROM candles c WHERE c.instrument = g.s AND c.granularity > g.gran)
+				FROM g WHERE g.gran IS NOT NULL)
+		SELECT s || '|' || gran FROM g WHERE gran IS NOT NULL
 		UNION SELECT instrument || '|M1' FROM shadow_positions WHERE status = 'open'
 		UNION SELECT instrument || '|' || granularity FROM shadow_positions WHERE status = 'open'`)
 	if err != nil {
