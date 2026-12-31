@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -28,19 +29,27 @@ const (
 	pause       = 250 * time.Millisecond
 )
 
+// The rules for the pairs of new sources.
+const (
+	sessionSeed    = 1500             // the intervals of a first load, so a trade in every third one still fills SignalWindow
+	newSourcesTime = 30 * time.Second // of one tick for all of them together, so the next tick of oanda starts on time
+	basisJump      = 1.4              // a price that changes by this factor counts as a possible split
+)
+
 // Store is what the keeper reads and writes. PGStore is the database one.
 type Store interface {
 	Settings(ctx context.Context) (map[string]any, error)
 	Pairs(ctx context.Context) ([]string, error) // stored and open-position "instrument|granularity" pairs
 	Newest(ctx context.Context, instrument, granularity string) (time.Time, bool, error)
+	Recent(ctx context.Context, instrument, granularity string, n int) ([]Candle, error) // the newest n bars, oldest first
 	Times(ctx context.Context, instrument, granularity string, from time.Time) ([]time.Time, error)
 	Upsert(ctx context.Context, instrument, granularity string, candles []Candle) (int, error)
 }
 
 // Keeper keeps the stored candles of every watched, bot, stored and open-position combo fresh with the Node
-// keep-fresh rules, and those of a new source by its calendar. It runs in the api process, which holds the stack lock, so
-// one keeper fetches per database. Its marks live in memory, so a restart clears them. Feeds and Log must be non-nil, and
-// Tick is not safe for concurrent use; Run calls it from one goroutine.
+// keep-fresh rules. It keeps the pairs of a new source by their calendar and only while they are watched. It runs in the api
+// process, which holds the stack lock, so one keeper fetches per database. Its marks live in memory, so a restart clears
+// them. Feeds and Log must be non-nil, and Tick is not safe for concurrent use; Run calls it from one goroutine.
 type Keeper struct {
 	Store  Store
 	Feeds  *Feeds
@@ -48,15 +57,23 @@ type Keeper struct {
 	Now    func() time.Time // nil means time.Now
 	Pause  time.Duration    // between requests; 0 means 250 ms
 	Health *FeedHealth      // receives a snapshot per tick; nil allowed
-	// NewSources also fetches the pairs of the sources other than oanda. Without it, such a pair gets no request and is
-	// neither failing nor stale. The program leaves it off, because a source that hangs still holds up a sweep.
-	NewSources bool
 
-	backoff    map[string]time.Time // combo to the end of its zero-row backoff
-	idle       map[string]bool      // combos whose market looks closed
-	probeError map[string]bool      // idle combos whose last probe failed; failing until a probe succeeds
-	asked      map[string]time.Time // pair of a new source to the time, less the delay, that its good answers cover
-	requested  bool                 // a request went out in this tick
+	backoff    map[string]time.Time    // combo to the end of its zero-row backoff
+	idle       map[string]bool         // combos whose market looks closed
+	probeError map[string]bool         // idle combos whose last probe failed; failing until a probe succeeds
+	sessions   map[string]*sessionPair // the pairs of the last tick that do not belong to oanda
+	turns      int                     // the number of keepSession steps so far
+	requested  bool                    // a request went out in this tick
+}
+
+// sessionPair is what the keeper remembers of a pair of a new source while each tick has it. err, behind and changed are the
+// findings of its last step, which stay while it waits.
+type sessionPair struct {
+	asked   time.Time // the time, less the delay, that its good answers cover
+	turn    int       // the number of its last step; the pair with the lowest one has waited longest
+	err     error
+	behind  bool
+	changed bool // its source gives the stored bars on another price basis
 }
 
 // Run ticks 5 s after every whole minute until ctx ends.
@@ -104,13 +121,11 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	if k.probeError == nil {
 		k.probeError = map[string]bool{}
 	}
-	if k.asked == nil {
-		k.asked = map[string]time.Time{}
-	}
 	k.requested = false
 	now := k.now()
-	var failing, stale []string
-	pairs, feeds := k.sweep(ctx, combos(vals, stored))
+	var failing, stale, changed []string
+	var limited context.Context // for the new sources; it starts after the pairs of oanda
+	pairs, feeds := k.sweep(ctx, combos(vals, stored), WatchedPairs(vals))
 	for _, combo := range pairs {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -120,7 +135,7 @@ func (k *Keeper) Tick(ctx context.Context) error {
 		if err != nil || inst == "" {
 			continue
 		}
-		var behind bool
+		var behind, waits bool
 		f := feeds[inst]
 		switch {
 		case f.err != nil:
@@ -130,12 +145,29 @@ func (k *Keeper) Tick(ctx context.Context) error {
 			newest, err = k.keep(ctx, inst, gran, bar, now)
 			behind = !k.idle[combo] && now.Sub(newest) > staleBars*bar
 		default:
-			behind, err = k.keepSession(ctx, f, gran, bar, now)
+			if limited == nil {
+				var cancel context.CancelFunc
+				limited, cancel = context.WithTimeout(ctx, newSourcesTime)
+				defer cancel()
+			}
+			p := k.sessions[combo]
+			// a pair without the time for a whole request waits for the next tick
+			if end, _ := limited.Deadline(); time.Until(end) < sourceLimit {
+				waits = true
+			} else {
+				k.turns++
+				p.turn = k.turns
+				p.behind, p.err = k.keepSession(limited, p, f, gran, bar, now)
+			}
+			if err = p.err; p.changed {
+				changed = append(changed, combo)
+			}
+			behind = p.behind && !p.changed
 		}
 		if k.left(combo, err) {
 			continue
 		}
-		if err != nil && ctx.Err() == nil {
+		if err != nil && !waits && ctx.Err() == nil {
 			k.Log.Error("candle keep failed", "combo", combo, "err", err)
 		}
 		switch {
@@ -161,7 +193,7 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	k.Health.Store(FeedSnapshot{Started: now, At: k.now(), Failing: failing, Stale: stale})
+	k.Health.Store(FeedSnapshot{Started: now, At: k.now(), Failing: failing, Stale: stale, Changed: changed})
 	return nil
 }
 
@@ -177,12 +209,14 @@ func (k *Keeper) left(combo string, err error) bool {
 	return true
 }
 
-// sweep returns pairs in the order of a tick: the pairs of oanda, then the others, each group in the order of pairs.
-// It leaves out the pairs of new sources while NewSources is off. feeds holds the source of each instrument, or its error.
-// It reads each instrument once, also after a failed read, so slow reads delay the first request as little as possible.
-func (k *Keeper) sweep(ctx context.Context, pairs []string) (order []string, feeds map[string]feed) {
+// sweep returns pairs in the order of a tick: the pairs of oanda in the order of pairs, then the others, and of these first
+// the one that has waited longest. It leaves out each pair of a new source that is not watched. The keeper forgets each
+// pair that a tick leaves out, so a pair that comes back loads at once. feeds holds the source of each instrument, or its
+// error. It reads each instrument once, also after a failed read, so slow reads delay the first request as little as possible.
+func (k *Keeper) sweep(ctx context.Context, pairs []string, watched map[string]bool) (order []string, feeds map[string]feed) {
 	feeds = map[string]feed{}
 	var others []string
+	sessions := map[string]*sessionPair{}
 	for _, combo := range pairs {
 		inst, _, _ := strings.Cut(combo, "|")
 		f, ok := feeds[inst]
@@ -193,10 +227,15 @@ func (k *Keeper) sweep(ctx context.Context, pairs []string) (order []string, fee
 		switch {
 		case f.err == nil && f.in.Source == SourceOanda:
 			order = append(order, combo)
-		case f.err != nil || k.NewSources:
+		case f.err != nil || watched[combo]:
 			others = append(others, combo)
+			if sessions[combo] = k.sessions[combo]; sessions[combo] == nil {
+				sessions[combo] = &sessionPair{}
+			}
 		}
 	}
+	k.sessions = sessions
+	slices.SortStableFunc(others, func(a, b string) int { return sessions[a].turn - sessions[b].turn })
 	return append(order, others...), feeds
 }
 
@@ -211,43 +250,91 @@ type feed struct {
 // late corrections. A pair without a stored bar gets its newest bars. Else the request starts two bars before the newest
 // stored bar, so it loads each later bar and replaces corrected ones. When the newest bar is missing in the answer, the
 // next round asks again in two cases: the bar ended less than a minute ago and can be late, or the answer brought newer
-// bars, so a source that cuts a long answer continues there. After an error the next round asks again as well. behind
-// reports that more than staleBars bars of the session are missing.
-func (k *Keeper) keepSession(ctx context.Context, f feed, gran string, bar time.Duration, now time.Time) (behind bool, err error) {
+// bars, so a source that cuts a long answer continues there. After an error the next round asks again as well.
+// An answer on another price basis is not stored, and p.changed then says so. An answer with an unclear jump is stored only
+// after the session. behind reports that more than staleBars bars of the running session are missing.
+func (k *Keeper) keepSession(ctx context.Context, p *sessionPair, f feed, gran string, bar time.Duration, now time.Time) (behind bool, err error) {
 	if _, err := barLength(f.in.Kind, gran); err != nil {
 		return false, err
 	}
 	inst, kind := f.in.Symbol, f.in.Kind
-	newest, stored, err := k.Store.Newest(ctx, inst, gran)
+	stored, err := k.Store.Recent(ctx, inst, gran, 3) // all that the answer below can hold as well
 	if err != nil {
 		return false, err
 	}
+	newest := newestRow(time.Time{}, stored)
 	delay, _ := f.source.Delay(kind)
 	ended := now.Add(-delay).Round(0) // Round drops the monotonic reading, so barsDue sees a wall clock that went back
-	if key := inst + "|" + gran; barsDue(kind, bar, k.asked[key], ended) {
+	if barsDue(kind, bar, p.asked, ended) {
 		var from time.Time
-		if stored {
+		if len(stored) > 0 {
 			from = newest.Add(-2 * bar)
 		}
 		if err := k.wait(ctx); err != nil {
 			return false, err
 		}
-		rows, _, late, err := sessionBars(ctx, now, f.source, f.in, gran, seedBars, from)
+		rows, _, late, err := sessionBars(ctx, now, f.source, f.in, gran, sessionSeed, from)
 		if err != nil {
 			return false, err
 		}
-		if _, err := k.Store.Upsert(ctx, inst, gran, rows); err != nil {
-			return false, err
+		before, check := newest, hasSessions(kind) && len(stored) > 0
+		p.changed = check && basisChanged(stored, rows)
+		if !p.changed && !(check && jumpsInSession(stored[len(stored)-1], rows, ended)) {
+			if _, err := k.Store.Upsert(ctx, inst, gran, rows); err != nil {
+				return false, err
+			}
+			newest = newestRow(newest, rows)
 		}
-		before := newest
-		newest = newestRow(newest, rows)
 		recent := ended.Sub(barsBack(kind, bar, 1, ended).Add(bar)) < time.Minute
 		if !late || !recent && !newest.After(before) {
-			k.asked[key] = ended
+			p.asked = ended
 		}
 	}
-	return newest.Before(barsBack(kind, bar, staleBars+1, ended)), nil
+	oldest := barsBack(kind, bar, staleBars+1, ended)
+	if hasSessions(kind) {
+		// bars that the last session left out are no fault at night and in the first bars of the next one
+		if open, _, _ := session(ended); !marketOpen(kind, ended) || oldest.Before(open) {
+			return false, nil
+		}
+	}
+	return newest.Before(oldest), nil
 }
+
+// basisChanged reports whether the source changed the prices of the stored bars by one common factor, for example after a
+// split. With one common bar only a factor of basisJump counts, because a correction can also change one bar.
+func basisChanged(stored, rows []Candle) bool {
+	low, high, common := math.Inf(1), 0.0, 0
+	for _, old := range stored {
+		if i := slices.IndexFunc(rows, func(c Candle) bool { return c.Time.Equal(old.Time) }); i >= 0 {
+			factor := rows[i].Close / old.Close
+			low, high, common = min(low, factor), max(high, factor), common+1
+		}
+	}
+	if common < 2 {
+		return common == 1 && jumps(low)
+	}
+	return high <= low*1.005 && (low > 1.01 || high < 0.99)
+}
+
+// jumpsInSession reports whether the session that still runs at the time ended opens with a jump from the bar before it: a
+// split that the source has not applied to its older bars yet, or a real one. last is the newest stored bar.
+func jumpsInSession(last Candle, rows []Candle, ended time.Time) bool {
+	open, end, ok := session(ended)
+	if !ok || !ended.Before(end) || !last.Time.Before(open) {
+		return false
+	}
+	for _, c := range rows {
+		if !c.Time.Before(open) {
+			return jumps(c.Open / last.Close)
+		}
+		if c.Time.After(last.Time) { // after an outage, the answer also holds older sessions
+			last = c
+		}
+	}
+	return false
+}
+
+func jumps(factor float64) bool { return factor >= basisJump || factor <= 1/basisJump }
 
 // WatchedPairs is the pairs of settings.WatchedPairs, the default pair included, and the bot.bots keys as
 // "instrument|granularity"; a bare symbol is M5.
@@ -491,6 +578,10 @@ func (s PGStore) Newest(ctx context.Context, inst, gran string) (time.Time, bool
 		return time.Time{}, false, err
 	}
 	return t, true, nil
+}
+
+func (s PGStore) Recent(ctx context.Context, inst, gran string, n int) ([]Candle, error) {
+	return Recent(ctx, s.DB, inst, gran, n)
 }
 
 func (s PGStore) Times(ctx context.Context, inst, gran string, from time.Time) ([]time.Time, error) {

@@ -144,7 +144,7 @@ func TestEveryReaderAsksOnlyTheSourceOfTheInstrument(t *testing.T) {
 					var log bytes.Buffer
 					health := &marketdata.FeedHealth{}
 					k := &marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Feeds: feeds, Log: slog.New(slog.NewTextHandler(&log, nil)),
-						Pause: time.Nanosecond, Health: health, NewSources: true}
+						Pause: time.Nanosecond, Health: health}
 					if err := k.Tick(t.Context()); err != nil {
 						t.Fatal(err)
 					}
@@ -201,7 +201,7 @@ func TestALateCorrectionOfAFundKeepsItsFlipAndItsTrade(t *testing.T) {
 	testutil.StoreSettings(t, st.DB, map[string]any{"watchers": spy.Symbol + "|M5"})
 	source := &priceFund{now: time.Date(2026, 12, 15, 21, 0, 5, 0, time.UTC), price: 500}
 	k := &marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Feeds: marketdata.NewFeeds(st.DB, source), Log: slog.New(slog.DiscardHandler),
-		Now: func() time.Time { return source.now }, NewSources: true}
+		Now: func() time.Time { return source.now }}
 	read := func(q string) (out string) {
 		t.Helper()
 		if err := st.DB.QueryRowContext(ctx, q).Scan(&out); err != nil {
@@ -258,7 +258,7 @@ func TestANewKeeperOnTheSameDatabaseAsksForAFundOnce(t *testing.T) {
 			run := func(n int) (bars string) {
 				t.Helper()
 				k := &marketdata.Keeper{Store: store, Feeds: marketdata.NewFeeds(d, source), Log: slog.New(slog.DiscardHandler),
-					Now: func() time.Time { return source.now }, NewSources: true}
+					Now: func() time.Time { return source.now }}
 				for range n {
 					if err := k.Tick(ctx); err != nil {
 						t.Fatal(err)

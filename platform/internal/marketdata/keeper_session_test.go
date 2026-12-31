@@ -2,11 +2,17 @@ package marketdata
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 // fundDay runs a keeper on ALP/SPY with a fake clock. Its source knows every bar from half an hour before the open to
@@ -24,6 +30,8 @@ type fundDay struct {
 	most   int                  // the most bars of one answer; 0 is no limit
 	err    error                // the answer of the source when set
 	delay  time.Duration
+
+	factor func(at time.Time) float64 // changes the price of the bar at this time; nil changes none
 }
 
 // closeStore also keeps the close of each stored bar.
@@ -37,6 +45,22 @@ func (s *closeStore) Upsert(ctx context.Context, inst, gran string, cs []Candle)
 		s.closes[c.Time.Unix()] = c.Close
 	}
 	return s.fakeStore.Upsert(ctx, inst, gran, cs)
+}
+
+func (s *closeStore) Recent(ctx context.Context, inst, gran string, n int) ([]Candle, error) {
+	cs, err := s.fakeStore.Recent(ctx, inst, gran, n)
+	for i := range cs {
+		cs[i].Close = s.closes[cs[i].Time.Unix()]
+	}
+	return cs, err
+}
+
+func (s *fakeStore) Recent(_ context.Context, inst, gran string, n int) (out []Candle, _ error) {
+	ts := s.bars[inst+"|"+gran]
+	for _, at := range ts[max(0, len(ts)-n):] {
+		out = append(out, Candle{Time: at, Complete: true})
+	}
+	return out, nil
 }
 
 func newFundDay(t *testing.T, gran string, delay time.Duration, start string) *fundDay {
@@ -62,13 +86,17 @@ func (d *fundDay) restart() {
 			if !ok || at.Before(open.Add(-30*time.Minute)) || at.After(end.Add(30*time.Minute)) || d.none != nil && d.none(at) {
 				continue
 			}
-			if out = append(out, Candle{Time: at, Open: d.price, High: d.price, Low: d.price, Close: d.price}); len(out) == d.most {
+			price := d.price
+			if d.factor != nil {
+				price *= d.factor(at)
+			}
+			if out = append(out, Candle{Time: at, Open: price, High: price, Low: price, Close: price}); len(out) == d.most {
 				break
 			}
 		}
 		return out, nil
 	}}
-	d.keeper = &Keeper{Store: d.store, Feeds: fundFeeds(d.t, source), Log: slog.New(slog.DiscardHandler), NewSources: true,
+	d.keeper = &Keeper{Store: d.store, Feeds: fundFeeds(d.t, source), Log: slog.New(slog.DiscardHandler),
 		Now: func() time.Time { return d.clock }, Pause: time.Nanosecond, Health: &FeedHealth{}}
 }
 
@@ -166,8 +194,8 @@ func TestAFundIsAskedOnlyWhenABarIsDueInAThanksgivingWeek(t *testing.T) {
 func TestNoBarOfAFundStaysMissing(t *testing.T) {
 	seed := newFundDay(t, "M5", 0, "2026-12-15 16:00:00")
 	seed.want("the first load", seed.run("2026-12-15 16:01:00", nil), "12-15 16:00")
-	seed.complete("the first load", barsBack("etf", seed.bar, seedBars, seed.clock), seed.clock)
-	if n := len(seed.stored()); n != seedBars {
+	seed.complete("the first load", barsBack("etf", seed.bar, sessionSeed, seed.clock), seed.clock)
+	if n := len(seed.stored()); n != sessionSeed {
 		t.Errorf("the first load brings %d bars", n)
 	}
 
@@ -241,15 +269,15 @@ func TestALateCorrectionOfAFundIsStored(t *testing.T) {
 			}
 		}
 	}
-	d.price = 510
+	d.price = 504 // less than 1% away, so no other price basis
 	d.run("2026-12-15 20:40:00", nil)
-	closes("the next request", map[string]float64{"20:15": 500, "20:20": 510, "20:25": 510, "20:30": 510, "20:35": 510})
+	closes("the next request", map[string]float64{"20:15": 500, "20:20": 504, "20:25": 504, "20:30": 504, "20:35": 504})
 	d.run("2026-12-15 21:00:00", nil)
-	d.price = 520
+	d.price = 508
 	d.run("2026-12-15 21:14:00", nil)
-	closes("before the last request", map[string]float64{"20:55": 510})
+	closes("before the last request", map[string]float64{"20:55": 504})
 	d.run("2026-12-15 21:15:00", nil)
-	closes("the last request", map[string]float64{"20:40": 510, "20:45": 520, "20:50": 520, "20:55": 520})
+	closes("the last request", map[string]float64{"20:40": 504, "20:45": 508, "20:50": 508, "20:55": 508})
 }
 
 func TestARestartAsksForAFundAtMostOnceMore(t *testing.T) {
@@ -285,12 +313,254 @@ func TestAFundIsStaleByTradingTime(t *testing.T) {
 	})
 }
 
+// The last four intervals of a session and the first three of the next one have no trade.
+func TestAQuietEndOfASessionIsNoFault(t *testing.T) {
+	d := newFundDay(t, "M5", 0, "2026-12-15 20:00:00")
+	d.none = func(at time.Time) bool {
+		return !at.Before(utc(t, "2026-12-15 20:40:00")) && at.Before(utc(t, "2026-12-16 14:45:00"))
+	}
+	d.run("2026-12-16 15:00:00", func() {
+		if h := d.keeper.Health.Load(); len(h.Failing)+len(h.Stale) != 0 {
+			t.Errorf("health at %s: %+v", d.clock, h)
+		}
+	})
+}
+
+func TestTheFirstLoadOfAThinFundFillsTheSignalWindow(t *testing.T) {
+	for _, gran := range Timeframes("etf") {
+		d := newFundDay(t, gran, 0, "2026-12-15 20:00:00")
+		d.none = func(at time.Time) bool { return at.Unix()/int64(d.bar/time.Second)%2 == 0 }
+		d.run("2026-12-15 20:01:00", nil)
+		if n := len(d.stored()); n < SignalWindow {
+			t.Errorf("%s: %d stored bars, want at least %d", gran, n, SignalWindow)
+		}
+	}
+}
+
+func TestAFundThatComesBackAfterTheCloseLoadsAtOnce(t *testing.T) {
+	d := newFundDay(t, "M5", 0, "2026-12-15 20:00:00")
+	d.run("2026-12-15 22:00:00", nil)
+	d.store.vals["watchers"] = "ALP/SPY|M15"
+	delete(d.store.bars, "ALP/SPY|M5")
+	d.run("2026-12-15 22:01:00", nil) // one sweep between the removal and the return
+	d.store.vals["watchers"] = "ALP/SPY|M5"
+	d.want("the return", d.run("2026-12-16 14:30:00", nil), "12-15 22:02")
+	d.complete("the return", barsBack("etf", d.bar, sessionSeed, d.clock), d.clock)
+}
+
+// No bar of the new basis is stored, whether the source changes its old bars before the session or late in it.
+func TestASplitStoresNoBarOnTheNewBasis(t *testing.T) {
+	open, night := utc(t, "2026-12-16 14:30:00"), utc(t, "2026-12-16 09:00:00")
+	oneBar := func(at time.Time) bool {
+		return !at.Before(utc(t, "2026-12-15 20:40:00")) && at.Before(utc(t, "2026-12-15 20:55:00"))
+	}
+	for _, factor := range []float64{0.5, 8} {
+		for _, c := range []struct {
+			name    string
+			none    func(time.Time) bool
+			applied time.Time // when the source also changes the bars before the split
+		}{{"three common bars", nil, night}, {"one common bar", oneBar, night}, {"only new bars", nil, open.Add(4 * time.Hour)}} {
+			for _, restarts := range []bool{false, true} {
+				d := newFundDay(t, "M5", 0, "2026-12-15 20:00:00")
+				d.none = c.none
+				d.factor = func(at time.Time) float64 {
+					if at.Before(open) && d.clock.Before(c.applied) {
+						return 1
+					}
+					return factor
+				}
+				d.run("2026-12-17 03:00:00", func() {
+					for at, price := range d.store.closes {
+						if price != 500 {
+							t.Fatalf("%s, factor %v, restarts %t: the bar of %s is stored with %v", c.name, factor, restarts, time.Unix(at, 0).UTC(), price)
+						}
+					}
+					h := d.keeper.Health.Load()
+					if want := !d.clock.Before(open.Add(5*time.Minute)) && d.clock.After(c.applied); want && !slices.Equal(h.Changed, []string{"ALP/SPY|M5"}) || len(h.Failing) != 0 {
+						t.Fatalf("%s, factor %v, restarts %t: health at %s: %+v", c.name, factor, restarts, d.clock, h)
+					}
+					if restarts && d.clock.Minute()%20 == 7 {
+						d.restart()
+					}
+				})
+				if newest := d.stored()[len(d.stored())-1]; !newest.Equal(utc(t, "2026-12-15 20:55:00")) {
+					t.Errorf("%s, factor %v, restarts %t: the newest bar is %s", c.name, factor, restarts, newest)
+				}
+			}
+		}
+	}
+}
+
+func TestARealPriceChangeIsStored(t *testing.T) {
+	open, corrected := utc(t, "2026-12-16 14:30:00"), utc(t, "2026-12-15 20:50:00")
+	for _, c := range []struct {
+		name          string
+		old, new      float64 // the factors of one corrected bar and of each bar of the new session
+		stored        string  // when the first bar of the session is stored
+		before, after string  // the newest bar before and at that time
+	}{
+		{"a correction of one bar", 1.1, 1, "14:35", "12-15 20:55", "12-16 14:30"},
+		{"a dividend", 1, 0.98, "14:35", "12-15 20:55", "12-16 14:30"},
+		{"a gap of 20%", 1, 0.8, "14:35", "12-15 20:55", "12-16 14:30"},
+		{"a jump of 40% down", 1, 0.6, "21:00", "12-15 20:55", "12-16 20:55"},
+		{"a jump of 40% up", 1, 1.4, "21:00", "12-15 20:55", "12-16 20:55"},
+	} {
+		d := newFundDay(t, "M5", 0, "2026-12-15 20:00:00")
+		d.factor = func(at time.Time) float64 {
+			switch {
+			case !at.Before(open):
+				return c.new
+			case at.Equal(corrected) && d.clock.After(open):
+				return c.old
+			}
+			return 1
+		}
+		due := utc(t, "2026-12-16 "+c.stored+":00")
+		newest := func() string { return d.stored()[len(d.stored())-1].UTC().Format("01-02 15:04") }
+		d.run(due.Add(-time.Minute).Format(time.DateTime), nil)
+		if got := newest(); got != c.before {
+			t.Errorf("%s: the newest bar before %s is %s, want %s", c.name, c.stored, got, c.before)
+		}
+		d.run(due.Format(time.DateTime), nil)
+		if got := newest(); got != c.after || d.store.closes[open.Unix()] != 500*c.new || d.store.closes[corrected.Unix()] != 500*c.old {
+			t.Errorf("%s: the newest bar at %s is %s, want %s", c.name, c.stored, got, c.after)
+		}
+		if h := d.keeper.Health.Load(); len(h.Changed)+len(h.Failing) != 0 {
+			t.Errorf("%s: health %+v", c.name, h)
+		}
+	}
+}
+
+// After an outage, the answer also holds a whole session on the old basis.
+func TestASplitAfterAnOutageStoresNoBar(t *testing.T) {
+	d := newFundDay(t, "M5", 0, "2026-12-16 16:00:00")
+	d.keep("2026-12-14 14:30:00", "2026-12-14 21:00:00")
+	d.factor = func(at time.Time) float64 {
+		if at.Before(utc(t, "2026-12-16 14:30:00")) {
+			return 1
+		}
+		return 0.5
+	}
+	d.run("2026-12-16 20:59:00", nil)
+	d.complete("the split day", utc(t, "2026-12-14 14:30:00"), utc(t, "2026-12-14 21:00:00"))
+}
+
+func TestTheBasisChangesByOneCommonFactor(t *testing.T) {
+	for _, c := range []struct {
+		factors []float64
+		want    bool
+	}{
+		{nil, false}, {[]float64{1.39}, false}, {[]float64{1.4}, true}, {[]float64{0.72}, false}, {[]float64{0.71}, true},
+		{[]float64{1.009, 1.009}, false}, {[]float64{1.011, 1.011}, true}, {[]float64{0.991, 0.991}, false}, {[]float64{0.989, 0.989}, true},
+		{[]float64{0.5, 0.502, 0.501}, true}, {[]float64{0.5, 0.503, 0.5}, false}, {[]float64{0.5, 1}, false},
+	} {
+		stored, rows := []Candle{flat(bar(-1))}, []Candle{flat(bar(9))} // neither is a common bar
+		for i, f := range c.factors {
+			old := flat(bar(i))
+			stored = append(stored, old)
+			old.Close *= f
+			rows = append(rows, old)
+		}
+		if got := basisChanged(stored, rows); got != c.want {
+			t.Errorf("%v: %t, want %t", c.factors, got, c.want)
+		}
+	}
+}
+
+// slowSource answers each request after the time took, or never when it is 0. It writes the instrument into asked.
+type slowSource struct {
+	id    string
+	took  time.Duration
+	asked *[]string
+}
+
+func (s slowSource) Info() SourceInfo                 { return SourceInfo{ID: s.id} }
+func (slowSource) Delay(string) (time.Duration, bool) { return 0, true }
+func (s slowSource) Bars(ctx context.Context, in Instrument, _ string, _ int, _ time.Time) ([]Candle, error) {
+	*s.asked = append(*s.asked, in.Symbol)
+	var answer <-chan time.Time
+	if s.took > 0 {
+		answer = time.After(s.took)
+	}
+	select {
+	case <-answer:
+		return nil, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+func (slowSource) Quote(context.Context, Instrument) (Price, error) { return Price{}, nil }
+
+// minuteSource is oanda with a fault, so the keeper asks it in each tick. It keeps the times.
+type minuteSource struct{ at *[]string }
+
+func (minuteSource) Info() SourceInfo                   { return SourceInfo{ID: SourceOanda} }
+func (minuteSource) Delay(string) (time.Duration, bool) { return 0, true }
+func (s minuteSource) Bars(context.Context, Instrument, string, int, time.Time) ([]Candle, error) {
+	*s.at = append(*s.at, time.Now().UTC().Format("15:04:05"))
+	return nil, errors.New("down")
+}
+func (minuteSource) Quote(context.Context, Instrument) (Price, error) { return Price{}, nil }
+
+func TestSlowNewSourcesNeverHoldUpOanda(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		watched, slow := []string{"XAU/USD|M1"}, []string{"XAU/USD|M1"}
+		for i := range 10 {
+			watched = append(watched, fmt.Sprintf("ALP/X%d|M1", i), fmt.Sprintf("MAS/X%d|M1", i))
+			slow = append(slow, fmt.Sprintf("ALP/X%d|M1", i))
+		}
+		d := testutil.RowDB(func(q string, args []driver.NamedValue) []driver.Value {
+			if len(args) == 0 { // the read of the switch of oanda
+				return nil
+			}
+			switch symbol, _ := args[0].Value.(string); symbol[:3] {
+			case "ALP":
+				return []driver.Value{SourceAlpaca, symbol, "etf"}
+			case "MAS":
+				return []driver.Value{SourceMassive, symbol, "stock"}
+			}
+			return nil
+		})
+		defer d.Close()
+		var ticks, asked []string
+		k := &Keeper{Store: newStore(map[string]any{"watchers": strings.Join(watched, ",")}), Log: slog.New(slog.DiscardHandler), Health: &FeedHealth{},
+			Feeds: NewFeeds(d, minuteSource{&ticks}, slowSource{SourceAlpaca, 0, &asked}, slowSource{SourceMassive, 9 * time.Second, &asked})}
+		time.Sleep(time.Until(time.Date(2000, 1, 3, 15, 0, 0, 0, time.UTC))) // a session
+		ctx, cancel := context.WithCancel(t.Context())
+		go k.Run(ctx)
+		var want []string
+		for i := range 12 {
+			want = append(want, fmt.Sprintf("15:%02d:05", i))
+			time.Sleep(time.Minute)
+			if h := k.Health.Load(); h.At.Sub(h.Started) > newSourcesTime {
+				t.Errorf("the sweep of %s took %s", h.Started, h.At.Sub(h.Started))
+			}
+		}
+		h := k.Health.Load()
+		cancel()
+		synctest.Wait()
+		if !slices.Equal(ticks, want) {
+			t.Errorf("oanda is asked at %v, want %v", ticks, want)
+		}
+		if len(asked) < 20 {
+			t.Fatalf("%d requests to the new sources, want each of the 20 pairs", len(asked))
+		}
+		if first := slices.Compact(slices.Sorted(slices.Values(asked[:20]))); len(first) != 20 {
+			t.Errorf("a pair is asked again before each one had its turn: %v", asked)
+		}
+		// a pair that waits keeps its fault
+		if got := slices.Sorted(slices.Values(h.Failing)); !slices.Equal(got, slices.Sorted(slices.Values(slow))) {
+			t.Errorf("failing %v, want %v", got, slow)
+		}
+	})
+}
+
 func TestTheTimeOfTheLastGoodAnswerIsWallTime(t *testing.T) {
 	d := newFundDay(t, "M5", 0, "2026-12-15 16:02:00")
 	d.clock = time.Now().Add(time.Until(d.clock)) // the same time, with the monotonic reading of the real clock
 	tick(t, d.keeper)
 	// == also compares the monotonic reading, which Round(0) drops
-	if asked := d.keeper.asked["ALP/SPY|M5"]; asked.IsZero() || asked != asked.Round(0) {
+	if asked := d.keeper.sessions["ALP/SPY|M5"].asked; asked.IsZero() || asked != asked.Round(0) {
 		t.Errorf("asked is %s, want a time without a monotonic reading", asked)
 	}
 }

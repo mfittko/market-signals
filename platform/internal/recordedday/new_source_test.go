@@ -109,7 +109,6 @@ func TestRecordedDayWithAWatchedFund(t *testing.T) {
 				testutil.StoreSettings(t, d, map[string]any{"watchers": "WTICO/USD|M1,WTICO/USD|M5,XAU/USD|M5," + fund + "|M5"})
 				k := oandaKeeper(t, d, url, now, log, health)
 				k.Feeds = marketdata.NewFeeds(d, marketdata.Oanda{Client: &http.Client{Timeout: 25 * time.Second}, CandlesURL: url}, source)
-				k.NewSources = true
 				return k
 			})
 			if n := source.calls.Load(); n < 10 {
@@ -155,8 +154,8 @@ func TestRecordedDayWithAHiddenInstrument(t *testing.T) {
 	}
 }
 
-// Without the switch of the keeper, a watched fund with a bot causes nothing at all.
-func TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources(t *testing.T) {
+// The keeper stores the bars of a watched fund with a bot, and nothing else starts on them.
+func TestAWatchedFundCausesNothingBesideItsBars(t *testing.T) {
 	t.Parallel()
 	ctx, d, log := t.Context(), testutil.DB(t), slog.New(slog.DiscardHandler)
 	addFund(t, d)
@@ -239,10 +238,13 @@ func TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources(t *testing.T) {
 	if code, body := request("GET", "health", ""); code != http.StatusOK || strings.Contains(body, "feed_unreachable") || strings.Contains(body, "feed_age") {
 		t.Errorf("health: %d %s", code, body)
 	}
-	if source.calls.Load() != 0 || filterCalls.Load() != 0 || modelCalls.Load() != 0 {
-		t.Errorf("%d requests to the source, %d filter calls, %d model calls", source.calls.Load(), filterCalls.Load(), modelCalls.Load())
+	if filterCalls.Load() != 0 || modelCalls.Load() != 0 {
+		t.Errorf("%d filter calls, %d model calls", filterCalls.Load(), modelCalls.Load())
 	}
-	for _, table := range []string{"candles", "signals", "alert_deliveries", "snapshots", "runs", "predictions", "ledger_positions", "model_spend"} {
+	if n := count(t, d, `SELECT count(*) FROM candles`); n < marketdata.SignalWindow {
+		t.Errorf("%d stored bars, too few for a flip", n)
+	}
+	for _, table := range []string{"signals", "alert_deliveries", "snapshots", "runs", "predictions", "ledger_positions", "model_spend"} {
 		if n := count(t, d, `SELECT count(*) FROM `+table); n != 0 {
 			t.Errorf("%d rows in %s", n, table)
 		}

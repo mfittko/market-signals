@@ -73,7 +73,7 @@ func TestKeeperServesOandaBeforeTheNewSources(t *testing.T) {
 	var order []string
 	clock := now
 	k, _, _ := newKeeper(t, newStore(map[string]any{"watchers": "XAU/USD|M5,ALP/SPY|M5,BCO/USD|M5"}), &clock, empty)
-	k.Feeds, k.NewSources = NewFeeds(d, orderSource{SourceOanda, &order}, orderSource{SourceAlpaca, &order}), true
+	k.Feeds = NewFeeds(d, orderSource{SourceOanda, &order}, orderSource{SourceAlpaca, &order})
 	tick(t, k)
 	if !slices.Equal(order, []string{"BCO/USD", "XAU/USD", "SPY"}) {
 		t.Errorf("order %q", order)
