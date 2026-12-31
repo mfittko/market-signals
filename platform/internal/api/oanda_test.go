@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,10 +17,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
+	"github.com/mfittko/market-signals/platform/internal/watch"
 )
 
 func oandaRoute(t *testing.T, d *sql.DB, health *marketdata.FeedHealth, sources ...marketdata.Source) func() (int, string) {
@@ -38,6 +41,9 @@ func wtiOnly(t *testing.T) *sql.DB {
 	d := testutil.RowDB(func(q string, args []driver.NamedValue) []driver.Value {
 		if strings.Contains(q, "FROM instruments WHERE source=$1") && args[0].Value == marketdata.SourceOanda {
 			return []driver.Value{"WTICO/USD", "WTI", "WTICO/USD"}
+		}
+		if strings.Contains(q, "count(*) FROM alert_rules") {
+			return []driver.Value{int64(0)}
 		}
 		return nil
 	})
@@ -74,7 +80,7 @@ func TestTheOandaRouteNamesEachStateOfTheNewestSweep(t *testing.T) {
 			health.Store(marketdata.FeedSnapshot{At: time.Now(), Failing: c.failing, Stale: c.stale})
 			at := time.Now().UTC().Format(time.RFC3339Nano)
 			time.Sleep(c.age)
-			want := `{"checkedAt":"` + at + `","failing":` + c.wantFailing + `,"id":"oanda","instrumentUses":[{"symbol":"WTICO/USD","name":"WTI","uses":[]}],"instruments":1,"name":"OANDA","stale":` + c.wantStale + `,"state":"` + c.state + `"}`
+			want := `{"alertRules":0,"checkedAt":"` + at + `","failing":` + c.wantFailing + `,"holding":[],"id":"oanda","instrumentUses":[{"symbol":"WTICO/USD","name":"WTI","uses":[]}],"instruments":1,"name":"OANDA","offSince":null,"stale":` + c.wantStale + `,"state":"` + c.state + `"}`
 			if code, body := get(); code != 200 || body != want {
 				t.Errorf("%s: %d %s, want %s", c.name, code, body, want)
 			}
@@ -83,7 +89,7 @@ func TestTheOandaRouteNamesEachStateOfTheNewestSweep(t *testing.T) {
 }
 
 func TestTheOandaStateIsUnknownUntilTheFirstSweepAfterAStart(t *testing.T) {
-	const unknown = `{"checkedAt":null,"failing":[],"id":"oanda","instrumentUses":[{"symbol":"WTICO/USD","name":"WTI","uses":[]}],"instruments":1,"name":"OANDA","stale":[],"state":"unknown"}`
+	const unknown = `{"alertRules":0,"checkedAt":null,"failing":[],"holding":[],"id":"oanda","instrumentUses":[{"symbol":"WTICO/USD","name":"WTI","uses":[]}],"instruments":1,"name":"OANDA","offSince":null,"stale":[],"state":"unknown"}`
 	health := &marketdata.FeedHealth{}
 	get := oandaRoute(t, wtiOnly(t), health)
 	if code, body := get(); code != 200 || body != unknown {
@@ -233,8 +239,15 @@ func TestAHiddenInstrumentLeavesTheDeskUntilItHasAUse(t *testing.T) {
 	desk("a value of the wrong type", true)
 }
 
-func TestHidingAnInstrumentChangesNoRequestAndOnlyItsSetting(t *testing.T) {
+func TestHidingAndTheSwitchDeleteNothingAndStopOnlyTheirRequests(t *testing.T) {
 	d := oandaInstruments(t)
+	if _, err := d.Exec(`INSERT INTO trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason)
+			VALUES ('t',1,'XAU/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',2,'2026-01-01T01:00:00.000000Z',20,5,'target');
+		INSERT INTO signals (instrument,granularity,time,kind,signal) VALUES ('XAU/USD','M5','2026-01-01T00:00:00.000000Z','supertrend-flip','buy');
+		INSERT INTO alert_rules (version,instrument,timeframe,conditions,cooldown_bars,mode,expires_at,evaluated_to)
+			VALUES (1,'WTICO/USD','M5','[]',5,'once','2099-01-01T00:00:00.000000Z','2026-01-01T00:00:00.000000Z')`); err != nil {
+		t.Fatal(err)
+	}
 	at := time.Date(2026, 1, 5, 10, 2, 5, 0, time.UTC)
 	for _, symbol := range []string{"WTICO/USD", "XAU/USD"} {
 		if _, err := marketdata.Upsert(t.Context(), d, symbol, "M5", []marketdata.Candle{{Time: at.Add(-time.Hour).Truncate(5 * time.Minute), Complete: true}}); err != nil {
@@ -247,31 +260,167 @@ func TestHidingAnInstrumentChangesNoRequestAndOnlyItsSetting(t *testing.T) {
 		io.WriteString(w, `{"candles":[]}`)
 	}))
 	defer up.Close()
-	sweep := func() []string {
+	sweep := func() string {
 		asked = nil
 		k := &marketdata.Keeper{Store: marketdata.PGStore{DB: d}, Feeds: oandaAt(d, up.URL), Log: slog.New(slog.DiscardHandler), Now: func() time.Time { return at }, Pause: time.Nanosecond}
 		if err := k.Tick(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		return asked
+		return strings.Join(asked, " ")
 	}
 	store := &actionServer{t: t, Server: New(Config{}, queue.NewDB(d), slog.New(slog.DiscardHandler))}
-	requests, before := sweep(), store.database()
-	if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, map[string]any{"oandaHidden": []any{"XAU/USD"}}, nil); err != nil {
-		t.Fatal(err)
-	}
-	after := store.database()
-	var changed []string
-	for table, rows := range after {
-		if was, ok := before[table]; !ok || was != rows {
-			changed = append(changed, table)
+	before := store.database()
+	for _, step := range []struct {
+		patch     map[string]any
+		wti, gold bool // the keeper asks for it
+	}{
+		{map[string]any{"oandaHidden": []any{"XAU/USD"}}, true, false},
+		{map[string]any{"oandaHidden": []any{}}, true, true},
+		{map[string]any{"oandaOff": true}, false, false},
+		{map[string]any{"oandaOff": false}, true, true},
+	} {
+		if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, step.patch, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := sweep(); strings.Contains(got, "WTICO") != step.wti || strings.Contains(got, "XAU") != step.gold {
+			t.Errorf("%v: requests %s", step.patch, got)
+		}
+		after := store.database()
+		for table, rows := range before {
+			if after[table] != rows && table != "settings_revisions" {
+				t.Errorf("%v changed %s from %s to %s", step.patch, table, rows, after[table])
+			}
+		}
+		for table := range after {
+			if _, known := before[table]; !known && table != "settings oandaHidden" && table != "settings oandaOff" {
+				t.Errorf("%v stored %s", step.patch, table)
+			}
 		}
 	}
-	slices.Sort(changed)
-	if !slices.Equal(changed, []string{"settings oandaHidden", "settings_revisions"}) || len(after) != len(before)+1 {
-		t.Errorf("changed: %v", changed)
+}
+
+func TestTheOandaRouteNamesTheSwitchAndWhatHoldsIt(t *testing.T) {
+	d, health := oandaInstruments(t), &marketdata.FeedHealth{}
+	get := oandaRoute(t, d, health)
+	check := func(step string, parts ...string) {
+		t.Helper()
+		code, body := get()
+		for _, part := range parts {
+			if code != 200 || !strings.Contains(body, part) {
+				t.Errorf("%s: %d %s, want %s", step, code, body, part)
+			}
+		}
 	}
-	if again := sweep(); !slices.Equal(again, requests) || !strings.Contains(strings.Join(again, " "), "XAU") {
-		t.Errorf("requests %v, before %v", again, requests)
+	write := func(off bool) {
+		t.Helper()
+		if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, map[string]any{"oandaOff": off}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		`INSERT INTO alert_rules (version,instrument,timeframe,conditions,cooldown_bars,mode,expires_at,evaluated_to) VALUES
+			(1,'XAU/USD','M5','[]',5,'once','2099-01-01T00:00:00.000000Z','2026-01-01T00:00:00.000000Z'),
+			(1,'XAU/USD','M5','[]',5,'once','2099-01-01T00:00:00.000000Z','2026-01-01T00:00:00.000000Z'),
+			(1,'XAU/USD','M5','[]',5,'once','2026-01-02T00:00:00.000000Z','2026-01-01T00:00:00.000000Z')`,
+		`INSERT INTO ledger_positions (instrument,granularity,side,notional,units,entry_price,entry_time,leverage,margin,stop,last_mark,last_mark_at)
+			VALUES ('XAU/USD','M5','long',100,1,1,'2026-01-01T09:00:00.000000Z',20,5,0.5,1,'2026-01-01T09:00:00.000000Z')`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const holding = `"holding":[{"symbol":"XAU/USD","use":"Open paper position M5","recovery":"Wait until its stop or target closes it."}]`
+	check("with a position", `"offSince":null`, holding, `"alertRules":2`)
+	if _, err := d.Exec(`UPDATE ledger_positions SET closed_at='2026-01-02T09:00:00.000000Z'`); err != nil {
+		t.Fatal(err)
+	}
+	health.Store(marketdata.FeedSnapshot{At: time.Now().Add(-time.Minute)})
+	check("before the switch", `"state":"ok"`, `"holding":[]`)
+	write(true)
+	check("switched off", `"offSince":"20`)
+	write(false)
+	check("switched on, before a newer sweep", `"offSince":null`, `"state":"unknown"`, `"checkedAt":null`)
+	health.Store(marketdata.FeedSnapshot{Started: time.Now().Add(-time.Minute), At: time.Now().Add(time.Second)})
+	check("after a sweep that started before the switch", `"state":"unknown"`, `"checkedAt":null`)
+	health.Store(marketdata.FeedSnapshot{Started: time.Now().Add(time.Second), At: time.Now().Add(2 * time.Second)})
+	check("after a newer sweep", `"state":"ok"`, `"checkedAt":"20`)
+}
+
+func TestTheSettingsRouteRefusesTheSwitchWhileAPositionIsOpenOrABotIsOn(t *testing.T) {
+	const wait, botOff = "Wait until its stop or target closes it.", "Switch the bot off."
+	for name, c := range map[string]struct {
+		rows                  string
+		bot                   map[string]any
+		symbol, use, recovery string
+	}{
+		"a paper position": {`INSERT INTO ledger_positions (instrument,granularity,side,notional,units,entry_price,entry_time,leverage,margin,stop,last_mark,last_mark_at)
+			VALUES ('XAU/USD','M5','long',100,1,1,'2026-01-01T09:00:00.000000Z',20,5,0.5,1,'2026-01-01T09:00:00.000000Z')`, nil, "XAU/USD", "Open paper position M5", wait},
+		"an agent position": {`INSERT INTO agents (id,name,instrument,granularity,allowed_tools,runtime,enabled) VALUES ('a','Trend','XAU/USD','H1','[]','llm',0);
+			INSERT INTO sessions (agent_id) VALUES ('a');
+			INSERT INTO snapshots (idem_key,instrument,granularity,event,source,payload,digest) VALUES ('s','XAU/USD','H1','flip','engine','{}','d');
+			INSERT INTO runs (agent_id,session_id,snapshot_id,trigger) VALUES ('a',(SELECT id FROM sessions),1,'flip');
+			INSERT INTO shadow_positions (agent_id,run_id,instrument,granularity,side,notional,entry_price,entry_time,initial_stop,stop)
+				VALUES ('a',1,'XAU/USD','H1','long',100,1.5,'2026-01-01T09:00:00.000000Z',1,1)`, nil, "XAU/USD", "Open agent position H1", wait},
+		"a bot":      {"", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true}}}, "WTICO/USD", "Paper bot M5", botOff},
+		"a flat bot": {"", map[string]any{"enabled": true}, "WTICO/USD", "Paper bot M5", botOff},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := oandaInstruments(t)
+			if c.rows != "" {
+				if _, err := d.Exec(c.rows); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.bot != nil {
+				testutil.StoreSettings(t, d, map[string]any{"bot": c.bot})
+			}
+			before, err := settings.Load(t.Context(), d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hs := httptest.NewServer(New(Config{}, queue.NewDB(d), slog.New(slog.DiscardHandler)).Handler())
+			defer hs.Close()
+			code, out := call(t, "PATCH", hs.URL+"/api/v1/settings", "", fmt.Sprintf(`{"baseRevision":%d,"oandaOff":true}`, before.Revision), nil)
+			uses := []any{map[string]any{"symbol": c.symbol, "use": c.use, "recovery": c.recovery}}
+			if code != 409 || out["code"] != "prices_in_use" || !reflect.DeepEqual(out["uses"], uses) ||
+				out["error"] != "OANDA cannot be switched off now. "+c.symbol+", "+c.use+": "+c.recovery {
+				t.Errorf("the refusal is %d %v", code, out)
+			}
+			if after, err := settings.Load(t.Context(), d); err != nil || !reflect.DeepEqual(after, before) {
+				t.Errorf("a refused switch changed the store: %+v, %v", after, err)
+			}
+		})
+	}
+}
+
+func TestHealthNamesNoFaultOfAnOandaThatIsSwitchedOff(t *testing.T) {
+	d, health := oandaInstruments(t), &marketdata.FeedHealth{}
+	now := time.Now().UTC()
+	if _, err := marketdata.Upsert(t.Context(), d, "WTICO/USD", "M5", closedBars(70, 5*time.Minute, 3, now.Truncate(5*time.Minute).Add(-24*time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	impulse := alert.Signal{Instrument: "WTICO/USD", Granularity: "M5", Time: now.Truncate(5 * time.Minute).Add(-5 * time.Minute), Kind: "volume-impulse", Signal: "buy"}
+	if err := watch.Impulse(t.Context(), d, now, &impulse); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO alert_rules (version,instrument,timeframe,conditions,cooldown_bars,mode,expires_at,evaluated_to)
+		VALUES (1,'WTICO/USD','M5','[]',5,'once','2099-01-01T00:00:00.000000Z','2026-01-01T00:00:00.000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	feeds := oandaAt(d, noProvider(t))
+	hs := httptest.NewServer(New(Config{Feeds: feeds, FeedHealth: health}, queue.NewDB(d), slog.New(slog.DiscardHandler)).Handler())
+	defer hs.Close()
+	for _, off := range []bool{false, true} {
+		if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, map[string]any{"oandaOff": off}, nil); err != nil {
+			t.Fatal(err)
+		}
+		k := &marketdata.Keeper{Store: marketdata.PGStore{DB: d}, Feeds: feeds, Log: slog.New(slog.DiscardHandler), Pause: time.Nanosecond, Health: health}
+		if err := k.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		_, out := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil)
+		if faults, ok := out["degraded"].([]any); !ok || (len(faults) == 0) != off || out["oandaOff"] != off {
+			t.Errorf("off %v: oandaOff %v, faults %v", off, out["oandaOff"], out["degraded"])
+		}
 	}
 }

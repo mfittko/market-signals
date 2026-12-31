@@ -61,14 +61,18 @@ func TestEveryReaderAsksOnlyTheSourceOfTheInstrument(t *testing.T) {
 	const advice = "remove the pair from the watched pairs"
 	for _, c := range []struct {
 		name, symbol       string
-		row, known         bool // the symbol has a row; the program has its source
-		price, page, fresh int  // the status of the price route, and of the live route without and with fresh bars
+		row, known         bool   // the symbol has a row; the program has its source
+		price, page, fresh int    // the status of the price route, and of the live route without and with fresh bars
+		off                string // the setting that stops the prices of oanda
 	}{
-		{"a market of today", "XAU/USD", true, true, 502, 503, 200},
-		{"a fund", "ALP/SPY", true, true, 200, 200, 200},
-		{"a fund of an unknown source", "ALP/SPY", true, false, 502, 503, 200},
-		{"no row", "ALP/NONE", false, true, 404, 404, 404},
-		{"no row in small letters", "alp/none", false, true, 404, 404, 404},
+		{"a market of today", "XAU/USD", true, true, 502, 503, 200, ""},
+		{"a hidden instrument", "XAU/USD", true, true, 502, 503, 200, "oandaHidden"},
+		{"an instrument of a switched off OANDA", "XAU/USD", true, true, 502, 503, 200, "oandaOff"},
+		{"a fund", "ALP/SPY", true, true, 200, 200, 200, ""},
+		{"a fund while OANDA is off", "ALP/SPY", true, true, 200, 200, 200, "oandaOff"},
+		{"a fund of an unknown source", "ALP/SPY", true, false, 502, 503, 200, ""},
+		{"no row", "ALP/NONE", false, true, 404, 404, 404, ""},
+		{"no row in small letters", "alp/none", false, true, 404, 404, 404, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -85,10 +89,19 @@ func TestEveryReaderAsksOnlyTheSourceOfTheInstrument(t *testing.T) {
 			if _, err := marketdata.Upsert(t.Context(), st.DB, c.symbol, "M5", closedBars(500, 5*time.Minute, 300, testNow().Add(-6*time.Minute))); err != nil {
 				t.Fatal(err)
 			}
-			testutil.StoreSettings(t, st.DB, map[string]any{"watchers": c.symbol + "|M30"})
+			switch c.off {
+			case "":
+				testutil.StoreSettings(t, st.DB, map[string]any{"watchers": c.symbol + "|M30"})
+			case "oandaHidden": // a watched pair is a use
+				testutil.StoreSettings(t, st.DB, map[string]any{"watchers": "BCO/USD|M5", c.off: []any{c.symbol}})
+			default:
+				testutil.StoreSettings(t, st.DB, map[string]any{"watchers": c.symbol + "|M30", c.off: true})
+			}
 			var oanda atomic.Int32
-			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				oanda.Add(1)
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("instrument") != "BCO/USD" {
+					oanda.Add(1)
+				}
 				io.WriteString(w, `{}`) // no bars and no quote
 			}))
 			defer up.Close()
@@ -103,16 +116,18 @@ func TestEveryReaderAsksOnlyTheSourceOfTheInstrument(t *testing.T) {
 					}
 				}
 			}
-			priceText := ""
+			priceText, pageText := "", ""
 			switch {
+			case c.off != "" && c.symbol == "XAU/USD":
+				priceText, pageText = `"code":"prices_off"`, `"code":"prices_off"`
 			case c.price == 200:
 				priceText = `"instrument":"ALP/SPY"`
 			case !c.known:
 				priceText = advice
 			}
 			for name, read := range map[string]func(*Server, *marketdata.Feeds){
-				"market page": route("/live?granularity=M15", c.page, ""),
-				"desk tile":   route("/live?granularity=M30&tile=1", c.page, ""),
+				"market page": route("/live?granularity=M15", c.page, pageText),
+				"desk tile":   route("/live?granularity=M30&tile=1", c.page, pageText),
 				"forming bar": route("/live?granularity=M5", c.fresh, ""),
 				"price":       route("/price", c.price, priceText),
 				"prediction": func(s *Server, _ *marketdata.Feeds) {
@@ -151,7 +166,7 @@ func TestEveryReaderAsksOnlyTheSourceOfTheInstrument(t *testing.T) {
 				s.windows.now = func() time.Time { return fundOpen.Add(tileDelay) }
 				s.prices.Now = s.windows.now
 				read(s, feeds)
-				if n := oanda.Load(); (n > 0) != (c.symbol == "XAU/USD") {
+				if n := oanda.Load(); (n > 0) != (c.symbol == "XAU/USD" && c.off == "") {
 					t.Errorf("%s: %d requests to oanda", name, n)
 				}
 				forming := name == "forming bar" || name == "prediction" // only oanda has one

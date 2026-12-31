@@ -3301,6 +3301,9 @@ Object.assign(PAGE_CHECKS, {
         }
       }
     }
+    // SMOKE/TEST is still open with recent candles, and now its prices are off
+    await page.route(/\/api\/v1\/instruments\/smoke-test\/price$/, (route) => route.fulfill({ status: 503, json: { error: 'OANDA is switched off', code: 'prices_off' } }));
+    await page.locator('.chart-aside').getByText(/^last candle /).waitFor({ timeout: SETTLE_CAP_MS });
   },
 });
 
