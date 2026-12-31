@@ -124,6 +124,8 @@ async function startStack(goSettings) {
   return stack;
 }
 
+const OANDA_OK = { id: 'oanda', name: 'OANDA', state: 'ok', checkedAt: '2026-12-31T14:05:06.123456789Z', failing: [], stale: [], markets: 18 };
+
 const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 let failed = 0;
 async function scenario(name, width, run, goSettings = GO_SETTINGS, device = {}) {
@@ -139,6 +141,8 @@ async function scenario(name, width, run, goSettings = GO_SETTINGS, device = {})
   // The card Alpaca gets only prepared answers. A key request without one fails the scenario and never reaches the api.
   const unprepared = [];
   await context.route('**/api/v1/alpaca', (route) => route.fulfill({ json: { connected: false, numberEnd: '' } }));
+  // the test api reaches no price provider, so the state in its own answer changes as soon as its first sweep ends
+  await context.route('**/api/v1/sources/oanda', (route) => route.fulfill({ json: OANDA_OK }));
   await context.route('**/api/v1/operator/alpaca/key', (route) => { unprepared.push(route.request().method()); return route.abort(); });
   const engineCalls = [];
   context.on('request', (r) => { if (r.url().includes('/api/v1/engine')) engineCalls.push(`${r.method()} ${r.url()}`); });
@@ -169,7 +173,7 @@ const badge = (page, name) => page.locator('a.card.inst').filter({ hasText: name
 // The tabs with their cards. A locator by role finds nothing in a hidden tab, so a check opens the tab of its card first.
 const AREAS = {
   Bots: ['Paper bots'], Alerts: ['Signal alerts per market', 'Alerts and notifications'], Models: ['Chat and model', 'Prediction model', 'Voice'],
-  Providers: ['Alpaca', 'Alpaca prices'], Filter: ['Signal filter and news'], Theme: ['Theme'],
+  Providers: ['Alpaca', 'Alpaca prices', 'OANDA prices'], Filter: ['Signal filter and news'], Theme: ['Theme'],
 };
 const tabNamed = (page, name) => page.getByRole('tab', { name, exact: true });
 // the tab is the only selected one and the only one in the tab order, and the page shows exactly its cards
@@ -3039,6 +3043,125 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     const [key, prices] = [await alpacaOf(page).boundingBox(), await pricesOf(page).boundingBox()];
     assert.ok(key.y < prices.y, 'the prices stand above the key');
   });
+}
+
+const oandaOf = (page) => page.getByRole('group', { name: 'OANDA prices', exact: true });
+const oandaPair = (symbol, name, granularity) => ({ symbol, name, granularity });
+const WTI = oandaPair('WTICO/USD', 'WTI', 'M1');
+const GOLD = [oandaPair('XAU/USD', 'Gold', 'M5'), oandaPair('XAU/USD', 'Gold', 'H1')];
+const OANDA_WORKS = 'OANDA prices were checked at 14:05. No problem was found.';
+const OANDA_FAILS = 'At 14:05, the program could not load or store prices for WTI M1. It tries again by itself.';
+const OANDA_LOST = 'State unknown. The page tries again every 30 seconds.';
+const IN_UTC = { timezoneId: 'UTC' };
+// The prepared answers of the card "OANDA prices" at 14:07 of its last check: fake.answer, or a failed read without one.
+const prepareOanda = async (context, change) => {
+  const fake = { answer: { ...OANDA_OK, ...change }, reads: 0 };
+  await context.clock.install({ time: new Date('2026-12-31T14:07:00Z') });
+  await context.route('**/api/v1/sources/oanda', (route) => {
+    fake.reads++;
+    return route.fulfill(fake.answer ? { json: fake.answer } : { status: 500, json: { error: 'internal error' } });
+  });
+  return fake;
+};
+
+await scenario('the card OANDA prices names each state and the markets, and reads again every 30 seconds', 390, async ({ stack, open, context }) => {
+  const fake = await prepareOanda(context, { state: 'unknown', checkedAt: null });
+  const page = await open('/settings#providers');
+  const card = oandaOf(page);
+  await shows(card, 'OANDA prices were not checked yet.');
+  await shows(card, 'OANDA has 18 markets.');
+  for (const [change, text] of [
+    [{}, OANDA_WORKS],
+    [{ state: 'fault', failing: [WTI] }, OANDA_FAILS],
+    [{ state: 'fault', stale: [WTI] }, 'At 14:05, the prices of WTI M1 were late.'],
+    [{ state: 'fault', failing: [WTI], stale: GOLD }, `${OANDA_FAILS} At 14:05, the prices of Gold M5, Gold H1 were late.`],
+    [{ state: 'unknown', failing: [WTI] }, 'The last check ended at 14:05. No newer one has ended.'],
+    [{ state: 'unknown', checkedAt: '2026-12-30T14:05:06Z' }, 'The last check ended at 14:05 on Dec 30. No newer one has ended.'],
+  ]) {
+    fake.answer = { ...OANDA_OK, ...change };
+    await page.clock.fastForward(31_000); // jumps over the 30 s interval
+    await shows(card, text);
+    await shows(card, 'OANDA has 18 markets.');
+  }
+  fake.answer = { ...OANDA_OK, markets: 1 };
+  await page.clock.fastForward(31_000);
+  await shows(card, 'OANDA has 1 market.');
+
+  // the answer of the real api, whose first sweep can end at any time
+  const answer = await (await fetch(`${stack.url}/sources/oanda`)).json();
+  assert.ok(answer.markets > 3, `the api counts ${answer.markets} markets`);
+  fake.answer = answer;
+  await page.clock.fastForward(31_000);
+  await shows(card, `OANDA has ${answer.markets} markets.`);
+}, GO_SETTINGS, IN_UTC);
+
+await scenario('after a failed read, the card OANDA prices shows no old state', 390, async ({ open, context }) => {
+  const fake = await prepareOanda(context);
+  const page = await open('/settings#providers');
+  const card = oandaOf(page);
+  await shows(card, OANDA_WORKS);
+  fake.answer = undefined;
+  await page.clock.fastForward(31_000);
+  await shows(card, OANDA_LOST);
+  await lacks(card, 'No problem was found');
+  await lacks(card, 'OANDA has');
+  fake.answer = OANDA_OK;
+  await page.clock.fastForward(31_000);
+  await shows(card, OANDA_WORKS);
+
+  // a hidden tab asks nothing, and the return asks at once
+  const turn = (to) => page.evaluate((state) => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state }); document.dispatchEvent(new Event('visibilitychange')); }, to);
+  await turn('hidden');
+  const { reads } = fake;
+  await page.clock.fastForward(31_000);
+  await page.clock.fastForward(31_000);
+  assert.equal(fake.reads, reads, 'a hidden tab reads the state');
+  fake.answer = { ...OANDA_OK, state: 'fault', failing: [WTI] };
+  await turn('visible');
+  await shows(card, OANDA_FAILS);
+
+  // an answer that comes after a newer one changes nothing
+  const late = Promise.withResolvers();
+  await context.route('**/api/v1/sources/oanda', async (route) => { await late.promise; await route.fulfill({ json: OANDA_OK }); }, { times: 1 });
+  const asked = page.waitForRequest('**/api/v1/sources/oanda');
+  await turn('visible');
+  const old = page.waitForResponse('**/api/v1/sources/oanda');
+  await asked;
+  fake.answer = undefined;
+  await turn('visible');
+  await shows(card, OANDA_LOST);
+  await old;
+  const oldEnds = page.waitForResponse('**/api/v1/sources/oanda');
+  late.resolve();
+  await (await oldEnds).finished();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await shows(card, OANDA_LOST);
+}, GO_SETTINGS, IN_UTC);
+
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
+  await scenario(`the card OANDA prices is readable at a height of ${height} px`, width, async ({ open, context }) => {
+    const fake = await prepareOanda(context);
+    const page = await open('/settings#providers');
+    await page.setViewportSize({ width, height });
+    const card = oandaOf(page);
+    for (const [part, change, text] of [
+      ['ok', {}, OANDA_WORKS],
+      ['fault', { state: 'fault', failing: [WTI], stale: GOLD }, `${OANDA_FAILS} At 14:05, the prices of Gold M5, Gold H1 were late.`],
+      ['unknown', { state: 'unknown', checkedAt: null }, 'OANDA prices were not checked yet.'],
+      ['lost', null, OANDA_LOST],
+    ]) {
+      fake.answer = change && { ...OANDA_OK, ...change };
+      await page.reload();
+      await shows(card, text);
+      await card.scrollIntoViewIfNeeded();
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await fits(page);
+        await page.screenshot({ path: join(OUT, `settings-oanda-${part}-${width}-${colorScheme}.png`) });
+      }
+      assert.ok((await card.boundingBox()).height <= height, 'the card is higher than the screen');
+    }
+  }, GO_SETTINGS, IN_UTC);
 }
 
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [320, 568]]) {
