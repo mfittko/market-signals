@@ -526,6 +526,25 @@ func TestARuleThatExpiresAfterTheCardIsStillDeletedOrChanged(t *testing.T) {
 	}
 }
 
+func TestARuleForAMarketWithoutBarsGetsNoCard(t *testing.T) {
+	a := newCardServer(t)
+	id := a.rule("ALP/SPY") // a rule of an older store
+	before := a.tables()
+	for name, call := range map[string]string{
+		"create": toolCalls("draft_alert_rule", `{"instrument":"ALP/SPY","timeframe":"M5","conditions":[`+closeBelow+`]}`),
+		"change": toolCalls("draft_alert_rule", fmt.Sprintf(`{"rule":%d,"conditions":[%s]}`, id, closeBelow)),
+	} {
+		if events, _ := a.cards(call); len(events) != 0 || len(a.results) != 1 || !strings.Contains(a.results[0], errNoAlerts.Error()) {
+			t.Errorf("%s: cards %v, the model got %q", name, events, a.results)
+		}
+		a.unchanged(name, before)
+	}
+	_, click := a.card(toolCalls("run_action", fmt.Sprintf(`{"action":"delete_alert_rule","rule":%d}`, id)))
+	if code, body := confirm(a.Server, click); code != 200 {
+		t.Error(code, body)
+	}
+}
+
 func TestAChangeTakesEachValueOfTheCall(t *testing.T) {
 	a := newCardServer(t)
 	at := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)

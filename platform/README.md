@@ -1083,8 +1083,9 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
   copilot. A pair or a bot that an older store still holds starts no cycle, and it can be removed or switched
   off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
   while an older store still watches such a market. The api adds no agent there and starts no run, also for a demo snapshot
-  or an engine event. `POST /api/v1/predict` answers 400 with the same text. An alert rule can be created, but it never
-  fires, and its draft says that the pair is not watched. A chart and a price stay possible.
+  or an engine event. `POST /api/v1/predict` answers 400 with the same text. An alert rule there would
+  never fire, so `POST` and `PUT /api/v1/alert-rules` answer 400, and the copilot shows no card for such a rule. A stored
+  rule can still be listed, muted and deleted. A chart and a price stay possible.
 - The `feed` of a bot decision is the source of its instrument.
 
 The rules below hold only for new sources. The requests, bars, prices and waits of `oanda` do not change.

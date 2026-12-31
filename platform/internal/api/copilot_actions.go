@@ -334,7 +334,7 @@ func (s *Server) draftAlertRule(ctx context.Context, tx *sql.Tx, args map[string
 	if err != nil {
 		return c, err
 	}
-	rule, err := domain.ParseRule(raw)
+	rule, err := parseRule(raw)
 	if err != nil {
 		return c, chat.Refuse("%w", err)
 	}

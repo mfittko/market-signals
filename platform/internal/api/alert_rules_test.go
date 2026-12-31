@@ -147,6 +147,36 @@ func TestRuleWritesRefuseInvalidInput(t *testing.T) {
 	}
 }
 
+// A rule of an older store can still be listed, muted and deleted.
+func TestARuleForAMarketWithoutBarsIsRefused(t *testing.T) {
+	a := newRuleAPI(t)
+	id := a.create(a.body("WTICO/USD", ruleDay, ""))
+	if _, err := a.db.Exec(`UPDATE alert_rules SET instrument='ALP/SPY'`); err != nil {
+		t.Fatal(err)
+	}
+	before := a.rows()
+	a.now = a.now.Add(time.Minute) // a stored write would now change evaluated_to
+	const want = "Alerts for this market are not available yet, because the program does not store its bars. Choose another market."
+	for _, instrument := range []string{"ALP/SPY", "ALA/SPY"} {
+		for method, suffix := range map[string]string{"POST": "", "PUT": id} {
+			if out := a.send(method, suffix, a.body(instrument, ruleDay, ""), 400); out["error"] != want {
+				t.Errorf("%s %s: %v", method, instrument, out)
+			}
+		}
+	}
+	if got := a.rows(); got != before {
+		t.Errorf("a refused write changed the rows to %s", got)
+	}
+	a.send("PATCH", id, `{"muted":true}`, 200)
+	if list := a.list(); len(list) != 1 || list[0]["instrument"] != "ALP/SPY" || list[0]["state"] != "muted" {
+		t.Errorf("rules %v", list)
+	}
+	a.send("DELETE", id, "", 200)
+	if list := a.list(); len(list) != 0 {
+		t.Errorf("rules %v", list)
+	}
+}
+
 func TestRuleBoundariesAndDefaultsAreStored(t *testing.T) {
 	a := newRuleAPI(t)
 	a.create(strings.Replace(a.body("WTICO/USD", 30*ruleDay, ""), closeBelow, `{"kind":"rsi","comparator":"<=","threshold":0}`, 1))
