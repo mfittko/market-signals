@@ -47,7 +47,7 @@ const snapshotTooLargeHint = "the snapshot, alone or with the agent's strategy p
 type Config struct {
 	WorkerToken string
 	IngestToken string
-	// OperatorToken guards the operator routes (bot model calls, paper halt and balance resets, the Alpaca key). Empty disables them.
+	// OperatorToken guards the operator routes (bot model calls, paper halt and balance resets, the Alpaca key and test order). Empty disables them.
 	OperatorToken  string
 	STTBin         string            // absolute path to the local transcription wrapper, set only at startup
 	Feeds          *marketdata.Feeds // the price sources of the charts and the live price; nil means none
@@ -306,6 +306,7 @@ func (s *Server) routes() {
 	m.Handle("PUT /api/v1/operator/bot-model-calls", s.bearer(s.cfg.OperatorToken, s.putBotModelCalls))
 	m.Handle("PUT /api/v1/operator/alpaca/key", s.bearer(s.cfg.OperatorToken, s.putAlpacaKey))
 	m.Handle("DELETE /api/v1/operator/alpaca/key", s.bearer(s.cfg.OperatorToken, s.deleteAlpacaKey))
+	m.Handle("POST /api/v1/operator/alpaca/test-order", s.bearer(s.cfg.OperatorToken, s.postAlpacaTestOrder))
 	m.Handle("POST /api/v1/operator/paper/reset-halt", s.bearer(s.cfg.OperatorToken, s.resetHalt))
 	m.Handle("POST /api/v1/operator/paper/reset-balance", s.bearer(s.cfg.OperatorToken, s.resetBalance))
 	m.HandleFunc("GET /api/v1/stream", s.stream)

@@ -55,7 +55,7 @@ test('each path gives the page name and the id that the api accepts', () => {
     ['/strategies', 'x'.repeat(64), 'strategies', 'x'.repeat(64), `Strategies, ${'x'.repeat(64)}`],
     // the api refuses these names and numbers, so the page counts without them
     ...['trend/2', 'Müller', 'ends with a space ', 'x'.repeat(65)].map((name) => ['/strategies', name, 'strategies', undefined, 'Strategies']),
-    ...['/runs/0', '/runs/007', '/runs/x', '/runs/9223372036854775808', '/nowhere', '/constructor'].map((p) => [p, undefined, 'catalogue', undefined, 'This page']),
+    ...['/runs/0', '/runs/007', '/runs/x', '/runs/9223372036854775808', '/portfolio/alpaca', '/nowhere', '/constructor'].map((p) => [p, undefined, 'catalogue', undefined, 'This page']),
   ]) {
     const got = copilotPage(path, strategy);
     assert.deepEqual([got.page, got.id, got.title], [page, id, title], path);

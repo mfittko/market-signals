@@ -245,6 +245,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
 | A stored Alpaca order is placed once, also after a crash at any point, a late arrival or a restore | `alpaca/send_test.go` `TestACrashNeverDoublesOrLosesTheOrder`, `TestAnOrderThatArrivesLateIsNotDoubled`, `TestOneAccountGetsOneTestOrder` |
 | No Alpaca order leaves during a stop or a difference, after an incomplete round, for another or a blocked account, after a disconnect or after its last time | `alpaca/send_test.go` `TestAnOrderWaitsForEachCondition`, `TestAChangeDirectlyBeforeTheOrderStopsIt`, `TestNoOrderLeavesWhileTheDifferenceChanges`, `TestNoOrderLeavesForAnotherAccount`, `TestAnOrderDoesNotLeaveAfterItsLastTime` |
+| The route of the Alpaca test order stores nothing without the operator token, without a connected account or during a stop, and no field of a request changes the order | `api/alpaca_test.go` `TestTheTestOrderNeedsATokenAnAccountAndNoStop`, `TestNoRequestChangesTheTestOrder` |
 | A failed ledger operation writes nothing | `ledger/ledger_test.go` `TestInjectedErrorLeavesLedgerUnchanged` |
 | A repeated ledger idempotency key books nothing twice; a key reused for another position is refused | `ledger/ledger_test.go` `TestSameKeyBooksOnce`, `TestKeyBoundToTarget` |
 | A second close of a position is refused by the UNIQUE key and leaves one trade | `ledger/ledger_test.go` `TestSecondCloseRefusedByUniqueKey` |
@@ -439,8 +440,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
 ## Alpaca test account
 
 The console can connect one test account of Alpaca, which holds test money only. While an account is connected, the api
-[watches it](#watch-of-the-alpaca-account). The api can also [place one test order](#test-order-at-alpaca), but no route or
-button can store this order yet. Without a connected account, the watch loop sends no request to Alpaca.
+[watches it](#watch-of-the-alpaca-account). The [page of the account](#page-of-the-alpaca-account) shows it and sends
+[one test order](#test-order-at-alpaca) after your confirmation. Without a connected account, the watch loop sends no
+request to Alpaca.
 
 To connect the account:
 
@@ -475,6 +477,7 @@ Limits of the test account:
 | `PUT /api/v1/operator/alpaca/key` with `keyId` and `secret` | The `account` with `id`, `number`, `status`, `currency` and `value`. A value that Alpaca did not give is empty. |
 | The same route with `accountId` | Stores the connection and answers `revision` and `changed` |
 | `DELETE /api/v1/operator/alpaca/key` | Removes the connection and answers `revision` and `changed`. Without a connection, `changed` is empty. |
+| `POST /api/v1/operator/alpaca/test-order` | Stores the [test order](#test-order-at-alpaca) and answers `ok`. It reads neither a body nor a query. A repeated request while the order is `waiting` or `known` gives the same answer and changes nothing. The route itself sends no request to Alpaca. |
 
 The operator routes need the operator token. A refused request stores nothing:
 
@@ -486,6 +489,24 @@ The operator routes need the operator token. A refused request stores nothing:
 | Alpaca gave no usable answer within 10 seconds | 502 `alpaca_unreachable` | Try again later. |
 | The key now belongs to another account | 409 `alpaca_account_changed` | Check the key again. |
 | An account is connected already | 409 `alpaca_connected` | Disconnect first. |
+| Test order without a connected account | 409 `alpaca_not_connected` | Connect a test account in Settings first. |
+| Test order during a stop | 409 `alpaca_stopped` | Look at both sides, disconnect, and connect a new test account. |
+
+### Page of the Alpaca account
+
+The console shows the account at `/portfolio/alpaca`. While an account is connected, the Portfolio page links to it, and
+the link names an open stop. The page reads only `GET /api/v1/alpaca`, every 5 seconds while its tab is visible. It shows
+the value, the cash, the positions, the test order, the time of the last complete round, the reason of a failed round, and
+an open stop with both sides and its recovery. The copilot sees no data of this page.
+
+"Send test order" opens a dialog that names the order and the end of the account number and asks for the operator token.
+Only "Send order" in this dialog stores the order. The console sends the token once and does not keep it. The button is
+missing during a stop and while the order is `waiting` or `known`. After a lost answer, the order may be stored, so look at
+the state on the page.
+
+Alpaca keeps a market order that arrives outside the trading hours until the next opening. The status `accepted` is then
+no fault. Outside Monday to Friday, 9:30 to 16:00 in New York, the page shows such an order as "Accepted. Waits for the
+next session." The page knows no holidays, so on a holiday it can show only the status.
 
 ### Watch of the Alpaca account
 
@@ -541,11 +562,42 @@ A stop and a failed round do not appear in health.
 
 ### Test order at Alpaca
 
-The order is fixed in the code: buy 1 share of `SPY`, market order, valid for the day. No route or button can store it yet.
-The watch loop is its only sender (`internal/alpaca/send.go`). The order changes nothing in the own paper book.
+The order is fixed in the code: buy 1 share of `SPY`, market order, valid for the day. The
+[page of the account](#page-of-the-alpaca-account) stores it, and the watch loop is its only sender
+(`internal/alpaca/send.go`). The order changes nothing in the own paper book.
 
 The ID of the order is a hash over the `id` of the account. So an account gets one test order, also after a restore, and a
 repeated try uses the same ID.
+
+It is not known yet whether Alpaca refuses a second order with the same `client_order_id`. The program itself never sends
+a second order while Alpaca shows the first one. The owner tries this once by hand with the command below, and only after
+the page shows the first test order as filled. If Alpaca accepts the second order, it buys another share with test money.
+The account then differs from our record and stops.
+
+The command runs in bash and zsh. It asks for the key ID and the secret and does not show them. They go to `curl` over
+standard input, so they are not in the shell history, the process list or the output. The command takes the ID of the
+first order from the order list of the test account and sends nothing without it. Paste the whole block:
+
+```bash
+(
+  printf 'Key ID: '; read -rs key; echo
+  printf 'Secret: '; read -rs secret; echo
+  alpaca() {
+    printf 'header = "APCA-API-KEY-ID: %s"\nheader = "APCA-API-SECRET-KEY: %s"\n' "$key" "$secret" |
+      curl -q -sS --max-time 10 -K - "$@"
+  }
+  orders='https://paper-api.alpaca.markets/v2/orders'
+  id=$(alpaca "$orders?status=all&symbols=SPY" | grep -Eo 'ms-[0-9a-f]{32}' | head -n 1)
+  if [ -z "$id" ]; then
+    echo 'No test order found, or Alpaca refused the key. No order was sent.'
+  else
+    alpaca -w '\nHTTP %{http_code}\n' -H 'Content-Type: application/json' "$orders" \
+      -d '{"symbol":"SPY","qty":"1","side":"buy","type":"market","time_in_force":"day","client_order_id":"'"$id"'"}'
+  fi
+)
+```
+
+It prints the answer of Alpaca and the HTTP code.
 
 | `state` | Meaning |
 |---|---|
@@ -1107,7 +1159,7 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
   leaves out a loopback link. The bot pause notice links to `/settings#bots`. The drawdown halt notice
   and the notice of the stop at equity 0 or lower link to `/portfolio`. When `consoleUrl` cannot be read, all three use
   the default address, so the pause and each halt still take effect. The notice of an Alpaca stop links to
-  `/portfolio/alpaca`. The console does not have this page yet.
+  `/portfolio/alpaca`.
 - `/api/v1/health` lists `filter_failing` in `degraded` when the LLM filter failed for
   every judged flip at the newest three bar close times of all pairs. Flips that close together count once, so one
   short outage does not raise it. Failed flips from an import of a Node database count too, so the condition can

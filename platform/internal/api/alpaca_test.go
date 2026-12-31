@@ -21,6 +21,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alpaca"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -482,6 +483,152 @@ func TestWithoutAnAlpacaAccountHealthStaysEqual(t *testing.T) {
 		end()
 		if after := readJSON(t, s, "/api/v1/health")["degraded"]; !reflect.DeepEqual(before, after) || f.calls != 0 || log.Len() != 0 {
 			t.Fatalf("health %v, then %v, %d requests, log %q", before, after, f.calls, log)
+		}
+	})
+}
+
+func sendTestOrder(s *Server, token, query, body string) *httptest.ResponseRecorder {
+	return send(s, "POST", "/api/v1/operator/alpaca/test-order"+query, body, "Authorization", "Bearer "+token)
+}
+
+// testOrder is the stored test order of the account, or nil.
+func testOrder(t *testing.T, d *sql.DB) *alpaca.Record {
+	t.Helper()
+	order, _, err := alpaca.Stored(t.Context(), d, alpacaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return order
+}
+
+func TestTheTestOrderNeedsATokenAnAccountAndNoStop(t *testing.T) {
+	d := testutil.DB(t)
+	s, f, _ := alpacaServer(d)
+	refused(t, "no account", d, sendTestOrder(s, "op", "", ""), "409 alpaca_not_connected", "Connect a test account in Settings first.", storedSettings(t, d))
+	if _, _, err := settings.Write(t.Context(), d, settings.FromOperator, alpacaValues(alpacaID, "TEST12345"), nil); err != nil {
+		t.Fatal(err)
+	}
+	before := storedSettings(t, d)
+	refused(t, "wrong token", d, sendTestOrder(s, "wrong", "", ""), "401", "unauthorized", before)
+	if _, err := d.Exec(`INSERT INTO alpaca_stops (account_id, started_at, difference) VALUES (?, '2026-01-05T15:31:00.000000Z', 'an invented difference')`, alpacaID); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, "stop", d, sendTestOrder(s, "op", "", ""), "409 alpaca_stopped", "Look at both sides, disconnect, and connect a new test account.", before)
+	if _, err := d.Exec(`ALTER TABLE alpaca_stops RENAME TO gone`); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, "unread stop", d, sendTestOrder(s, "op", "", ""), "500", "", before)
+	var rows int
+	if err := d.QueryRow(`SELECT count(*) FROM alpaca_orders`).Scan(&rows); err != nil || rows != 0 || f.calls != 0 {
+		t.Fatalf("%d orders stored, %d requests, %v", rows, f.calls, err)
+	}
+}
+
+func TestNoRequestChangesTheTestOrder(t *testing.T) {
+	const other = `{"symbol":"AAPL","side":"sell","qty":"100","type":"limit","id":"ms-other","account":"` + alpacaOther + `"}`
+	d := testutil.DB(t)
+	s, f, _ := alpacaServer(d)
+	if _, _, err := settings.Write(t.Context(), d, settings.FromOperator, alpacaValues(alpacaID, "TEST12345"), nil); err != nil {
+		t.Fatal(err)
+	}
+	settingsBefore := storedSettings(t, d)
+	store := func(query, body string) *alpaca.Record {
+		t.Helper()
+		if w := sendTestOrder(s, "op", query, body); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"ok":true}` {
+			t.Fatal(w.Code, w.Body)
+		}
+		return testOrder(t, d)
+	}
+	first := store("?symbol=AAPL&qty=100&side=sell", other)
+	if first == nil || first.Symbol != "SPY" || first.Side != "buy" || first.Qty != "1" || first.Type != "market" || first.TimeInForce != "day" ||
+		first.State != "waiting" || first.SentAt != nil || first.ID == "ms-other" {
+		t.Fatalf("stored %+v", first)
+	}
+	for _, state := range []string{"waiting", "known"} {
+		if _, err := d.Exec(`UPDATE alpaca_orders SET state = ?`, state); err != nil {
+			t.Fatal(err)
+		}
+		first.State = state
+		for _, body := range []string{"", other, `{"broken`} {
+			if again := store("", body); !reflect.DeepEqual(again, first) {
+				t.Errorf("%s with body %q: %+v, want %+v", state, body, again, first)
+			}
+		}
+	}
+	var rows int
+	if err := d.QueryRow(`SELECT count(*) FROM alpaca_orders`).Scan(&rows); err != nil || rows != 1 || f.calls != 0 {
+		t.Fatalf("%d orders stored, %d requests of the route, %v", rows, f.calls, err)
+	}
+	if got := storedSettings(t, d); !reflect.DeepEqual(got, settingsBefore) {
+		t.Fatalf("the route changed the settings: %v, want %v", got, settingsBefore)
+	}
+}
+
+func TestTheTestOrderGoesFromTheRouteToItsFill(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f, d, log := watchedAlpaca(t)
+		if _, err := d.Exec(`DELETE FROM alpaca_orders`); err != nil {
+			t.Fatal(err)
+		}
+		f.answer["/v2/orders"] = `[]`
+		var sent []map[string]any
+		// it accepts every order, and the next reads show the fill
+		s.alpacaNetwork = roundTrip(func(r *http.Request) (*http.Response, error) {
+			reply := func(status int, body string) (*http.Response, error) {
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}
+			if r.URL.Path == "/v2/orders:by_client_order_id" {
+				return reply(404, `{"code":40410000,"message":"order not found"}`)
+			}
+			if r.Method != http.MethodPost {
+				return f.RoundTrip(r)
+			}
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				return nil, err
+			}
+			sent = append(sent, body)
+			order := strings.Replace(alpacaOrder, "ms-invented", fmt.Sprint(body["client_order_id"]), 1)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.answer["/v2/orders"] = `[` + strings.NewReplacer(`"new"`, `"filled"`, `"filled_qty":"0"`, `"filled_qty":"1"`, `"filled_avg_price":null`, `"filled_avg_price":"512.123456789"`,
+				`"filled_at":null`, `"filled_at":"2026-01-05T15:30:01Z"`).Replace(order) + `]`
+			f.answer["/v2/positions"] = `[{"symbol":"SPY","side":"long","qty":"1"}]`
+			return reply(200, order)
+		})
+		end := runAlpaca(s)
+		defer end()
+		time.Sleep(time.Second)
+		for range 2 {
+			if w := sendTestOrder(s, "op", "", ""); w.Code != 200 {
+				t.Fatal(w.Code, w.Body)
+			}
+		}
+		if order, _ := readJSON(t, s, "/api/v1/alpaca")["order"].(map[string]any); order["state"] != "waiting" || order["sentAt"] != nil {
+			t.Fatalf("after the route: %v", order)
+		}
+		time.Sleep(15 * time.Second)
+		got := readJSON(t, s, "/api/v1/alpaca")
+		order, _ := got["order"].(map[string]any)
+		if order["sentAt"] == nil {
+			t.Fatalf("no time of sending: %v", order)
+		}
+		delete(order, "sentAt")
+		if want := map[string]any{"symbol": "SPY", "side": "buy", "qty": "1", "type": "market", "timeInForce": "day", "state": "known", "status": "filled",
+			"filledQty": "1", "averagePrice": "512.123456789", "filledAt": "2026-01-05T15:30:01Z", "reason": ""}; !reflect.DeepEqual(order, want) {
+			t.Errorf("order %v, want %v", order, want)
+		}
+		if want := []any{map[string]any{"symbol": "SPY", "side": "long", "qty": "1"}}; !reflect.DeepEqual(got["positions"], want) || got["stop"] != nil || got["failure"] != "" {
+			t.Errorf("after the fill: %v", got)
+		}
+		if w := sendTestOrder(s, "op", "", ""); w.Code != 200 {
+			t.Fatal(w.Code, w.Body)
+		}
+		time.Sleep(2 * time.Minute)
+		end()
+		want := map[string]any{"symbol": "SPY", "side": "buy", "qty": "1", "type": "market", "time_in_force": "day", "client_order_id": testOrder(t, d).ID}
+		if len(sent) != 1 || !reflect.DeepEqual(sent[0], want) || log.Len() != 0 {
+			t.Errorf("sent %v, want one %v, log %q", sent, want, log)
 		}
 	})
 }

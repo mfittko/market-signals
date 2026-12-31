@@ -56,9 +56,10 @@ export function operatorWrite(path: string, method: 'PUT' | 'DELETE', token: str
   });
 }
 
-// Sorts a failed operatorWrite: a refused token, or the text of the api. Without a text, the answer was lost, and the
+// Sorts a failed operator request: a refused token, or the text of the api. Without a text, the answer was lost, and the
 // message then comes from the browser and can hold the token.
 export const operatorFailure = ({ status, code, message, body }: ApiError) => ({ badToken: status === 401 && !code, text: body?.error ? message : undefined });
+export const BAD_TOKEN = 'The api did not accept the operator token. The token is wrong, or MS_OPERATOR_TOKEN is not set.';
 
 // Stores the switch for the paid decisions of the paper bots and returns the stored state.
 export async function putPaidDecisions(on: boolean, token: string): Promise<boolean> {

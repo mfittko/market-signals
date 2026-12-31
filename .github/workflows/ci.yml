@@ -199,7 +199,7 @@ jobs:
     # Only a test database file (/tmp/ms-console-e2e.db), test ports (API 18080, console 13000) and test
     # tokens. No provider key or notification token is set: the smoke and workflow tests stub the market data
     # routes in the browser, and the swing and evaluation tests stub only their own routes. One case of the swing test
-    # also stubs an empty /desk answer. The settings test starts its own api on a free port, with a temporary database.
+    # also stubs an empty /desk answer. The Alpaca test stubs every Alpaca route. The settings test starts its own api on a free port, with a temporary database.
     # The login test does the same and also starts its own console.
     runs-on: ubuntu-latest
     # green runs take 7 to 9 min; the limit leaves room for two stopped tries of the WebKit install
@@ -297,6 +297,10 @@ jobs:
           E2E_OUT: ${{ runner.temp }}/console-e2e
       - name: Evaluation page and paper scorecard (WebKit)
         run: pnpm e2e:evaluation
+      - name: Alpaca test account page (WebKit)
+        run: pnpm e2e:alpaca
+        env:
+          E2E_OUT: ${{ runner.temp }}/console-e2e
       - name: Settings and paper bot saves (WebKit)
         run: pnpm e2e:settings
         env:

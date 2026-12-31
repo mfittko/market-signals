@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/alpaca"
 	"github.com/mfittko/market-signals/platform/internal/db"
@@ -120,6 +121,41 @@ func (s *Server) putAlpacaKey(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revision": snap.Revision, "changed": changed})
+	}
+}
+
+// postAlpacaTestOrder stores the fixed test order of the connected account, and the loop sends it. It reads neither the
+// body nor the query, so no request can change the order.
+func (s *Server) postAlpacaTestOrder(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var code, text string
+	err := db.Write(ctx, s.st.DB, func(tx *sql.Tx) error {
+		snap, err := settings.Load(ctx, tx)
+		if err != nil {
+			return err
+		}
+		account := alpaca.Connected(snap.Values).Account
+		if account == "" {
+			code, text = "alpaca_not_connected", "No test account is connected. Connect a test account in Settings first."
+			return nil
+		}
+		_, stop, err := alpaca.Stored(ctx, tx, account)
+		if err != nil {
+			return err
+		}
+		if stop != nil {
+			code, text = "alpaca_stopped", "No order leaves during a stop. "+alpaca.StopRecovery
+			return nil
+		}
+		return alpaca.StoreTestOrder(ctx, tx, account, time.Now())
+	})
+	switch {
+	case err != nil:
+		s.fail500(w, err)
+	case code != "":
+		writeJSON(w, http.StatusConflict, map[string]any{"error": text, "code": code})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}
 }
 
