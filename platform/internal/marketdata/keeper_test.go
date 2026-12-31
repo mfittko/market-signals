@@ -148,7 +148,7 @@ func newKeeper(t *testing.T, st *fakeStore, clock *time.Time, answer func(url.Va
 	}))
 	t.Cleanup(srv.Close)
 	var log bytes.Buffer
-	return &Keeper{Store: st, Client: srv.Client(), BaseURL: srv.URL, Log: slog.New(slog.NewTextHandler(&log, nil)),
+	return &Keeper{Store: st, Feeds: NewFeeds(nil, Oanda{Client: srv.Client(), CandlesURL: srv.URL}), Log: slog.New(slog.NewTextHandler(&log, nil)),
 		Now: func() time.Time { return *clock }, Pause: time.Nanosecond}, p, &log
 }
 
