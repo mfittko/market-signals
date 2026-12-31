@@ -11,7 +11,7 @@ run="ms758-check-$$-$RANDOM"
 names=(no-login empty-login news no-db empty-db no-folder api api-2 api-3 api-4 api-5 api-6 api-7 api-new worker console
   backup backup-2 backup-3 backup-4 backup-killed touch
   restore-new restore-busy restore-unmarked restore-unmarked-2 restore-again restore-killed
-  recovery recovery-busy recovery-killed)
+  recovery recovery-no-db recovery-busy recovery-killed)
 api=http://127.0.0.1:8080 console=http://127.0.0.1:3000
 
 password="check-only-password-$RANDOM"
@@ -163,6 +163,7 @@ stop() {
 
 # These containers share no volume with the copy, so they run beside it.
 start no-db --network none "$image" backup
+start recovery-no-db --network none "$image" recovery-code check
 start empty-db --network none --entrypoint sh "$image" -c \
   ': >/app/platform/.dev/ms.db && exec /app/platform/deploy/entry.sh backup'
 start no-login --network none -e MS_WORKER_TOKEN -e MS_INGEST_TOKEN "$image" api
@@ -221,6 +222,9 @@ for name in no-db empty-db; do
   [ -z "$(docker diff "$run-$name" | grep -F /backup/ || true)" ] || die "$name left a backup folder"
   echo "ok   the backup counts no copy without a database: $name"
 done
+ended recovery-no-db 1 "start this version once, then create the recovery code again"
+[ -z "$(docker diff "$run-recovery-no-db" | grep -F ms.db || true)" ] || die "the refused command created a file"
+echo "ok   the recovery code needs a database and creates none"
 
 for name in no-login empty-login; do
   ended "$name" 1 "set MS_LOGIN=<name>:<password>"
@@ -251,8 +255,9 @@ expect "a new api finds the paper account after a crash" '.status == 200 and .bo
   "$(http api-3 GET "$api/api/v1/portfolio")"
 
 ended restore-new 0 "restored."
-code_new="$(docker run --rm --pull never --name "$run-recovery" --network none -v "$run-db-new:/app/platform/.dev" \
-  "$image" recovery-code check)" || die "the command does not work without an api"
+start recovery --network none -v "$run-db-new:/app/platform/.dev" --entrypoint sleep "$image" 900
+code_new="$(docker exec "$run-recovery" /app/platform/deploy/entry.sh recovery-code check)" ||
+  die "the command does not work without an api"
 start_api api-new db-new
 
 before="$(http api-3 GET "$api/api/v1/settings")"

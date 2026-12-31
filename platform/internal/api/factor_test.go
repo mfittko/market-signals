@@ -285,9 +285,9 @@ func TestTenWrongCodesInADayStopFurtherCodes(t *testing.T) {
 	s := loginServer(t, st, testLogin, io.Discard)
 	at := func(s *Server, after time.Duration) { s.sessionNow = func() time.Time { return loginStart.Add(after) } }
 	n, cookie := setUp(t, s, command(t, s))
-	const wrong = "12345" // too short, so it never matches by chance
+	const wrong = "AAAABBBBCCCCDDDD" // the form of a recovery code, so it never matches a code of six digits by chance
 	for range 9 {
-		wantAnswer(t, "a wrong value", answer(tryLogin(s, "AAAABBBBCCCCDDDD")), loginFailed)
+		wantAnswer(t, "a wrong value", answer(tryLogin(s, wrong)), loginFailed)
 	}
 	wantAnswer(t, "a good login after nine wrong values", answer(tryLogin(s, codeAt(s, n.Secret, 0))), "200")
 

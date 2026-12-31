@@ -214,8 +214,9 @@ value is wrong.
 5. Enter the first code of the authenticator and press "Finish the setup". This browser is then logged in, and the old
    authenticator, the used recovery code and all other sessions stop working.
 
-Nothing changes before step 5. When the page closes earlier, log in with the same recovery code again. It shows the same key
-until the api restarts, and then a new key. When you lost the next recovery code, run the command and set up again.
+Steps 2 to 4 change nothing. When the page closes before step 5, log in with the same recovery code again. It shows the same
+key until the api restarts, and then a new key. After a restart, reload the page, log in with the recovery code again and
+replace the entry in the app. When you lost the next recovery code, run the command and set up again.
 
 - Lost phone: log in with your recovery code and set up the new phone. Without the recovery code, run the command first.
 - Stolen phone: run the command first. Then restart the api, which ends an open voice session. Then set up a new phone.
