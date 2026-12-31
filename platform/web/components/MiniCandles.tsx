@@ -31,7 +31,7 @@ export function MiniCandles({ slug, gran, near, height: H = 44, price = null }: 
     const pull = async () => {
       if (document.visibilityState !== 'visible') return;
       const hit = cache.get(key);
-      if (hit && Date.now() - hit.at < REFRESH - 1000) { setCs(hit.cs); return; } // another request brought it moments ago
+      if (hit && Date.now() - hit.at < REFRESH - 1000) { setCs(hit.cs); setOff(null); return; } // another request brought it moments ago
       const started = Date.now();
       try {
         const r = await api<{ candles: C[] }>(`/instruments/${slug}/live?granularity=${gran}&tile=1`);

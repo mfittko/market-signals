@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -330,12 +331,6 @@ func TestTheOandaRouteNamesTheSwitchAndWhatHoldsIt(t *testing.T) {
 	}
 	const holding = `"holding":[{"symbol":"XAU/USD","use":"Open paper position M5","recovery":"Wait until its stop or target closes it."}]`
 	check("with a position", `"offSince":null`, holding, `"alertRules":2`)
-	hs := httptest.NewServer(New(Config{}, queue.NewDB(d), slog.New(slog.DiscardHandler)).Handler())
-	defer hs.Close()
-	if code, out := call(t, "PATCH", hs.URL+"/api/v1/settings", "", `{"baseRevision":1,"oandaOff":true}`, nil); code != 409 || out["code"] != "prices_in_use" ||
-		out["error"] != "OANDA cannot be switched off now. XAU/USD, Open paper position M5: Wait until its stop or target closes it." || len(out["uses"].([]any)) != 1 {
-		t.Errorf("the refusal is %d %v", code, out)
-	}
 	if _, err := d.Exec(`UPDATE ledger_positions SET closed_at='2026-01-02T09:00:00.000000Z'`); err != nil {
 		t.Fatal(err)
 	}
@@ -347,6 +342,53 @@ func TestTheOandaRouteNamesTheSwitchAndWhatHoldsIt(t *testing.T) {
 	check("switched on, before a newer sweep", `"offSince":null`, `"state":"unknown"`, `"checkedAt":null`)
 	health.Store(marketdata.FeedSnapshot{At: time.Now().Add(time.Second)})
 	check("after a newer sweep", `"state":"ok"`)
+}
+
+func TestTheSettingsRouteRefusesTheSwitchWhileAPositionIsOpenOrABotIsOn(t *testing.T) {
+	const wait, botOff = "Wait until its stop or target closes it.", "Switch the bot off."
+	for name, c := range map[string]struct {
+		rows                  string
+		bot                   map[string]any
+		symbol, use, recovery string
+	}{
+		"a paper position": {`INSERT INTO ledger_positions (instrument,granularity,side,notional,units,entry_price,entry_time,leverage,margin,stop,last_mark,last_mark_at)
+			VALUES ('XAU/USD','M5','long',100,1,1,'2026-01-01T09:00:00.000000Z',20,5,0.5,1,'2026-01-01T09:00:00.000000Z')`, nil, "XAU/USD", "Open paper position M5", wait},
+		"an agent position": {`INSERT INTO agents (id,name,instrument,granularity,allowed_tools,runtime,enabled) VALUES ('a','Trend','XAU/USD','H1','[]','llm',0);
+			INSERT INTO sessions (agent_id) VALUES ('a');
+			INSERT INTO snapshots (idem_key,instrument,granularity,event,source,payload,digest) VALUES ('s','XAU/USD','H1','flip','engine','{}','d');
+			INSERT INTO runs (agent_id,session_id,snapshot_id,trigger) VALUES ('a',(SELECT id FROM sessions),1,'flip');
+			INSERT INTO shadow_positions (agent_id,run_id,instrument,granularity,side,notional,entry_price,entry_time,initial_stop,stop)
+				VALUES ('a',1,'XAU/USD','H1','long',100,1.5,'2026-01-01T09:00:00.000000Z',1,1)`, nil, "XAU/USD", "Open agent position H1", wait},
+		"a bot":      {"", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true}}}, "WTICO/USD", "Paper bot M5", botOff},
+		"a flat bot": {"", map[string]any{"enabled": true}, "WTICO/USD", "Paper bot M5", botOff},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := oandaInstruments(t)
+			if c.rows != "" {
+				if _, err := d.Exec(c.rows); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.bot != nil {
+				testutil.StoreSettings(t, d, map[string]any{"bot": c.bot})
+			}
+			before, err := settings.Load(t.Context(), d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hs := httptest.NewServer(New(Config{}, queue.NewDB(d), slog.New(slog.DiscardHandler)).Handler())
+			defer hs.Close()
+			code, out := call(t, "PATCH", hs.URL+"/api/v1/settings", "", fmt.Sprintf(`{"baseRevision":%d,"oandaOff":true}`, before.Revision), nil)
+			uses := []any{map[string]any{"symbol": c.symbol, "use": c.use, "recovery": c.recovery}}
+			if code != 409 || out["code"] != "prices_in_use" || !reflect.DeepEqual(out["uses"], uses) ||
+				out["error"] != "OANDA cannot be switched off now. "+c.symbol+", "+c.use+": "+c.recovery {
+				t.Errorf("the refusal is %d %v", code, out)
+			}
+			if after, err := settings.Load(t.Context(), d); err != nil || !reflect.DeepEqual(after, before) {
+				t.Errorf("a refused switch changed the store: %+v, %v", after, err)
+			}
+		})
+	}
 }
 
 func TestHealthNamesNoFaultOfAnOandaThatIsSwitchedOff(t *testing.T) {

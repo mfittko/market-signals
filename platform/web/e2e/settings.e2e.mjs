@@ -3417,6 +3417,40 @@ await scenario('the operator switches OANDA off after a dialog and on again with
   assert.equal(await stored(), false, 'the time of the switch needs a stored value');
 }, BOTS_OFF, IN_UTC);
 
+await scenario('the open dialog of the OANDA switch stays while the state cannot be read', 390, async ({ open, context }) => {
+  const fake = await prepareOanda(context);
+  const page = await open('/settings#providers');
+  const card = oandaOf(page), dialog = offDialog(page);
+  await turnOf(page, 'Switch off').click();
+  await dialog.waitFor();
+  const { reads } = fake;
+  fake.answer = undefined;
+  await page.clock.fastForward(31_000);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(fake.reads, reads, 'the card reads the state behind the dialog');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.clock.fastForward(31_000);
+  await shows(card, OANDA_LOST);
+}, GO_SETTINGS, IN_UTC);
+
+await scenario('a tile that shows fresh candles again no longer says that OANDA is off', 390, async ({ context }) => {
+  const fund = { open: true };
+  await prepareFund(context, fund);
+  await prepareDesk(context, [{ ...FUNDS[2], slug: 'smoke-test' }]);
+  const page = await context.newPage();
+  await page.clock.install();
+  await page.goto(BASE);
+  await showAll(page);
+  await page.getByRole('img', { name: /^M5 candles, last / }).waitFor();
+  await context.route('**/api/v1/instruments/smoke-test/live?granularity=M15&*', refuses(503, 'prices_off', OFF_TEXT.slice(0, -1)));
+  await resolution(page).selectOption('M15');
+  await shows(page.locator('.tile'), OFF_TEXT);
+  await resolution(page).selectOption('M5');
+  await page.getByRole('img', { name: /^M5 candles, last / }).waitFor();
+  assert.equal(fund.asked.filter((g) => g === 'M5').length, 1, 'the tile asked again, so this check proves nothing');
+});
+
 const HOLDING = [{ symbol: 'WTICO/USD', use: 'Open paper position M5', recovery: WAIT }, { symbol: 'WTICO/USD', use: 'Paper bot M5', recovery: 'Switch the bot off.' }];
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
   await scenario(`the switch of OANDA is readable at a height of ${height} px`, width, async ({ open, context }) => {

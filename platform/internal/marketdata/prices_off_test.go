@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -138,6 +139,33 @@ func TestAnInstrumentHiddenDuringASweepIsNeitherFailingNorStale(t *testing.T) {
 		got := k.Health.Load()
 		if slices.Contains(got.Failing, hidden+"|M5") || len(got.Failing) != 2 || len(got.Stale) != 0 {
 			t.Errorf("%s hidden during the sweep: %+v", hidden, got)
+		}
+	}
+}
+
+func TestTheEndOfASweepReadsTheChoiceOncePerInstrumentAndKeepsNothingOfACancelledRead(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		clock, answered, reads := now, 0, 0 // reads: those after the last answer
+		k, _, _ := newKeeper(t, newStore(map[string]any{"watchers": "XAU/USD|M5,XAU/USD|H1"}), &clock, func(url.Values) (int, string) {
+			answered++
+			return http.StatusInternalServerError, ""
+		})
+		d := testutil.RowDB(func(q string, _ []driver.NamedValue) []driver.Value {
+			if answered == 2 && strings.Contains(q, "FROM settings") {
+				reads++
+				if cancelled {
+					cancel()
+				}
+			}
+			return nil
+		})
+		defer d.Close()
+		k.Feeds.db, k.Health = d, &FeedHealth{}
+		err := k.Tick(ctx)
+		if got := k.Health.Load(); reads != 1 || cancelled != errors.Is(err, context.Canceled) || cancelled != (got == nil) || got != nil && len(got.Failing) != 2 {
+			t.Errorf("cancelled %v: %d reads, %v, %+v", cancelled, reads, err, got)
 		}
 	}
 }

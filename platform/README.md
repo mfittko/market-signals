@@ -1321,7 +1321,8 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 
 The box "OANDA prices" under **Settings → Providers** says how the last check of the prices ended, when it ended and how many
 instruments OANDA has. A check is one sweep of the [candle keeper](#candle-keeper). The box reads its state every 30 seconds
-while the tab of the browser is visible, and at once when you return to the tab. After a failed read it shows "State unknown".
+while the tab of the browser is visible, and at once when you return to the tab. While its dialog "Switch OANDA off?" is open,
+it reads nothing. After a failed read it shows "State unknown".
 
 | Route | Answer |
 |---|---|
@@ -1472,6 +1473,7 @@ store read fails) gets the stale-store error
   shadow position. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
   `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers`, `instrument`, `granularity`
   and `bot.bots` from the Go settings store on each sweep, so a console change reaches it at the next sweep.
+  A pair whose prices are off gets no request, see [Prices that are off](#prices-that-are-off).
 - The rules for the seed, the tail, the gaps, the idle mark and `feed_age` below hold for the source `oanda`. A pair of
   another source follows its calendar, see [Price sources](#price-sources).
 - A combo with no stored bar seeds 500 bars. A combo whose newest bar opened more than 2 bars ago fetches the

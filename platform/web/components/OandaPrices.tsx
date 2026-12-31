@@ -74,7 +74,7 @@ export function OandaPrices({ reload }: { reload: () => Promise<boolean> }) {
       if (n === latest) setSource(next?.state ? next : null); // api() answers {} for a page of a proxy
     };
     void read();
-    const readVisible = () => { if (document.visibilityState === 'visible') void read(); };
+    const readVisible = () => { if (document.visibilityState === 'visible' && !card.current?.querySelector('dialog[open]')) void read(); }; // a failed read would remove the open dialog
     const id = setInterval(readVisible, READ_MS);
     document.addEventListener('visibilitychange', readVisible); // a returning tab shows the new state at once
     return () => { latest++; clearInterval(id); document.removeEventListener('visibilitychange', readVisible); };

@@ -145,15 +145,22 @@ func (k *Keeper) Tick(ctx context.Context) error {
 			stale = append(stale, combo)
 		}
 	}
+	// The operator can switch the prices of a combo off after its own step, so the instruments of the reported ones are read
+	// again, each one once, because a read can take a second.
+	allowed := map[string]error{}
+	off := func(combo string) bool {
+		inst, _, _ := strings.Cut(combo, "|")
+		err, ok := allowed[inst]
+		if !ok {
+			err = k.Feeds.Allowed(ctx, inst)
+			allowed[inst] = err
+		}
+		return k.left(combo, err)
+	}
+	failing, stale = slices.DeleteFunc(failing, off), slices.DeleteFunc(stale, off)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	// The operator can switch the prices of a combo off after its own step, so the reported ones are read again.
-	off := func(combo string) bool {
-		inst, _, _ := strings.Cut(combo, "|")
-		return k.left(combo, k.Feeds.Allowed(ctx, inst))
-	}
-	failing, stale = slices.DeleteFunc(failing, off), slices.DeleteFunc(stale, off)
 	k.Health.Store(FeedSnapshot{At: k.now(), Failing: failing, Stale: stale})
 	return nil
 }
