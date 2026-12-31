@@ -9,6 +9,7 @@ import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { AlertsCard, CardSave, DesignCard, FilterCard, GRANS, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
 import { AlpacaKey } from '@/components/AlpacaKey';
 import { AlpacaPrices } from '@/components/AlpacaPrices';
+import { OandaPrices } from '@/components/OandaPrices';
 import { SettingsTabs } from '@/components/SettingsTabs';
 
 type LlmSettings = {
@@ -61,6 +62,7 @@ export default function SettingsPage() {
         ['bots', <GoBotsCard bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} epoch={epoch} />],
         ['providers', <AlpacaKey changed={keyChanged} />],
         ['providers', <AlpacaPrices keyChange={keyChange} />],
+        ['providers', <OandaPrices />],
         ['alerts', <WatchersCard reload={reloadAll} />],
         ['theme', <DesignCard />],
         ['models', <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>],
