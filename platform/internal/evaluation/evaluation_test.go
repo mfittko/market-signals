@@ -318,11 +318,17 @@ func TestPaperJournal(t *testing.T) {
 // bookBar stores bar i, records decision p for it under the strategy version and books it with a spread of 1.
 func bookBar(t *testing.T, d *sql.DB, i int, price float64, version int, p domain.Decision) {
 	t.Helper()
+	bookPair(t, d, "X", "M5", i, price, version, p, 0)
+}
+
+// bookPair is bookBar for any pair, with a maximum of positions when maxPositions is not 0.
+func bookPair(t *testing.T, d *sql.DB, instrument, gran string, i int, price float64, version int, p domain.Decision, maxPositions int) {
+	t.Helper()
 	ctx, s := t.Context(), queue.NewDB(d)
 	testutil.StoreSettings(t, d, map[string]any{"watchers": "X|M5"})
-	exec(t, d, "INSERT INTO candles VALUES('X','M5',?1,?2,?2,?2,?2,0)", db.TS(bar(i)), price)
-	raw := fmt.Sprintf(`{"instrument":"X","granularity":"M5","event":"bar","envelopeVersion":1,"contextStatus":"missing","asOf":%q,"close":%v,
-		"engineStrategy":{"name":"A","dbVersion":%d,"version":"abcd1234"}}`, stamp(i), price, version)
+	exec(t, d, "INSERT INTO candles VALUES(?1,?2,?3,?4,?4,?4,?4,0)", instrument, gran, db.TS(bar(i)), price)
+	raw := fmt.Sprintf(`{"instrument":%q,"granularity":%q,"event":"bar","envelopeVersion":1,"contextStatus":"missing","asOf":%q,"close":%v,
+		"engineStrategy":{"name":"A","dbVersion":%d,"version":"abcd1234"}}`, instrument, gran, stamp(i), price, version)
 	in, err := queue.PreparePaperDecision([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +336,7 @@ func bookBar(t *testing.T, d *sql.DB, i int, price float64, version int, p domai
 	if _, err := s.RecordDecision(ctx, in.IdemKey, in.Payload, p); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BookPaperDecision(ctx, "X", "M5", bar(i), queue.PaperTerms{Leverage: 10, Spread: 1}); err != nil {
+	if err := s.BookPaperDecision(ctx, instrument, gran, bar(i), queue.PaperTerms{Leverage: 10, Spread: 1, MaxPositions: maxPositions}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -345,6 +351,121 @@ func seeded(t *testing.T) *sql.DB {
 }
 
 func near(got *float64, want float64) bool { return got != nil && math.Abs(*got-want) < 1e-9 }
+
+// auditSkips returns the JSON field skip of each entry, newest first. An entry without the field gives "none".
+func auditSkips(t *testing.T, d *sql.DB, instrument, gran string) []any {
+	t.Helper()
+	r, err := Read(t.Context(), d, instrument, gran, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(r.Audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	skips := []any{}
+	for _, e := range entries {
+		if e["action"] != "decision" {
+			t.Fatalf("want only decisions: %s", raw)
+		}
+		skip, ok := e["skip"]
+		if !ok {
+			skip = "none"
+		}
+		skips = append(skips, skip)
+	}
+	return skips
+}
+
+func TestARefusedDecisionShowsItsReason(t *testing.T) {
+	d := seeded(t)
+	long := domain.Decision{Action: "open", Side: "long", Notional: 100, Stop: 91}
+	wrongStop := domain.Decision{Action: "open", Side: "long", Notional: 100, Stop: 110}
+	closing := func(id int64) domain.Decision { return domain.Decision{Action: "close", PositionID: id} }
+	bookBar(t, d, 0, 100, 1, long)
+	bookPair(t, d, "X", "M5", 1, 100, 1, long, 1)
+	bookBar(t, d, 2, 100, 1, wrongStop)
+	bookBar(t, d, 3, 100, 1, closing(97))
+	// The same bar of another instrument and of another timeframe, each with its own skip.
+	bookPair(t, d, "Y", "M5", 3, 100, 1, closing(98), 0)
+	bookBar(t, d, 4, 100, 1, domain.Hold("wait"))
+	bookPair(t, d, "X", "M15", 3, 100, 1, closing(99), 0)
+	for _, c := range []struct {
+		instrument, gran string
+		want             []any
+	}{
+		{"X", "M5", []any{"none", "close target 97 is no position of the combo",
+			"stop and target must be on the loss and profit side of the price", "max 1 concurrent positions", "none"}},
+		{"Y", "M5", []any{"close target 98 is no position of the combo"}},
+		{"X", "M15", []any{"close target 99 is no position of the combo"}},
+	} {
+		if got := auditSkips(t, d, c.instrument, c.gran); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s %s: got %q, want %q", c.instrument, c.gran, got, c.want)
+		}
+	}
+}
+
+// refuse stores a decision of X M5 under key and a skip of it with the reason.
+func refuse(t *testing.T, d *sql.DB, key, reason string) {
+	t.Helper()
+	exec(t, d, `INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest) VALUES(?,'X','M5','bar','engine','{}','test')`, key)
+	exec(t, d, `INSERT INTO ledger_journal(at,action,context,idempotency_key)
+		SELECT ?,'decision',json_object('snapshotId',id,'proposal',json('{"action":"open"}')),idem_key FROM snapshots WHERE idem_key=?`, db.TS(start), key)
+	exec(t, d, "INSERT INTO ledger_journal(at,action,reason,idempotency_key) VALUES(?,'skip',?,?)", db.TS(start), reason, key+":open")
+}
+
+func TestSkipsTakeNoPlaceInTheEntries(t *testing.T) {
+	d := testutil.DB(t)
+	var want []any
+	for i := range 51 {
+		reason := fmt.Sprintf("reason %d", i)
+		refuse(t, d, fmt.Sprintf("key-%d", i), reason)
+		if i > 0 {
+			want = append([]any{reason}, want...)
+		}
+	}
+	if got := auditSkips(t, d, "X", "M5"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestSkipsTakeNoPlaceInTheWindow(t *testing.T) {
+	d := testutil.DB(t)
+	refuse(t, d, "key", "older")
+	exec(t, d, "INSERT INTO ledger_journal(at,action,reason,idempotency_key) VALUES(?,'skip','newest','key:skip')", db.TS(start))
+	exec(t, d, "INSERT INTO ledger_journal(at,action,reason) VALUES(?,'skip','without a key')", db.TS(start))
+	exec(t, d, `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<19999)
+		INSERT INTO ledger_journal(at,action,context) SELECT ?,'decision','{}' FROM seq`, db.TS(start))
+	if got := auditSkips(t, d, "X", "M5"); !reflect.DeepEqual(got, []any{"newest"}) {
+		t.Fatalf("decision in row 20000: %q", got)
+	}
+	exec(t, d, "INSERT INTO ledger_journal(at,action,context) VALUES(?,'decision','{}')", db.TS(start))
+	if got := auditSkips(t, d, "X", "M5"); len(got) != 0 {
+		t.Fatalf("decision in row 20001: %q", got)
+	}
+}
+
+func TestSkipsTakeNoPlaceInTheComparison(t *testing.T) {
+	d := testutil.DB(t)
+	exec(t, d, `INSERT INTO signals(instrument,granularity,time,kind,signal,price,verdict) VALUES('X','M5',?,'supertrend-flip','buy',100,'alert')`, db.TS(start))
+	for i := range 10 {
+		exec(t, d, `INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest) VALUES(?,'X','M5','flip','engine',?,'test')`, fmt.Sprint(i), fmt.Sprintf(`{"asOf":%q}`, stamp(0)))
+		exec(t, d, `INSERT INTO ledger_journal(at,action,context,idempotency_key) VALUES(?,'decision',json_object('snapshotId',?,'proposal',json('{"action":"open"}')),?)`, db.TS(start), i+1, fmt.Sprint(i))
+	}
+	want := &Gate{Checked: 10}
+	if got := report(t, d, 0).GateDisagreement; !reflect.DeepEqual(got, want) {
+		t.Fatalf("without skips: %+v", got)
+	}
+	exec(t, d, `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2000)
+		INSERT INTO ledger_journal(at,action,reason,idempotency_key) SELECT ?,'skip','test','other-'||i||':open' FROM seq`, db.TS(start))
+	if got := report(t, d, 0).GateDisagreement; !reflect.DeepEqual(got, want) {
+		t.Fatalf("with 2000 newer skips: %+v", got)
+	}
+}
 
 func TestScorecardFollowsTheDecisionThatOpened(t *testing.T) {
 	d := seeded(t)

@@ -1,0 +1,1 @@
+- Console: the card "Bot decisions" on the Evaluation page shows why the paper bot did not carry out a proposal, for example "Not carried out: max 3 concurrent positions". The reason comes from the ledger and stands in the entry of its decision (#883)
