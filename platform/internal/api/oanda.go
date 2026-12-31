@@ -9,7 +9,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
 
-// oandaSweepAge is the oldest sweep that still says how OANDA works, the same limit as in degradedConditions.
+// oandaSweepAge is the age above which a sweep is too old, for getOandaSource and for degradedConditions.
 const oandaSweepAge = 5 * time.Minute
 
 // getOandaSource answers the result of the candle keeper's newest sweep for the markets of OANDA. It sends no request to

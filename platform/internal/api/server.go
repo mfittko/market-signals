@@ -534,7 +534,7 @@ func degradedConditions(workers []queue.WorkerInfo, agents []queue.Agent, spentU
 		if len(feed.Failing) > 0 {
 			why = append(why, "the candle keeper could not fetch or store "+strings.Join(feed.Failing, ", "))
 		}
-		if feedAge > 5*time.Minute {
+		if feedAge > oandaSweepAge {
 			why = append(why, "the candle keeper has not finished a sweep for over 5 minutes")
 		}
 		if len(why) > 0 {
