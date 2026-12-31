@@ -74,7 +74,6 @@ func configureChat(cfg *api.Config, d *sql.DB, bin string, log *slog.Logger) {
 	claude := runtime.NewClaudeCode(bin, record, log)
 	gw := runtime.NewGateway(nil, log)
 	gw.Record = record
-	gw.HTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	cfg.ChatModel = func(ctx context.Context) (runtime.Chatter, error) {
 		selected, err := chatProvider(ctx, d, bin)
 		if err != nil {
