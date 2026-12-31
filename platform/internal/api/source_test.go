@@ -35,12 +35,15 @@ func (f *fundFeed) Bars(_ context.Context, in marketdata.Instrument, gran string
 	if err != nil || in.ProviderSymbol != "SPY" || in.Kind != "etf" {
 		return nil, io.ErrUnexpectedEOF
 	}
-	return closedBars(500, step, 20, testNow().Add(-step)), nil
+	return closedBars(500, step, 20, fundOpen.Add(-step)), nil
 }
+
+// fundOpen is a time in the session of a fund, and the start of a bar of each of its timeframes.
+var fundOpen = time.Date(2026, 12, 29, 17, 0, 0, 0, time.UTC)
 
 func (f *fundFeed) Quote(_ context.Context, in marketdata.Instrument) (marketdata.Price, error) {
 	f.calls.Add(1)
-	return marketdata.Price{OK: true, Instrument: in.ProviderSymbol, Mid: 500}, nil
+	return marketdata.Price{OK: true, Instrument: in.ProviderSymbol, Mid: 500, Time: fundOpen.Format(time.RFC3339)}, nil
 }
 
 func addInstrument(t *testing.T, d *sql.DB, in marketdata.Instrument) {
@@ -81,7 +84,7 @@ func TestEveryReaderAsksOnlyTheSourceOfTheInstrument(t *testing.T) {
 			if _, err := marketdata.Upsert(t.Context(), st.DB, c.symbol, "M5", closedBars(500, 5*time.Minute, 300, testNow().Add(-6*time.Minute))); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"watchers": c.symbol + "|H1"}, nil); err != nil {
+			if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"watchers": c.symbol + "|M30"}, nil); err != nil {
 				t.Fatal(err)
 			}
 			var oanda atomic.Int32
@@ -145,11 +148,15 @@ func TestEveryReaderAsksOnlyTheSourceOfTheInstrument(t *testing.T) {
 				}
 				feeds := marketdata.NewFeeds(st.DB, sources...)
 				oanda.Store(0)
-				read(New(Config{Feeds: feeds}, st, slog.New(slog.DiscardHandler)), feeds)
+				s := New(Config{Feeds: feeds}, st, slog.New(slog.DiscardHandler))
+				s.windows.now = func() time.Time { return fundOpen.Add(tileDelay) }
+				s.prices.Now = s.windows.now
+				read(s, feeds)
 				if n := oanda.Load(); (n > 0) != (c.symbol == "XAU/USD") {
 					t.Errorf("%s: %d requests to oanda", name, n)
 				}
-				if n := fund.calls.Load(); (n > 0) != (c.symbol == spy.Symbol && c.known) {
+				forming := name == "forming bar" || name == "prediction" // only oanda has one
+				if n := fund.calls.Load(); (n > 0) != (c.symbol == spy.Symbol && c.known && !forming) {
 					t.Errorf("%s: %d requests to the source of the fund", name, n)
 				}
 			}

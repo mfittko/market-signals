@@ -20,22 +20,26 @@ import (
 const PricingEndpoint = "https://p.fxempire.com/oanda/pricing"
 
 // Price is one near-live quote in the Node engine's answer shape. Time is the provider's time as sent, nil when
-// absent. PrevMid is the last mid that differed from Mid, nil before the first change.
+// absent. PrevMid is the last mid that differed from Mid, nil before the first change. Bid, Ask and Spread are nil when
+// the source does not deliver them, and Mid is then the last trade.
 type Price struct {
 	OK         bool     `json:"ok"`
 	Instrument string   `json:"instrument"`
 	Time       any      `json:"time"`
-	Bid        float64  `json:"bid"`
-	Ask        float64  `json:"ask"`
+	Bid        *float64 `json:"bid"`
+	Ask        *float64 `json:"ask"`
 	Mid        float64  `json:"mid"`
 	PrevMid    *float64 `json:"prevMid"`
-	Spread     float64  `json:"spread"`
+	Spread     *float64 `json:"spread"`
 }
 
+// quoteTime is how long a quote of oanda is reused, and the shortest such time of a new source.
+const quoteTime = time.Second
+
 // PriceSource answers live quotes from the source of each instrument. Each instrument has one cache
-// entry: callers share the pending load, a result is reused for 1 s from when it arrives, and a failure is not
-// kept. Loads of one instrument never overlap, so the move history stays in request order. Nothing is
-// persisted, so a new PriceSource starts with no cache and no history.
+// entry: callers share the pending load, and Feeds.Quote sets how long a result is reused from when it arrives. A
+// failure of oanda is not kept. Loads of one instrument never overlap, so the move history stays in request order.
+// Nothing is persisted, so a new PriceSource starts with no cache and no history.
 type PriceSource struct {
 	Feeds *Feeds
 	Now   func() time.Time // nil means time.Now; tests inject a clock
@@ -46,10 +50,10 @@ type PriceSource struct {
 }
 
 type priceLoad struct {
-	done chan struct{} // closed once p and err are set
-	at   time.Time     // when a successful result arrived; zero while pending
-	p    Price
-	err  error
+	done  chan struct{} // closed once p and err are set
+	until time.Time     // when the result ends to be reused; zero while pending
+	p     Price
+	err   error
 }
 
 type move struct {
@@ -65,7 +69,7 @@ func (s *PriceSource) Price(ctx context.Context, instrument string) (Price, erro
 		s.loads, s.moves = map[string]*priceLoad{}, map[string]move{}
 	}
 	l := s.loads[instrument]
-	if l == nil || !l.at.IsZero() && s.now().Sub(l.at) >= time.Second {
+	if l == nil || !l.until.IsZero() && !s.now().Before(l.until) {
 		l = &priceLoad{done: make(chan struct{})}
 		s.loads[instrument] = l
 		go s.load(context.WithoutCancel(ctx), instrument, l)
@@ -89,11 +93,12 @@ func (s *PriceSource) now() time.Time {
 func (s *PriceSource) load(ctx context.Context, instrument string, l *priceLoad) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	p, err := s.Feeds.Quote(ctx, instrument)
+	p, until, err := s.Feeds.Quote(ctx, s.now, instrument)
 	s.mu.Lock()
-	if err != nil {
+	if l.until = until; until.IsZero() {
 		delete(s.loads, instrument) // the next call retries upstream
-	} else {
+	}
+	if err == nil {
 		m, seen := s.moves[instrument]
 		if seen {
 			p.PrevMid = m.prev
@@ -102,7 +107,6 @@ func (s *PriceSource) load(ctx context.Context, instrument string, l *priceLoad)
 			}
 		}
 		s.moves[instrument] = move{p.Mid, p.PrevMid}
-		l.at = s.now()
 	}
 	l.p, l.err = p, err
 	s.mu.Unlock()
@@ -163,8 +167,8 @@ func fetchPrice(ctx context.Context, client *http.Client, endpoint, instrument s
 	if dp > 100 { // JavaScript toFixed throws above 100 digits
 		return Price{}, errNoBidAsk
 	}
-	return Price{OK: true, Instrument: instrument, Time: q.Time, Bid: bid, Ask: ask,
-		Mid: indicator.ToFixed((bid+ask)/2, dp), Spread: indicator.ToFixed(ask-bid, dp)}, nil
+	return Price{OK: true, Instrument: instrument, Time: q.Time, Bid: &bid, Ask: &ask,
+		Mid: indicator.ToFixed((bid+ask)/2, dp), Spread: new(indicator.ToFixed(ask-bid, dp))}, nil
 }
 
 // priceText is the first level's price as the engine's String() prints it: a string as sent, a number in its

@@ -348,7 +348,7 @@ func (k *Keeper) fetch(ctx context.Context, inst, gran string, count int, from t
 		}
 	}
 	k.requested = true
-	return k.Feeds.Bars(ctx, inst, gran, count, from)
+	return k.Feeds.Bars(ctx, k.now(), inst, gran, count, from)
 }
 
 func (k *Keeper) now() time.Time {

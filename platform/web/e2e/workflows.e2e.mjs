@@ -1858,6 +1858,20 @@ scenario('an unwatched market shows its chart, and candles older than 3 bars sho
   if (!asked.length || asked.some((q) => !q.endsWith('&tile=1'))) throw new Error(`${current}: the tiles asked for ${asked}`);
 });
 
+scenario('the header of the chart leaves out the spread when the price has none', async (page) => {
+  const PRICE = /\/api\/v1\/instruments\/smoke-test\/price$/, price = fixture['GET /instruments/*/price'];
+  const label = page.locator('.chart-aside', { hasText: 'live · updated' });
+  await page.route(PRICE, (route) => route.fulfill({ json: { ...price, bid: null, ask: null, spread: null } }));
+  await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+  await see(label, 'live · updated', 'console.log');
+  // the page asks again only after it took over the last answer, so the second answer proves that the first one shows
+  for (let i = 0; i < 2; i++) await page.waitForResponse(PRICE);
+  const aside = await label.innerText();
+  if (/spread|null/.test(aside)) throw new Error(`${current}: without a spread the header reads "${aside}"`);
+  await page.route(PRICE, (route) => route.fulfill({ json: price }));
+  await see(label.filter({ hasText: / · spread 0\.03$/ }), 'the spread', 'console.log');
+});
+
 scenario('a tile says that its candles could not be loaded, and a later poll shows them', async (page) => {
   await page.clock.install();
   await page.route(LIVE, (route) => route.fulfill({ status: 503, json: { error: 'the candles of SMOKE/TEST M5 could not be loaded' } }));

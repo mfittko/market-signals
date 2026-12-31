@@ -25,6 +25,9 @@ const (
 	tileFailTTL = 2 * time.Minute  // how long a failed read serves the tiles
 	tileReads   = 4                // the provider reads for tiles at the same time
 	tileWait    = 10 * time.Second // the longest wait of a tile for one of these reads
+
+	newSourceReads = 4                      // the window reads of all new sources at the same time
+	newSourceWait  = 900 * time.Millisecond // the longest wait of a route for a new source, so that it answers within 1 s
 )
 
 // tailCache keeps the newest provider bars per instrument and timeframe in memory only, so a restarted or
@@ -35,6 +38,7 @@ type tailCache struct {
 	now    func() time.Time // nil means time.Now; tests inject a clock
 	places chan struct{}    // one element per running read for a tile; its capacity is the limit
 	wait   time.Duration    // the longest wait of a tile for a place
+	others chan struct{}    // as places, for the reads of new sources
 
 	mu sync.Mutex
 	// shortcut: entries are never removed, about 4 MB for the windows of 18 markets in 6 timeframes; evict when the api
@@ -47,6 +51,10 @@ type tailEntry struct {
 	at   time.Time  // when the last read ended; zero before the first
 	tile time.Time  // until when the last read serves the tiles; zero before the first
 	bars []marketdata.Candle
+
+	// only for a new source, whose reads run without mu
+	page    time.Time     // until when the last read serves the market pages; zero before the first
+	reading chan struct{} // closed when the running read ends; nil without one
 }
 
 func (c *tailCache) clock() time.Time {
@@ -117,7 +125,7 @@ func (c *tailCache) read(ctx context.Context, e *tailEntry, instrument, granular
 	// a caller that gives up must not cache its cancellation as an outage
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	bars, err := c.feeds.Bars(fctx, instrument, granularity, c.count, time.Time{})
+	bars, err := c.feeds.Bars(fctx, start, instrument, granularity, c.count, time.Time{})
 	e.at = c.clock()
 	if err != nil {
 		bars, e.tile = nil, e.at.Add(tileFailTTL)
@@ -131,8 +139,61 @@ func (c *tailCache) read(ctx context.Context, e *tailEntry, instrument, granular
 	return bars
 }
 
-// newerBars returns the closed provider bars of the cache after last and the current forming bar, in memory only.
+// getNew is get and getTile for a pair of a new source. The read runs apart from the caller, who waits at most
+// newSourceWait and then gets the bars of the last good read, if any. The next poll gets the result.
+func (c *tailCache) getNew(ctx context.Context, instrument, granularity string, tile bool) []marketdata.Candle {
+	e := c.entry(instrument, granularity)
+	e.mu.Lock()
+	until := e.page
+	if tile {
+		until = e.tile
+	}
+	if c.clock().Before(until) {
+		defer e.mu.Unlock()
+		return e.bars
+	}
+	if e.reading == nil {
+		e.reading = make(chan struct{})
+		go c.readNew(e, instrument, granularity)
+	}
+	reading := e.reading
+	e.mu.Unlock()
+	select {
+	case <-reading:
+	case <-time.After(newSourceWait):
+	case <-ctx.Done():
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.bars
+}
+
+// readNew fills e from a new source. A good read serves until the next bar is due by the calendar.
+func (c *tailCache) readNew(e *tailEntry, instrument, granularity string) {
+	c.others <- struct{}{}
+	defer func() { <-c.others }()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// tileDelay late, so the source had the time to close the newest bar that the read expects
+	bars, due, err := c.feeds.Window(ctx, c.clock().Add(-tileDelay), instrument, granularity, c.count)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err != nil {
+		now := c.clock()
+		e.page, e.tile = now.Add(tailTTL), now.Add(tileFailTTL)
+	} else {
+		e.bars, e.page, e.tile = bars, due.Add(tileDelay), due.Add(tileDelay)
+	}
+	close(e.reading)
+	e.reading = nil
+}
+
+// newerBars returns the closed provider bars of the cache after last and the current forming bar, in memory only. A new
+// source has no forming bar and gets no request.
 func newerBars(ctx context.Context, c *tailCache, symbol, gran string, last time.Time) ([]marketdata.Candle, *marketdata.Candle) {
+	if marketdata.IsNewSource(symbol) {
+		return nil, nil
+	}
 	return splitBars(c.get(ctx, symbol, gran), last)
 }
 
@@ -188,7 +249,12 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, tile bo
 	default:
 		source = "provider"
 		get := s.windows.get
-		if tile {
+		switch {
+		case marketdata.IsNewSource(symbol):
+			get = func(ctx context.Context, symbol, gran string) []marketdata.Candle {
+				return s.windows.getNew(ctx, symbol, gran, tile)
+			}
+		case tile:
 			get = s.windows.getTile
 		}
 		if stored, forming = splitBars(get(ctx, symbol, gran), time.Time{}); stored == nil {

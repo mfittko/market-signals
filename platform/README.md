@@ -1004,6 +1004,33 @@ rules. Today the program has one source, `oanda`.
   failing nor as stale. So no bot, prediction, agent check, flip message or filter call starts on it.
 - The `feed` of a bot decision is the source of its instrument.
 
+The rules below hold only for new sources. The requests, bars, prices and waits of `oanda` do not change.
+
+- The kinds `etf` and `stock` trade from 9:30 to 16:00 New York, and to 13:00 on a short day. The kind `crypto` trades
+  always. `specialDays` in `internal/marketdata/calendar.go` lists the holidays and short days from 2026 to 2029. Every
+  other weekday counts as a normal session, also outside these years.
+- Update the calendar once per year. The exchange lists the next three years on
+  [Holidays and trading hours](https://www.nyse.com/markets/hours-calendars). Add the new year to `specialDays`, and its
+  number of holidays to `TestEachSpecialDayIsAWeekday`.
+- `Feeds` calculates the start of the wanted number of session bars, and the source returns all bars from there on.
+  `Feeds` drops the bars outside the session, off the time grid or without a price above 0, and the bars that are not
+  complete. After that, it keeps the newest wanted bars. A bar is complete when its end plus the delay of the source is not
+  after now. A source with the method `Delay` names this delay. Without the method, the delay is 0 for this rule.
+- `etf` and `stock` have the timeframes M1, M5, M15 and M30. `crypto` has M1 to M59 and H1 to H23. `Feeds` refuses the others
+  without a request.
+- A `marketdata.SourceError` has one of the reasons `no_key`, `key_refused`, `plan_missing`, `limit_reached`, `timeout`,
+  `unreachable`, `server_error`, `bad_answer` or `unknown_symbol`, and its text is only this reason. `Feeds` turns each
+  other error of a source into `timeout` or `bad_answer`, so no text of a provider reaches a route or a log. A request ends
+  after 10 s, and after 5 s for the chart and the price.
+- A market page and a Desk tile show the last complete bars and no forming bar. After a good read, they ask again 5 s after
+  the next bar is due by the calendar, so a closed market costs one read per pair after a start of the api. After a failed
+  read, the page asks again after 8 s and the tile after 2 minutes, and the last good window stays.
+- In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and `mid` is then the last trade. The
+  page then shows no spread. A quote without a time is refused. A price, also a failed one, is asked again only after
+  `SourceInfo.QuoteEvery`, at least 1 s. While the market is closed, no request leaves, and the price route answers 502.
+- The live and price routes wait at most 0.9 s for a source. The read goes on, and the next poll gets its result. At most 4
+  window reads of all new sources run at the same time, apart from the 4 places for the tiles of `oanda`.
+
 ## Candle keeper
 
 `internal/marketdata` keeps the SQLite `candles` table fresh with the rules below. The api runs it
@@ -1125,7 +1152,8 @@ store read fails) gets the stale-store error
   M5 to H4, for all open Desks together. A failed read serves the tiles for 2 minutes.
 - At most 4 provider reads for tiles run at the same time. A tile waits at most 10 s for one of these 4 places.
   Without a place it gets the `could not be loaded` answer, nothing is kept, and its next poll tries again. The market
-  pages and the keeper do not count in this limit.
+  pages and the keeper do not count in this limit. A market of a new source has other rules, see
+  [Price sources](#price-sources).
 - The page of a market shows `last candle` with its time when the newest bar opened more than 3 bars before the
   answer, for example on a weekend.
 

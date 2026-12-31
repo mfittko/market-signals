@@ -1,0 +1,233 @@
+package api
+
+import (
+	"context"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
+)
+
+// clockSource is a test source on the machine clock. It answers after hold, or ends with its context when hold is below 0.
+type clockSource struct {
+	id            string
+	hold          atomic.Int64
+	err           error
+	bars, quotes  atomic.Int32
+	bid, ask, gap *float64
+}
+
+func (s *clockSource) Info() marketdata.SourceInfo {
+	return marketdata.SourceInfo{ID: s.id, QuoteEvery: time.Minute}
+}
+func (*clockSource) Delay(string) (time.Duration, bool) { return 0, true }
+
+func (s *clockSource) wait(ctx context.Context) error {
+	hold := time.Duration(s.hold.Load())
+	if hold < 0 {
+		hold = time.Hour
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(hold):
+		return s.err
+	}
+}
+
+func (s *clockSource) Bars(ctx context.Context, _ marketdata.Instrument, gran string, count int, _ time.Time) ([]marketdata.Candle, error) {
+	s.bars.Add(1)
+	if err := s.wait(ctx); err != nil {
+		return nil, err
+	}
+	step, err := domain.GranularityDuration(gran)
+	return closedBars(500, step, count, time.Now().UTC().Truncate(step)), err // the newest one is not finished
+}
+
+func (s *clockSource) Quote(ctx context.Context, _ marketdata.Instrument) (marketdata.Price, error) {
+	s.quotes.Add(1)
+	return marketdata.Price{OK: true, Time: time.Now().UTC().Format(time.RFC3339), Mid: 500.5, Bid: s.bid, Ask: s.ask, Spread: s.gap}, s.wait(ctx)
+}
+
+// memoryServer has the instrument of each address and no stored bar. Its store refuses each write.
+func memoryServer(t *testing.T, sources ...marketdata.Source) func(path string) (int, string) {
+	d := testutil.RowDB(func(q string, args []driver.NamedValue) []driver.Value {
+		switch {
+		case strings.Contains(q, "SELECT symbol FROM instruments"):
+			return []driver.Value{strings.ToUpper(strings.Replace(args[0].Value.(string), "-", "/", 1))}
+		case strings.Contains(q, "SELECT source") && strings.HasPrefix(args[0].Value.(string), "ALP/"):
+			return []driver.Value{marketdata.SourceAlpaca, "SPY", "etf"}
+		}
+		return nil
+	})
+	t.Cleanup(func() { d.Close() })
+	h := New(Config{Feeds: marketdata.NewFeeds(d, sources...)}, queue.NewDB(d), slog.New(slog.DiscardHandler)).Handler()
+	return func(path string) (int, string) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "http://localhost/api/v1/instruments/"+path, nil))
+		return w.Code, w.Body.String()
+	}
+}
+
+// sleepUntil waits for a UTC time on the first trading day of the clock of synctest, which starts on a Saturday. The
+// session of that Monday is from 14:30 to 21:00.
+func sleepUntil(hour, minute, second int) {
+	time.Sleep(time.Until(time.Date(2000, 1, 3, hour, minute, second, 0, time.UTC)))
+}
+
+func TestAnUnwatchedFundIsReadOnlyWhenABarIsDue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &clockSource{id: marketdata.SourceAlpaca}
+		for _, c := range []struct {
+			name         string
+			hour, minute int
+			bars, quotes int32
+			price        int
+			last         string
+		}{
+			{"in a session", 15, 0, 3, 13, 200, "2000-01-03T15:05:00"}, // reads at 15:00:10, 15:05:05 and 15:10:05
+			{"at night", 22, 0, 1, 0, 502, "2000-01-03T20:55:00"},
+		} {
+			get := memoryServer(t, source) // as after a start of the program
+			source.bars.Store(0)
+			source.quotes.Store(0)
+			sleepUntil(c.hour, c.minute, 10)
+			var body string
+			for range 50 { // 12 minutes
+				for _, path := range []string{"alp-spy/live?granularity=M5", "alp-spy/live?granularity=M5&tile=1"} {
+					code := 0
+					if code, body = get(path); code != 200 || strings.Contains(body, `"complete":false`) || !strings.Contains(body, `"source":"provider"`) {
+						t.Fatalf("%s %s: %d %.200s", c.name, path, code, body)
+					}
+				}
+				if code, body := get("alp-spy/price"); code != c.price {
+					t.Fatalf("%s: price %d %s", c.name, code, body)
+				}
+				time.Sleep(15 * time.Second)
+			}
+			if source.bars.Load() != c.bars || source.quotes.Load() != c.quotes || !strings.Contains(body, c.last) {
+				t.Errorf("%s: %d reads and %d prices, want %d and %d, with the bar %s", c.name, source.bars.Load(), source.quotes.Load(), c.bars, c.quotes, c.last)
+			}
+		}
+	})
+}
+
+func TestAHangingSourceHoldsUpNoMarketOfOanda(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		oanda, fund := &clockSource{id: marketdata.SourceOanda}, &clockSource{id: marketdata.SourceAlpaca}
+		fund.hold.Store(-1)
+		get := memoryServer(t, oanda, fund)
+		sleepUntil(15, 0, 10)
+		var funds, markets sync.WaitGroup
+		for i := range 4 {
+			for _, path := range []string{"live?granularity=M5", "live?granularity=M15&tile=1", "price"} {
+				funds.Go(func() {
+					start := time.Now()
+					code, body := get(fmt.Sprintf("alp-f%d/%s", i, path))
+					if took := time.Since(start); code < 500 || took > time.Second {
+						t.Errorf("fund %d %s: %d %s after %s", i, path, code, body, took)
+					}
+				})
+			}
+		}
+		synctest.Wait() // all funds hang now
+		start := time.Now()
+		for i := range 18 {
+			for _, path := range []string{"live?granularity=M5", "live?granularity=M15&tile=1", "price"} {
+				markets.Go(func() {
+					if code, body := get(fmt.Sprintf("t%d-usd/%s", i, path)); code != 200 || time.Since(start) != 0 {
+						t.Errorf("market %d %s: %d %.200s after %s", i, path, code, body, time.Since(start))
+					}
+				})
+			}
+		}
+		markets.Wait()
+		funds.Wait()
+		// the first price fails after 5 s, and a minute later the next request leaves
+		for fund.quotes.Store(0); time.Since(start) < 64*time.Second; time.Sleep(2 * time.Second) {
+			if code, body := get("alp-f0/price"); code != 502 || time.Since(start) > 6*time.Second && !strings.Contains(body, `"timeout"`) {
+				t.Errorf("price: %d %s", code, body)
+			}
+		}
+		if n := fund.quotes.Load(); n != 0 {
+			t.Errorf("%d more requests within a minute after a failed price", n)
+		}
+	})
+}
+
+func TestTheNextPollGetsTheResultOfASlowSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &clockSource{id: marketdata.SourceAlpaca}
+		source.hold.Store(int64(2 * time.Second))
+		get := memoryServer(t, source)
+		sleepUntil(15, 0, 10)
+		for i, want := range []int{503, 503, 200, 200} { // at 0, 0.9, 2.8 and 3.8 s
+			if code, body := get("alp-spy/live?granularity=M5"); code != want || source.bars.Load() != 1 {
+				t.Errorf("poll %d: %d %.200s after %d reads", i, code, body, source.bars.Load())
+			}
+			if i > 0 {
+				time.Sleep(time.Second)
+			}
+		}
+		// while the next bar is loaded, and also after a failed read, the last good window shows
+		sleepUntil(15, 5, 5)
+		source.hold.Store(-1)
+		for _, wait := range []time.Duration{0, 5 * time.Second, 8 * time.Second} {
+			time.Sleep(wait)
+			if code, body := get("alp-spy/live?granularity=M5"); code != 200 {
+				t.Errorf("%s later: %d %.200s", wait, code, body)
+			}
+		}
+		if n := source.bars.Load(); n != 3 { // the second read failed at 15:05:10, and a page asks again 8 s later
+			t.Errorf("%d reads, want 3", n)
+		}
+		synctest.Wait()
+		time.Sleep(5 * time.Second) // the last read ends
+	})
+}
+
+func TestPriceAnswers(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"prices":[{"time":"2026-12-15T15:00:00.123456789Z","bids":[{"price":"4321.10"}],"asks":[{"price":"4321.52"}]}]}`)
+	}))
+	defer up.Close()
+	_, body := memoryServer(t, marketdata.Oanda{Client: up.Client(), PricingURL: up.URL})("xau-usd/price")
+	if want := `{"ok":true,"instrument":"XAU/USD","time":"2026-12-15T15:00:00.123456789Z","bid":4321.1,"ask":4321.52,"mid":4321.31,"prevMid":null,"spread":0.42}` + "\n"; body != want {
+		t.Errorf("oanda:\n got %s\nwant %s", body, want)
+	}
+	const secret = "provider-text"
+	synctest.Test(t, func(t *testing.T) {
+		for _, c := range []struct {
+			source *clockSource
+			want   string
+		}{
+			{&clockSource{}, `"bid":null,"ask":null,"mid":500.5,"prevMid":null,"spread":null}`},
+			{&clockSource{bid: new(500.0), ask: new(501.0), gap: new(1.0)}, `"bid":500,"ask":501,"mid":500.5,"prevMid":null,"spread":1}`},
+			{&clockSource{err: errors.New(secret)}, `{"error":"bad_answer"}`},
+			{&clockSource{err: marketdata.SourceError{Reason: "key_refused"}}, `{"error":"key_refused"}`},
+		} {
+			c.source.id = marketdata.SourceAlpaca
+			get := memoryServer(t, c.source)
+			sleepUntil(15, 0, 10)
+			if _, body := get("alp-spy/price"); !strings.HasSuffix(strings.TrimSpace(body), c.want) {
+				t.Errorf("got %s, want %s", body, c.want)
+			}
+			if _, body := get("alp-spy/live?granularity=M5"); strings.Contains(body, secret) {
+				t.Errorf("the live route shows %s", body)
+			}
+		}
+	})
+}

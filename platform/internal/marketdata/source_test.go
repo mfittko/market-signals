@@ -46,7 +46,7 @@ func TestAFailedReadOfTheInstrumentKeepsOanda(t *testing.T) {
 			t.Errorf("log %s", log)
 		}
 	}
-	if _, err := NewFeeds(broken).Quote(t.Context(), "ALP/SPY"); !errors.Is(err, errBroken) {
+	if _, _, err := NewFeeds(broken).Quote(t.Context(), time.Now, "ALP/SPY"); !errors.Is(err, errBroken) {
 		t.Errorf("the error hides its cause: %v", err)
 	}
 }
@@ -154,12 +154,12 @@ func TestAReservedPrefixNeedsItsSource(t *testing.T) {
 	var order []string
 	f := NewFeeds(d, orderSource{SourceOanda, &order})
 	for _, symbol := range []string{"ALP/SPY", "EUR/USD"} {
-		if _, err := f.Quote(t.Context(), symbol); err == nil || !strings.Contains(err.Error(), removePairAdvice) {
+		if _, _, err := f.Quote(t.Context(), time.Now, symbol); err == nil || !strings.Contains(err.Error(), removePairAdvice) {
 			t.Errorf("%s: %v", symbol, err)
 		}
 	}
 	for _, symbol := range []string{"XAU/USD", "NO/ROW"} {
-		if p, err := f.Quote(t.Context(), symbol); err != nil || p.Instrument != symbol {
+		if p, _, err := f.Quote(t.Context(), time.Now, symbol); err != nil || p.Instrument != symbol {
 			t.Errorf("%s: %+v %v", symbol, p, err)
 		}
 	}
