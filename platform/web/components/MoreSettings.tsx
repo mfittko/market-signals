@@ -18,7 +18,7 @@ export type MoreSettingsData = {
   TYPESAFE_API_KEY?: string; predictionEnabled?: string | boolean; INWORLD_API_KEY?: string;
 };
 type FilterModel = { provider: string; model: string };
-export type Base ={ current: Record<string, unknown> };
+export type Base = { current: Record<string, unknown> };
 // The patch is built when the save runs, so a queued save sees the baseline that the save before it left.
 export type Run = (patch: () => Record<string, unknown>, text: string | undefined, base: Base) => Promise<boolean>;
 const MASK = '•••';

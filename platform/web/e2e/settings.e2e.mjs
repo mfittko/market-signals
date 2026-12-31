@@ -810,7 +810,7 @@ await scenario('the alert filter offers the connection only with a stored key', 
   assert.doesNotMatch(await own.innerText(), /sk-marked/);
 }, { provider: 'none' });
 
-await scenario('a failed first read offers Reload and shows no card',1280, async ({ open, context }) => {
+await scenario('a failed first read offers Reload and shows no card', 1280, async ({ open, context }) => {
   let answer = { status: 500, json: { error: 'store down' } };
   await context.route('**/api/v1/settings', (route) => (answer ? route.fulfill(answer) : route.fallback()));
   const page = await open('/settings#models');

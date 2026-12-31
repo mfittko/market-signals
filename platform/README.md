@@ -393,8 +393,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   gateway, but the filter selects its own primary and fallback from `filterModel`, `provider` and `llmFallbackProvider`
   ([provider table](../docs/job-owners.md#alerts)). `filterModel` is an object with `provider` (`openai` or
   `claude-code`) and `model`. The card "Model of the alert filter" under **Settings → Models** sets it, and no other
-  model call reads it. Without it, the filter uses the model of the card "Chat and model". `llmFallbackProvider` then
-  follows this provider with its own model from `models`, and has no effect when both providers are the same.
+  model call reads it. Without it, the filter uses the model of the card "Chat and model". In both cases,
+  `llmFallbackProvider` is the second provider after the first provider of the filter. It keeps its own model from
+  `models`, and has no effect when both providers are the same.
   [Write preconditions](docs/write-preconditions.md#settings-route) lists the refused choices. The control plane reads the store directly. The worker
   reads `GET /api/v1/runtime/llm-config`, which needs the worker token, answers 404 to a non-loopback peer or a
   proxied request, sends `Cache-Control: no-store` and returns only `configured`, `baseUrl`, `apiKey`, `model`
