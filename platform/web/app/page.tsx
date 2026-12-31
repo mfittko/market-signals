@@ -300,7 +300,7 @@ export default function Desk() {
           <div className="left controls">{controls}</div></div>
         {(lost || !error) && <div className="system" role="status">
           {status && (status.ok ? <Link href="/runs" className="good-t"><span className="dot" aria-hidden="true" />{status.lines[0]}</Link>
-            : <div className="msg err"><div>{status.lines.map((line) => <div key={line}>{line}</div>)}</div><Link href="/runs">Open Runs</Link></div>)}
+            : <div className="msg err"><div>{status.lines.map((line) => <div key={line}>{line}</div>)}</div>{health?.oandaOff && <Link href="/settings#providers">Open Settings</Link>}<Link href="/runs">Open Runs</Link></div>)}
         </div>}
       </div>
       {error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{error}</div>}

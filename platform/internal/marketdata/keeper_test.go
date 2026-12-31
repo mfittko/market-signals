@@ -448,9 +448,14 @@ func TestKeeperReadsTheClockOncePerTick(t *testing.T) {
 	k, p, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) { return http.StatusOK, payload(nil, bar(-999)) })
 	k.Now = func() time.Time { clock = clock.Add(time.Minute); return clock.Add(-time.Minute) }
 	k.backoff, k.idle = map[string]time.Time{}, map[string]bool{"FIRST|M5": true, "SECOND|M5": true}
+	k.Health = &FeedHealth{}
+	start := clock
 	tick(t, k)
 	if n := len(p.queries()); n != 2 {
 		t.Errorf("%d requests, want a probe for both combos at minute 1", n)
+	}
+	if got := k.Health.Load(); got == nil || !got.Started.Equal(start) || !got.At.After(start) {
+		t.Errorf("snapshot %+v, want the start %s and a later end", got, start)
 	}
 }
 
@@ -563,7 +568,7 @@ func TestKeeperRecordsItsSweep(t *testing.T) {
 		})
 		k.Health = &FeedHealth{}
 		tick(t, k)
-		want := FeedSnapshot{At: now, Failing: c.failing, Stale: c.stale}
+		want := FeedSnapshot{Started: now, At: now, Failing: c.failing, Stale: c.stale}
 		if got := k.Health.Load(); got == nil || !reflect.DeepEqual(*got, want) {
 			t.Errorf("%s: snapshot %+v, want %+v", c.name, got, want)
 		}
