@@ -169,11 +169,42 @@ func TestFilterFailing(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got, err := FilterFailing(ctx, d, t0.Add(tc.age)); err != nil || got != tc.want {
+			got, reason, err := FilterFailing(ctx, d, t0.Add(tc.age))
+			if err != nil || got != tc.want {
 				t.Fatalf("got %v %v, want %v", got, err, tc.want)
+			}
+			if got && reason != down {
+				t.Fatalf("reason %q, want %q", reason, down)
 			}
 		})
 	}
+}
+
+func TestFilterFailingReturnsTheReasonOfTheNewestClose(t *testing.T) {
+	ctx, d := context.Background(), testutil.DB(t)
+	t0 := time.Date(2026, 1, 5, 22, 0, 0, 0, time.UTC)
+	flip := func(inst, gran string, opened int, reason string) {
+		t.Helper()
+		if _, err := d.ExecContext(ctx, `INSERT INTO signals (instrument, granularity, time, kind, signal, verdict, reason) VALUES (?, ?, ?, 'supertrend-flip', 'buy', 'alert', ?)`,
+			inst, gran, db.TS(t0.Add(time.Duration(opened)*time.Minute)), reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name, want string) {
+		t.Helper()
+		if failing, reason, err := FilterFailing(ctx, d, t0.Add(2*time.Hour)); err != nil || !failing || reason != want {
+			t.Fatalf("%s: got %v %q %v, want %q", name, failing, reason, err, want)
+		}
+	}
+	flip("WTICO/USD", "M5", 40, "filter error: a")
+	flip("WTICO/USD", "M5", 50, "filter error: b")
+	flip("WTICO/USD", "H1", 0, "filter error: d") // opened first and closed last
+	check("the newest close", "filter error: d")
+	flip("XAU/USD", "M5", 55, "filter error: c")
+	flip("XAG/USD", "M5", 55, "filter error: e")
+	check("three flips at one close", "filter error: c")
+	flip("XAU/USD", "M5", 60, "filter error: model gateway: cap_reached")
+	check("a newer flip that the daily cap stopped", "filter error: c")
 }
 
 // A sell whose comparison close equals its price has a zero return, never a negative zero, which JSON would write as -0.

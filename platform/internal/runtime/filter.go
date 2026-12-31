@@ -26,12 +26,14 @@ var (
 	filterLimit   = 90 * time.Second // shared by the primary and the fallback attempt
 	fallbackFloor = 5 * time.Second  // a shorter fallback would fail on its own timeout
 	verdictJSON   = regexp.MustCompile(`\{[^{}]*"alert"[^{}]*\}`)
-	// The engine's failure labels, matched against the engine's error texts that engineError writes.
+	// The engine's failure labels and "overloaded", matched against the engine's error texts that engineError writes.
+	// The first match wins.
 	filterErrorKinds = []struct {
 		re    *regexp.Regexp
 		label string
 	}{
 		{regexp.MustCompile(`(?i)no verdict json`), "no answer"},
+		{regexp.MustCompile(`(?i)http 529`), "overloaded"},
 		{regexp.MustCompile(`(?i)http 5\d\d`), "server error"},
 		{regexp.MustCompile(`(?i)timeout`), "timeout"},
 	}

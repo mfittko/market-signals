@@ -1,8 +1,8 @@
 import type { DeskRow, Health } from './api.ts';
 import { timeMs, when } from './time.ts';
 
-// The state of the pipeline in plain words, from the health answer. The fault names are those of degradedConditions,
-// filter_failing and calendar_ends in internal/api/server.go.
+// The state of the pipeline in plain words, from the health answer. The fault names are those of degradedConditions
+// and calendar_ends in internal/api/server.go. Any other fault, such as filter_failing, shows the detail of the api.
 type Fault = Health['degraded'][number];
 type Named = Pick<DeskRow, 'symbol' | 'name' | 'dataThrough'>;
 
@@ -31,7 +31,6 @@ function faultText({ name, detail }: Fault, rows: Named[], now: number): string 
     case 'cycle_deadline': return `The last market check took too long for ${timeframes}.`;
     case 'cycle_hook_error': return `A step of the last market check failed for ${timeframes}.`;
     case 'cycle_overdue': return `The market check is late for ${timeframes}.`;
-    case 'filter_failing': return 'The alert filter gets no answer from its model, so alerts arrive unfiltered.';
     case 'calendar_ends': return 'The trading calendar of US funds and stocks needs its next dates, so install a newer version.';
     default: return detail;
   }
