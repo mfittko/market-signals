@@ -70,7 +70,9 @@ test('the script in the head takes only a language of the app and survives a blo
 const CATALOGUE = 'lib/texts/';
 // attributes, fields and calls whose texts nobody reads
 const CODE = /^(className|style|href|rel|d|viewBox|transform|data-.*|timeZone)$/;
-const CODE_CALLS = /^(api|querySelector(All)?|closest|matches|matchMedia|getItem|setItem|(add|remove)EventListener|startsWith|endsWith|includes|split|join|replace(All)?)$/;
+const CODE_CALLS = /^(api|querySelector(All)?|closest|matches|matchMedia|getItem|setItem|(add|remove)EventListener|startsWith|endsWith|includes|split|replace(All)?)$/;
+// names that are the same in all languages
+const NAMES = /^(Market Signals|Copilot|Desk|Supertrend|EMA|RSI|VWAP|ATR|long|short)$/;
 const isText = (s) => /\p{L}\S*\s+\S*\p{L}/u.test(s.replace(/\b(h|min)\b/g, '')) || /^\p{Lu}\p{Ll}[^/_]*$/u.test(s);
 const names = (s) => (s.match(/\{\w+\}/g) ?? []).sort().join(' ');
 
@@ -87,14 +89,22 @@ function check(files, untranslated = []) {
   };
   const readCode = (file) => {
     const speaks = /from '[^']*\/text(\.ts)?'/.test(files[file]); // else `t` and `count` are other functions
-    const keys = (node) => {
+    const keys = (node, isCount, hasValues) => {
       if (ts.isStringLiteralLike(node)) {
         used.add(node.text);
         if (!entries.has(node.text)) faults.push(`${file}: "${node.text}" has no translation`);
-      } else if (ts.isConditionalExpression(node)) [node.whenTrue, node.whenFalse].forEach(keys);
+        if (isCount && !node.text.includes('{n}')) faults.push(`${file}: "${node.text}" has no {n} for count`);
+        if (!hasValues && names(node.text)) faults.push(`${file}: "${node.text}" gets no values`);
+      } else if (ts.isConditionalExpression(node)) [node.whenTrue, node.whenFalse].forEach((side) => keys(side, isCount, hasValues));
+      else if (ts.isParenthesizedExpression(node)) keys(node.expression, isCount, hasValues);
       else visit(node);
     };
-    const text = (s) => { outside.add(file); if (!untranslated.includes(file)) faults.push(`${file}: "${s.replace(/\s+/g, ' ').trim()}" does not go through t`); };
+    const text = (s) => {
+      const shown = s.replace(/\s+/g, ' ').trim();
+      if (NAMES.test(shown)) return;
+      outside.add(file);
+      if (!untranslated.includes(file)) faults.push(`${file}: "${shown}" does not go through t`);
+    };
     const visit = (node) => {
       if (ts.isImportDeclaration(node) || ts.isTypeNode(node) || (ts.isExpressionStatement(node) && ts.isStringLiteral(node.expression))) return;
       if ((ts.isJsxAttribute(node) || ts.isPropertyAssignment(node)) && CODE.test(node.name.getText())) return;
@@ -103,9 +113,10 @@ function check(files, untranslated = []) {
       if (ts.isCaseClause(node)) return node.statements.forEach(visit);
       if (ts.isCallExpression(node)) {
         const call = (node.expression.name ?? node.expression).text, from = call === 'count' ? 1 : 0, to = call === 'count' ? 3 : 1;
-        if (speaks && ts.isIdentifier(node.expression) && ['t', 'rich', 'count'].includes(call)) return node.arguments.forEach((arg, i) => (i >= from && i < to ? keys(arg) : visit(arg)));
+        if (speaks && ts.isIdentifier(node.expression) && ['t', 'rich', 'count'].includes(call)) return node.arguments.forEach((arg, i) => (i >= from && i < to ? keys(arg, call === 'count', node.arguments.length > 1) : visit(arg)));
         visit(node.expression);
-        return node.arguments.forEach((arg) => (CODE_CALLS.test(call) && ts.isStringLiteralLike(arg)) || visit(arg));
+        // the second argument of replace is a text that a person can see
+        return node.arguments.forEach((arg, i) => (CODE_CALLS.test(call) && !(i && call.startsWith('replace')) && ts.isStringLiteralLike(arg)) || visit(arg));
       }
       if (ts.isJsxText(node)) { if (/\p{L}/u.test(node.text.replace(/&\w+;/g, ''))) text(node.text); return; }
       if (ts.isStringLiteralLike(node)) { if (isText(node.text)) text(node.text); return; }
@@ -137,6 +148,9 @@ test('the check names the text and the file of each kind of fault', () => {
     [{ 'lib/texts/a.ts': good }, ['lib/texts/a.ts: "Log in" is not used']],
     [{ 'lib/texts/a.ts': good, 'lib/texts/b.ts': good, 'a.tsx': code }, ['lib/texts/b.ts: "Log in" is also in lib/texts/a.ts']],
     [{ 'lib/texts/a.ts': entry('Run {run}', '{run}', '{id}', '{run}'), 'a.tsx': `${IMPORT}t('Run {run}', { run })` }, ['lib/texts/a.ts: "Run {run}" has other names in the braces than "{id}"']],
+    [{ 'lib/texts/a.ts': good, 'a.tsx': `${IMPORT}t(('Log in'))` }, []],
+    [{ 'lib/texts/a.ts': good, 'a.tsx': `${IMPORT}count(n, 'Log in', 'Log in')` }, Array(2).fill('a.tsx: "Log in" has no {n} for count')],
+    [{ 'lib/texts/a.ts': entry('Run {run}', '{run}', '{run}', '{run}'), 'a.tsx': `${IMPORT}t('Run {run}'); rich('Run {run}')` }, Array(2).fill('a.tsx: "Run {run}" gets no values')],
   ]) assert.deepEqual(check(files), want);
 });
 
@@ -146,8 +160,9 @@ test('the check finds a text outside t in each form, and no text in code', () =>
     ['say("no price")', 'no price'], ['total.count("no price")', 'no price'], ['const row = { label: "Entry" }', 'Entry'], ['t("Log in", { name: <b>Bot</b> })', 'Bot'],
     ['"use client"; import a from "./Some file"; type A = "Two words";', undefined], ['kind === "Two words"', undefined], ['switch (a) { case "Two words": }', undefined],
     ['<p className="page beside">{t("Log in")}</p>', undefined], ['el.closest("div p")', undefined], ['`${h} h ${m} min`', undefined], ['<p>{a}&nbsp;·</p>', undefined], ['["ALP/", "WTICO/USD", "M5", "open"]', undefined],
+    ['s.replace("a b", "wide spread")', 'wide spread'], ['<p title="Market Signals">long</p>', undefined],
   ]) {
-    const faults = check({ 'lib/texts/a.ts': 'export const a = { "Log in": ["a", "b", "c"] };', 'a.tsx': IMPORT + code, 'b.tsx': `${IMPORT}count(n, "Log in", on ? "Log in" : "Log in")` });
+    const faults = check({ 'lib/texts/a.ts': 'export const a = { "Log in": ["a", "b", "c"], "{n} run": ["{n}", "{n}", "{n}"] };', 'a.tsx': IMPORT + code, 'b.tsx': `${IMPORT}t("Log in"); count(n, "{n} run", on ? "{n} run" : "{n} run")` });
     assert.deepEqual(faults, want ? [`a.tsx: "${want}" does not go through t`] : [], code);
   }
   assert.deepEqual(check({ 'a.tsx': '<p>closed</p>' }, ['a.tsx']), []);

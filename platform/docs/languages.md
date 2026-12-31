@@ -46,6 +46,8 @@ Dates and times use the time zone of the browser. Number fields stay browser fie
 - Texts of strategies, prompts and trader memories, and the reasons that a model writes
 - The page `/catalogue`
 
+A text that is exactly one of the words from Market Signals to short needs no `t`.
+
 ## Fixed words
 
 | English | Spanish | German | French |
@@ -56,14 +58,17 @@ Dates and times use the time zone of the browser. Number fields stay browser fie
 | address of a page | dirección | Adresse | adresse |
 | not found | no encontrado, no encontrada | nicht gefunden | introuvable |
 
+Never use "ejecución" or "exécution" for the filling of an order, because a reader can take it for a run.
+
 Add a word here when a second page needs it.
 
 ## Checks
 
 `pnpm typecheck` fails for a text without an entry and for an entry without one of the three languages. The test
 [text.test.mjs](../web/lib/text.test.mjs) names the text and the file of each other fault: an empty translation, other names in
-the braces, an entry that no code uses, the same key twice, and a text that does not go through `t`. The list `UNTRANSLATED` in
-this test holds the files that are not translated yet. Take a file off the list when all its texts go through `t`.
+the braces, an entry that no code uses, the same key twice, a text of `count` without `{n}`, a text with names in braces that gets
+no values, and a text that does not go through `t`. The list `UNTRANSLATED` in this test holds the files that are not translated
+yet. Take a file off the list when all its texts go through `t`.
 
 The checks do not prove that a translation is right. They also do not see that one English word has two roles, so read each
 text with one word at its place.
