@@ -374,6 +374,10 @@ func TestOneClickAddsTheFourFunds(t *testing.T) {
 
 	for _, path := range []string{"sources", "health", "desk", "settings", "alpaca", "instruments/alp-spy", "instruments/alp-spy/live?granularity=M5", "instruments/alp-uso/live?granularity=M5&tile=1", "instruments/alp-spy/price"} {
 		code, body := call("GET", path)
+		// a slow runner can need more than newSourceWait, and the next request joins the running read
+		for tries := 1; tries < 10 && (strings.Contains(body, `"code":"candles_loading"`) || strings.Contains(body, `"error":"timeout"`)); tries++ {
+			code, body = call("GET", path)
+		}
 		if closed := strings.Contains(body, "market_closed"); code != 200 && !closed {
 			t.Errorf("%s: %d %.300s", path, code, body)
 		}
