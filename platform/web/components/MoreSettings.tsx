@@ -252,7 +252,7 @@ export function ModelPrice({ model }: { model: string }) {
     }, 300);
     return () => { newest = false; clearTimeout(timer); };
   }, [name]);
-  return <p className="small muted" role="status" style={{ visibility: shown?.name === name ? undefined : 'hidden' }}>{shown?.text ?? '\u00a0'}</p>;
+  return <p className="small muted" role="status"><span style={{ visibility: shown?.name === name ? undefined : 'hidden' }}>{shown?.text ?? '\u00a0'}</span></p>;
 }
 
 // The own model of the alert filter. It saves without changedPatch, which cannot compare objects.
