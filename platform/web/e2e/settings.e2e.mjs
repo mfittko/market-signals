@@ -2780,8 +2780,12 @@ const prepareCandles = async (context, slug, fund) => {
   });
   await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: FUND_PRICE } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
 };
-const prepareDesk = (context, funds) => context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: {
-  instruments: funds.map((fund) => ({ market: 'funds', granularities: [], live: false, stale: false, signals: 0, trades: 0, wins: 0, realized: 0, agents: [], ...fund })) } }));
+const prepareDesk = async (context, funds) => {
+  await context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: {
+    instruments: funds.map((fund) => ({ market: 'funds', granularities: [], live: false, stale: false, signals: 0, trades: 0, wins: 0, realized: 0, agents: [], ...fund })) } }));
+  // the test api reaches no price provider, so its own health answer names a feed fault as soon as its first sweep ends
+  await context.route('**/api/v1/health', (route) => route.fulfill({ json: { ok: true, mode: 'shadow', degraded: [], halted: false, bots: [] } }));
+};
 const resolution = (page) => page.getByRole('combobox', { name: 'Candle resolution', exact: true });
 const showAll = (page) => page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
 const NOT_OFFERED = 'Signal alerts, agents and predictions are not available yet for this market.';
