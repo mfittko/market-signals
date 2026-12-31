@@ -24,6 +24,7 @@ const DIFFERENCE = 'order: none in our record, sell 2 AAPL limit gtc at Alpaca';
 const RECOVERY = 'Look at both sides, disconnect, and connect a new test account.';
 const STOPPED = { ...EMPTY, stop: { startedAt: '2026-01-05T15:00:00Z', difference: DIFFERENCE, recovery: RECOVERY } };
 const NO_ANSWER = 'Alpaca gave no usable answer. The program tries again.';
+const FAILED = 'The state of the test account could not be read. The page tries again.';
 const HTML = '<img src=x onerror="document.title=1"> **bold** <b>no</b>';
 
 mkdirSync(OUT, { recursive: true });
@@ -49,7 +50,7 @@ async function scenario(name, width, run, { at = OPEN_HOURS, state = EMPTY } = {
   page.on('pageerror', (e) => faults.push(e.message));
   try {
     await page.clock.install({ time: at });
-    await run({ page, fake, main: page.locator('main'), poll: async () => { const before = fake.reads; await page.clock.runFor(5100); assert.ok(fake.reads > before, 'the page does not read again'); } });
+    await run({ page, fake, main: page.locator('main'), poll: () => Promise.all([page.waitForResponse('**/api/v1/alpaca'), page.clock.runFor(5100)]) });
     assert.deepEqual(faults, []);
     console.log(`ok   ${name} (${width} px)`);
   } catch (e) {
@@ -112,7 +113,6 @@ await scenario('without an account the page has one sentence and a link', 390, a
 }, { state: NONE });
 
 await scenario('a failed read keeps no old value, and the next good one shows the page again', 390, async ({ page, fake, main, poll }) => {
-  const FAILED = 'The state of the test account could not be read. The page tries again.';
   fake.state = undefined;
   await page.goto(PAGE);
   await shows(main, FAILED);
@@ -175,8 +175,7 @@ for (const width of [390, 1440]) {
       assert.equal(await tokenOf(page).getAttribute('type'), 'password');
       await tokenOf(page).fill('invented-token');
       // neither a new state nor a failed read closes the dialog or empties the field
-      for (const state of [undefined, { ...EMPTY, value: '7.00' }]) { fake.state = state; await poll(); }
-      await shows(main, '7.00');
+      for (const [state, text] of [[undefined, FAILED], [{ ...EMPTY, value: '7.00' }, '7.00']]) { fake.state = state; await poll(); await shows(main, text); }
       assert.equal(await tokenOf(page).inputValue(), 'invented-token', 'a poll changed the token');
       await leave();
       await dialogOf(page).waitFor({ state: 'hidden' });
@@ -226,7 +225,7 @@ await scenario('a refusal stays readable in the dialog, and a double click sends
 });
 
 const LOST = 'The answer was lost. The order may be stored. Check the stored state on this page.';
-// the clock of the scenario does not move the limit of the request, so both cases wait for 10 real seconds
+// the clock of the scenario does not move the limit of the request, so this case waits for 10 real seconds
 await scenario('an order request without an answer ends, and the dialog closes', 390, async ({ page, fake, main }) => {
   await page.goto(PAGE);
   await button(page).click();
@@ -238,23 +237,20 @@ await scenario('an order request without an answer ends, and the dialog closes',
   assert.equal(fake.sent.length, 1);
 });
 
-await scenario('an order that waits too long behind a settings request never leaves', 390, async ({ page, fake, main }) => {
-  const settings = Promise.withResolvers();
-  await page.route('**/api/v1/settings', async (route) => { await settings.promise; await route.fulfill({ status: 503, json: { error: 'late' } }); });
+await scenario('an open settings request does not hold the order', 390, async ({ page, fake, main }) => {
+  await page.route('**/api/v1/settings', () => {}); // it gets no answer
   const asked = page.waitForRequest('**/api/v1/settings');
   await page.goto('/settings');
   await asked;
-  await page.getByRole('link', { name: 'Portfolio', exact: true }).first().click(); // without a reload, so the queue stays
+  await page.getByRole('link', { name: 'Portfolio', exact: true }).first().click(); // without a reload, so the request stays open
   await main.getByRole('link', { name: 'Alpaca test account', exact: true }).click();
   await button(page).click();
   await tokenOf(page).fill('invented-token');
+  fake.answers.push(stores(fake, WAITING));
   await pressIn(page, 'Send order');
-  await page.waitForTimeout(10_500);
-  assert.equal(await dialogOf(page).isVisible(), true, 'the order did not wait in the queue');
-  settings.resolve();
-  await shows(main.getByRole('alert'), LOST);
-  await page.waitForTimeout(300);
-  assert.deepEqual(fake.sent, []);
+  await shows(main.getByRole('status'), 'The test order is stored. The program sends it within seconds.');
+  await dialogOf(page).waitFor({ state: 'hidden' });
+  assert.equal(fake.sent.length, 1);
 });
 
 await scenario('after a lost answer the page shows the stored state', 390, async ({ page, fake, main }) => {
@@ -319,7 +315,7 @@ for (const [width, height] of SIZES) {
     };
     for (const [name, state, text] of [
       ['none', NONE, 'Alpaca test account'], ['before', EMPTY, 'No positions.'], ['waiting', WAITING, 'Stored. Alpaca has not confirmed it yet.'], ['filled', FILLED, '512.123456789'],
-      ['stop', { ...STOPPED, order: FILLED.order }, DIFFERENCE], ['failure', { ...FILLED, failure: NO_ANSWER }, 'filled'], ['unread', undefined, 'The state of the test account could not be read. The page tries again.'],
+      ['stop', { ...STOPPED, order: FILLED.order }, DIFFERENCE], ['failure', { ...FILLED, failure: NO_ANSWER }, 'filled'], ['unread', undefined, FAILED],
       ['refused', { ...EMPTY, order: order({ state: 'refused', reason: 'x'.repeat(300) }), value: '12345678901234567890.123456789012345678' }, 'x'.repeat(300)],
     ]) {
       fake.state = state;

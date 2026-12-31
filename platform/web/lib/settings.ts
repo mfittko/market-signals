@@ -46,18 +46,17 @@ export function loadSettings(): Promise<boolean> {
 
 // Sends a request to an operator route that can change a setting. The held revision follows only the change of this call.
 // When another change came first or an answer was lost, it stays, and the next save is refused.
-// A signal that aborts while the request still waits for its turn keeps it from leaving.
-export function operatorWrite(path: string, method: 'PUT' | 'POST' | 'DELETE', token: string, body?: object, signal?: AbortSignal): Promise<Record<string, unknown>> {
+export function operatorWrite(path: string, method: 'PUT' | 'DELETE', token: string, body?: object): Promise<Record<string, unknown>> {
   return inTurn(async () => {
     const answer = await api<{ revision?: number; changed?: string[] }>(`/operator/${path}`,
-      { method, headers: { Authorization: `Bearer ${token}` }, body: body && JSON.stringify(body), signal });
+      { method, headers: { Authorization: `Bearer ${token}` }, body: body && JSON.stringify(body) });
     const { revision, changed } = answer;
     if (changed?.length && held.data && revision === held.data.revision + 1) set({ data: { ...held.data, revision } });
     return answer;
   });
 }
 
-// Sorts a failed operatorWrite: a refused token, or the text of the api. Without a text, the answer was lost, and the
+// Sorts a failed operator request: a refused token, or the text of the api. Without a text, the answer was lost, and the
 // message then comes from the browser and can hold the token.
 export const operatorFailure = ({ status, code, message, body }: ApiError) => ({ badToken: status === 401 && !code, text: body?.error ? message : undefined });
 export const BAD_TOKEN = 'The api did not accept the operator token. The token is wrong, or MS_OPERATOR_TOKEN is not set.';

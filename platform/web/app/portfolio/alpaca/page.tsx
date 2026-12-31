@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { api, type ApiError } from '@/lib/api';
-import { BAD_TOKEN, operatorFailure, operatorWrite } from '@/lib/settings';
+import { BAD_TOKEN, operatorFailure } from '@/lib/settings';
 import { inTradingHours, when } from '@/lib/time';
 import { Card, ConfirmDialog, Loading, Stat } from '@/components/ui';
 
@@ -71,12 +71,13 @@ export default function AlpacaPage() {
   const focusNotes = () => notes.current?.focus({ preventScroll: true });
   const leave = (next: typeof note) => { dialog.current?.close(); setNote(next); focusNotes(); };
   const send = async () => {
-    const typed = token.current?.value ?? '';
+    const Authorization = `Bearer ${token.current?.value ?? ''}`;
     clearToken();
     setBusy(true); setRefusal('');
     try {
-      // the limit starts at the click, so an order that waits too long behind a settings request never leaves
-      if (!(await operatorWrite('alpaca/test-order', 'POST', typed, undefined, AbortSignal.timeout(10_000))).ok) throw new Error('the answer does not confirm the order');
+      // the order changes no setting, so it does not wait behind the settings requests of the tab
+      const { ok } = await api<{ ok?: boolean }>('/operator/alpaca/test-order', { method: 'POST', headers: { Authorization }, signal: AbortSignal.timeout(10_000) });
+      if (!ok) throw new Error('the answer does not confirm the order');
       leave({ ok: true, text: 'The test order is stored. The program sends it within seconds.' });
     } catch (e) {
       const { badToken, text } = operatorFailure(e as ApiError);
