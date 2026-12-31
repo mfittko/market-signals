@@ -15,6 +15,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
 
 // address is the only address of this client. The program holds no address for real orders.
@@ -194,6 +197,50 @@ func ReadAccount(ctx context.Context, key Key, network http.RoundTripper) (Accou
 	if !a.valid() {
 		return Account{}, ErrUnreachable
 	}
+	return a, nil
+}
+
+// The refusals of ReadAsset. Their texts are fixed, as those of a request.
+var (
+	ErrInvalidTicker = errors.New("The ticker has a wrong form. Write it as Alpaca does, for example AAPL or BRK.B.")
+	ErrUnknownTicker = errors.New("Alpaca does not know this ticker. Check the spelling. Some tickers with a dot cannot be added.")
+	ErrNotSupported  = errors.New("This ticker is not supported. Choose an active US stock or fund of an exchange.")
+)
+
+// Asset is one stock or fund. Name has at most 120 characters.
+type Asset struct {
+	Ticker   string `json:"symbol"`
+	Name     string `json:"name"`
+	Exchange string `json:"exchange"`
+	Class    string `json:"class"`
+	Status   string `json:"status"`
+}
+
+var exchangeForm = regexp.MustCompile(`^[A-Za-z]{1,20}$`)
+
+// ReadAsset returns the active US stock or fund of ticker, one of the refusals above or one of the fixed errors.
+func ReadAsset(ctx context.Context, key Key, network http.RoundTripper, ticker string) (Asset, error) {
+	if !marketdata.AlpacaTicker.MatchString(ticker) {
+		return Asset{}, ErrInvalidTicker
+	}
+	status, data := request(ctx, key, network, http.MethodGet, "/v2/assets/"+ticker, nil, maxBody)
+	if status == http.StatusNotFound {
+		return Asset{}, ErrUnknownTicker
+	}
+	var a Asset
+	if err := decode(key, status, data, &a); err != nil {
+		return Asset{}, err
+	}
+	switch {
+	case a.Ticker != ticker || a.Class == "" || a.Status == "":
+		return Asset{}, ErrUnreachable
+	case a.Class != "us_equity" || a.Status != "active" || a.Exchange == "OTC":
+		return Asset{}, ErrNotSupported
+	case strings.TrimSpace(a.Name) == "" || strings.ContainsFunc(a.Name, func(r rune) bool { return !unicode.IsGraphic(r) }) || !exchangeForm.MatchString(a.Exchange):
+		return Asset{}, ErrUnreachable
+	}
+	name := []rune(strings.TrimSpace(a.Name))
+	a.Name = string(name[:min(len(name), 120)])
 	return a, nil
 }
 

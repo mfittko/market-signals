@@ -308,6 +308,7 @@ export default function Desk() {
       {!!swing?.trades.length && <section aria-label="Swing trades" className="small" style={{ marginBottom: 16 }}>{swing.trades.map((t) => <SwingLine key={t.instrument + t.entryTime} t={t} />)}</section>}
       {!rows ? !error && !lost && <Loading /> : <>
         <div className="found"><span role="status">{query && (matches === 0 ? 'No instrument matches.' : `${matches} ${matches === 1 ? 'match' : 'matches'}`)}</span>
+          {query && matches === 0 && <Link href="/settings#providers">Add a US stock or fund by its ticker</Link>}
           {query && <button type="button" className="ghost" onClick={() => { setText(''); box.current?.focus(); }}>Clear search</button>}</div>
         {favRows.length > 0 && <section aria-label="Favourites" style={{ marginBottom: 20 }}>
           <h2 className="small muted" style={{ margin: '0 0 8px' }}>Favourites</h2>

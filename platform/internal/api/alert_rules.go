@@ -15,7 +15,7 @@ import (
 // Test hook for the rule routes.
 var ruleNow = time.Now
 
-var errNoAlerts = errors.New("Alerts for this market are not available yet, because the program does not store its bars. Choose another market.")
+var errNoAlerts = errors.New("Alerts for this instrument are not available yet, because the program does not store its bars. Choose another instrument.")
 
 // parseRule reads a new or changed rule of a route or a card. It refuses a market without stored bars, where the rule
 // would never fire.

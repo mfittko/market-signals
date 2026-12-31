@@ -97,10 +97,11 @@ func (s *PriceSource) load(ctx context.Context, instrument string, l *priceLoad)
 	defer cancel()
 	p, until, err := s.Feeds.Quote(ctx, s.now, instrument)
 	s.mu.Lock()
-	if l.until = until; until.IsZero() {
+	current := s.loads[instrument] == l // false after a Forget
+	if l.until = until; until.IsZero() && current {
 		delete(s.loads, instrument) // the next call retries upstream
 	}
-	if err == nil {
+	if err == nil && current {
 		m, seen := s.moves[instrument]
 		if seen {
 			p.PrevMid = m.prev
@@ -113,6 +114,14 @@ func (s *PriceSource) load(ctx context.Context, instrument string, l *priceLoad)
 	l.p, l.err = p, err
 	s.mu.Unlock()
 	close(l.done)
+}
+
+// Forget drops the price and the last change of a removed instrument. A load that still runs does not bring them back.
+func (s *PriceSource) Forget(instrument string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.loads, instrument)
+	delete(s.moves, instrument)
 }
 
 var errNoBidAsk = errors.New("pricing returned no bid/ask")
