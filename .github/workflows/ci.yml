@@ -250,7 +250,9 @@ jobs:
       # both versions are in the key, and restore-keys must stay out.
       - name: Name the WebKit cache
         id: webkit
-        run: echo "key=webkit-${ImageOS:?}-${ImageVersion:?}-$(pnpm exec playwright --version | cut -d' ' -f2)" >>"$GITHUB_OUTPUT"
+        run: |
+          version="$(pnpm exec playwright --version | cut -d' ' -f2)"
+          echo "key=webkit-${ImageOS:?}-${ImageVersion:?}-${version:?}" >>"$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: |
@@ -272,6 +274,8 @@ jobs:
             sudo timeout 2m apt-get install -y --no-install-recommends "$debs"/*.deb &&
               pnpm exec playwright install webkit && exit 0
             echo "the cached packages do not install"
+            # apt-get accepts an existing package by its size alone, so a damaged one would fail every try
+            rm -f "$debs"/*.deb
           fi
           echo "Dir::Cache::archives \"$debs/\";" | sudo tee /etc/apt/apt.conf.d/99webkit
           for try in 1 2 3; do
