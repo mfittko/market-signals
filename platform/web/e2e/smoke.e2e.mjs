@@ -2745,6 +2745,7 @@ Object.assign(PAGE_CHECKS, {
     // the saved list: no candles, and in the first 5 seconds at most three prices for each instrument
     const asked = [];
     page.on('request', (r) => { const [, slug, what] = /\/instruments\/([^/]+)\/(live|price)/.exec(r.url()) ?? []; if (slug) asked.push({ slug, what, at: Date.now() }); });
+    page.once('framenavigated', () => { asked.length = 0; }); // the old page asks for prices until the new one replaces it
     await page.reload({ waitUntil: 'load' });
     await see('.lines li');
     await page.waitForTimeout(5500);

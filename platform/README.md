@@ -313,8 +313,8 @@ Each change of a console page meets this standard, phones that are held sideways
      them. Text areas, checkboxes, links in the text, buttons that look like a link and the row buttons in the table of
      versions have no smallest height. The star of a tile keeps its own smallest size of 28 by 28 px.
    - Something that can be pressed is never a pill. In Standard, the bot link and the label "Signal alerts" on the
-     instrument page have the corner `--radius`. The bot mark inside a Desk tile may be round, because the whole tile is
-     the link.
+     instrument page have the corner `--radius`. The bot mark inside a Desk tile or a list row may be round, because the
+     mark is only a part of the larger link.
    - A design in `web/app/designs.css` may replace these tokens of `web/app/globals.css`: the colours, the type
      families, `--radius`, `--radius-card`, `--fs-small` and `--menu`. `--menu` always equals the height of the menu in
      one row, because the copilot beside the page starts there. A design may also set its own text sizes from 12 px up. It
