@@ -72,7 +72,7 @@
   {
     "name": "settings",
     "title": "Settings",
-    "shows": "Tab Bots: the paper bots. Tab Alerts: the signal alerts per market and notifications. Tab Models: the model for the chat, the signal filter and the bots, the prediction model, and the key for voice. Tab Providers: Alpaca test account, stock, fund and OANDA prices, the OANDA switch and its shown instruments. Tab Filter: the signal filter and news. Tab Theme: design and colours. No page of the console shows or activates the drafts of save_gate_prompt.",
+    "shows": "Tab Bots: the paper bots. Tab Alerts: the signal alerts per market and notifications. Tab Models: the model for the chat, the signal filter and the bots, the prediction model, and the key and the settings for voice. Tab Providers: Alpaca test account, stock, fund and OANDA prices, the OANDA switch and its shown instruments. Tab Filter: the signal filter and news. Tab Theme: design and colours. No page shows or activates the drafts of save_gate_prompt.",
     "values": { "Tab": ["Bots", "Alerts", "Models", "Providers", "Filter", "Theme"], "Show source footnotes on breaking news": ["on", "off"] },
     "filters": ["Tab"],
     "forms": [

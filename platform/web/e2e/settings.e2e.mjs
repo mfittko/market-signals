@@ -653,8 +653,70 @@ await scenario('the key of the voice provider is stored and cleared, and it is n
   await page.reload();
   await card.waitFor();
   assert.deepEqual([await key.inputValue(), await key.getAttribute('placeholder')], ['', MASK]);
-  assert.doesNotMatch(await page.content(), /voice-2/);
+  // the detection of speech has its own buttons, and no answer of the api holds the key
+  const answers = [];
+  page.on('response', (r) => { if (r.url().endsWith('/api/v1/settings')) answers.push(r.text()); });
+  await card.getByLabel('Sensitivity (%)').fill('30');
+  await pressed(page, saveIn(card));
+  await says(card, 'status', /^Saved\./);
+  assert.equal(await stored(), MASK);
+  assert.ok(answers.length, 'no answer was read');
+  assert.doesNotMatch((await Promise.all(answers)).join() + await page.content(), /voice-2/);
 });
+
+for (const width of [1280, 390]) {
+  await scenario('the detection of speech is saved, refused outside its limits and reset without the key', width, async ({ stack, open }) => {
+    const page = await open('/settings#models');
+    const card = cardNamed(page, 'Voice'), save = saveIn(card), reset = saveIn(card, 'Reset');
+    const [sensitivity, silence] = ['Sensitivity (%)', 'Silence that ends a question (ms)'].map((l) => card.getByLabel(l, { exact: true }));
+    const interrupt = card.getByRole('checkbox', { name: 'Speech can interrupt an answer', exact: true });
+    const shows = async (...wanted) => { await ticked(interrupt, wanted.pop()); assert.deepEqual([await sensitivity.inputValue(), await silence.inputValue()], wanted); };
+    const DONE = 'Saved. Voice uses this from the next answer, or after a new start of voice.';
+    const sent = patchesOf(page), last = () => { const { baseRevision, ...patch } = sent.at(-1); return patch; };
+    const stored = async () => { const { INWORLD_API_KEY: key, voiceSensitivity, voiceSilenceMs, voiceInterrupt } = (await stack.stored()).settings; return [key, voiceSensitivity, voiceSilenceMs, voiceInterrupt]; };
+    await card.waitFor();
+    await shows('25', '192', true);
+    for (const hint of ['Lower ignores more noise and echo. Higher also hears a quiet voice.', 'Longer lets you pause within a question. The answer then starts later.',
+      'When this is off, the copilot does not hear you while it thinks and speaks. Stop ends an answer.']) await card.getByText(hint, { exact: true }).waitFor();
+    await sensitivity.focus();
+    await page.keyboard.press('ArrowUp');
+    await shows('30', '192', true);
+    await sensitivity.fill('40');
+    await silence.fill('480');
+    await pressed(page, interrupt);
+    await pressed(page, save);
+    await says(card, 'status', DONE);
+    assert.ok(await focused(save), 'the button lost the focus');
+    assert.deepEqual(last(), { voiceSensitivity: 40, voiceSilenceMs: 480, voiceInterrupt: false });
+    assert.deepEqual(await stored(), [MASK, 40, 480, false]);
+    await page.reload();
+    await card.waitFor();
+    await shows('40', '480', false);
+
+    const refused = async (field, value, text) => {
+      const before = await field.inputValue();
+      await field.fill(value);
+      await pressed(page, save);
+      await says(card, 'alert', `Not saved. ${text}. Correct the value, then save again.`);
+      assert.equal(await field.inputValue(), value, 'the refusal dropped the typed value');
+      assert.deepEqual(await stored(), [MASK, 40, 480, false]);
+      await field.fill(before);
+    };
+    for (const value of ['9', '91', '25.5', '']) await refused(sensitivity, value, 'Sensitivity (%): must be an integer from 10 to 90');
+    for (const value of ['95', '2881', '']) await refused(silence, value, 'Silence that ends a question (ms): must be an integer from 96 to 2880');
+
+    await silence.fill('960'); // a typed value goes away with the reset
+    await pressed(page, reset);
+    await says(card, 'status', DONE);
+    assert.deepEqual(last(), { voiceSensitivity: null, voiceSilenceMs: null, voiceInterrupt: null });
+    assert.deepEqual(await stored(), [MASK, undefined, undefined, undefined]);
+    await shows('25', '192', true);
+    await page.reload();
+    await card.waitFor();
+    await shows('25', '192', true);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the page scrolls sideways');
+  }, { ...GO_SETTINGS, INWORLD_API_KEY: 'voice-1' });
+}
 
 for (const width of [1440, 390]) {
   await scenario('the address opens the notifications card, and Pushover without keys can only be switched off', width, async ({ stack, open, context }) => {

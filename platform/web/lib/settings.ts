@@ -77,6 +77,7 @@ export const LABELS = {
   models: 'Model', OPENAI_BASE_URL: 'Base URL', maxCompletionTokens: 'Max completion tokens', freshBars: 'Fresh flip window',
   impulseVolMult: 'Impulse volume multiple', impulseVolWindow: 'Impulse volume window', impulseCooldownBars: 'Impulse cooldown',
   filterMaxCompletionTokens: 'Filter completion token limit', filterModel: 'Model of the alert filter',
+  voiceSensitivity: 'Sensitivity (%)', voiceSilenceMs: 'Silence that ends a question (ms)', voiceInterrupt: 'Speech can interrupt an answer',
 };
 const labelled = (text: string) => text.replace(/^invalid settings: /, '').replace(/(^|; )(\w+):/g, (_, start, key) => `${start}${LABELS[key as keyof typeof LABELS] ?? key}:`);
 function refusal(e: ApiError, toggle: boolean): string {

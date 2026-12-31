@@ -3,7 +3,7 @@
 // With `realSocket`, the page keeps its WebSocket, and only the media parts are replaced.
 export async function replaceVoice(page, { realSocket = false } = {}) {
   await page.addInitScript((realSocket) => {
-    const voice = window.voice = { asked: [], tracks: [], played: [], sent: [], contexts: [], pieces: [], socket: null, permission: null, module: null, broken: false, rate: 48000 };
+    const voice = window.voice = { asked: [], tracks: [], played: [], sent: [], heard: [], contexts: [], speakers: [], pieces: [], socket: null, permission: null, module: null, broken: false, mute: false, rate: 48000 };
     class Track extends EventTarget { on = true; stop() { this.on = false; } }
     const getUserMedia = async (wanted) => {
       voice.asked.push(wanted);
@@ -14,7 +14,18 @@ export async function replaceVoice(page, { realSocket = false } = {}) {
     };
     Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
     window.MediaRecorder ??= class {}; // WebKit on Linux has none, and the console then hides "Mic"
-    const part = () => ({ connect() {}, disconnect() {} });
+    const part = () => ({ connect(to) { this.to = to; }, disconnect() {} });
+    // `plays` holds the type of the browser event in which each call of play came, and `mute` refuses the call
+    window.Audio = class extends EventTarget {
+      paused = true; srcObject = null; plays = [];
+      constructor() { super(); voice.speakers.push(this); }
+      async play() {
+        this.plays.push(window.event?.type);
+        if (voice.mute) throw new DOMException('no', 'NotAllowedError');
+        this.paused = false;
+      }
+      pause() { if (this.paused) return; this.paused = true; this.dispatchEvent(new Event('pause')); }
+    };
     window.AudioContext = class {
       destination = {}; open = true;
       processors = {};
@@ -28,6 +39,7 @@ export async function replaceVoice(page, { realSocket = false } = {}) {
       get currentTime() { return performance.now() / 1000; }
       async resume() {}
       async close() { this.open = false; }
+      createMediaStreamDestination() { return { ...part(), stream: {} }; }
       createMediaStreamSource() { if (voice.broken) throw new Error('no source'); return part(); }
       createBuffer(_, length, rate) { const data = new Float32Array(length); return { duration: length / rate, getChannelData: () => data }; }
       createBufferSource() {
@@ -54,7 +66,10 @@ export async function replaceVoice(page, { realSocket = false } = {}) {
       static OPEN = 1;
       readyState = 0; bufferedAmount = 0;
       constructor(url, ...rest) { super(); if (!url.endsWith('/api/v1/voice')) return new Real(url, ...rest); voice.socket = this; }
-      send(data) { voice.sent.push(typeof data === 'string' ? JSON.parse(data) : data.byteLength); }
+      send(data) {
+        voice.sent.push(typeof data === 'string' ? JSON.parse(data) : data.byteLength);
+        if (typeof data !== 'string') voice.heard.push(data.some(Boolean)); // whether the piece holds more than silence
+      }
       close() { this.readyState = 3; }
     };
     voice.on = () => voice.tracks.filter((t) => t.on).length;
@@ -66,8 +81,8 @@ export async function replaceVoice(page, { realSocket = false } = {}) {
     voice.drop = () => { voice.socket.readyState = 3; voice.socket.dispatchEvent(new Event('close')); };
   }, realSocket);
   return {
-    // each event goes to the console as a message, and a number as a sound of so many seconds
-    get: (...events) => page.evaluate((list) => list.forEach((e) => window.voice.get(typeof e === 'number' ? new Int16Array(24_000 * e).buffer : JSON.stringify(e))), events),
+    // each event goes to the console as a message, and a number as a sound of so many seconds; speech interrupts an answer if a question does not say otherwise
+    get: (...events) => page.evaluate((list) => list.forEach((e) => window.voice.get(typeof e === 'number' ? new Int16Array(24_000 * e).buffer : JSON.stringify(e.type === 'question' ? { speechInterrupts: true, ...e } : e))), events),
     sent: () => page.evaluate(() => window.voice.sent),
     // taps "Voice" and opens the connection, up to the message "ready"
     async start() {
