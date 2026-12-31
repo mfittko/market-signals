@@ -1533,8 +1533,8 @@ The price `mid` of an Alpaca instrument is always the last trade, and `time` is 
 `spread` come from the newest quote, so the page shows a wide spread beside the price. They are `null` when a side is missing
 or the bid is above the ask. An answer without a trade is a `bad_answer`. When the last trade is older than 15 minutes during
 the session, the Desk shows the price in grey with the weekday and time of the trade, and the page says for example
-"last trade Wed 21:58" in place of "live · updated". For each other price, the tooltip on the Desk says "Live price" with
-the time of the price.
+"last trade Wed 21:58" in place of "live · updated". With "Split", an OANDA price that is more than 15 minutes old is also
+grey with its weekday and time. For each other price, the tooltip on the Desk says "Live price" with the time of the price.
 
 | Route | Answer |
 |---|---|
@@ -1577,9 +1577,10 @@ It asks for the key ID and the secret, sends up to 19 requests and stores nothin
 While the source works, the card "Alpaca prices" has the field "Ticker". Enter for example AAPL and press "Find". A dialog
 shows the ticker, the name and the exchange. "Add" stores the instrument, and nothing is stored before. The new instrument
 has the same charts and the same price as the first funds, and it has no signals, bots, agents, predictions or alert rules.
-The card also writes it into the favourites of the Desk in this browser, so the Desk shows it with each filter. An open Desk
-in another tab can overwrite this entry. To see the instrument then, enter its ticker in the box "Find an instrument" on
-the Desk.
+The card also writes it into the favourites of the Desk in this browser, so the Desk "Standard" shows it with each filter.
+"Split" shows it under "All instruments" and under its category "US stocks" or "Funds", also with "Mine". An open Desk in
+another tab can overwrite this entry. To see the instrument then, enter its ticker in the box "Find an instrument" on the
+Desk.
 
 "Remove" beside an instrument deletes it after a dialog, also a first fund, also without a key and during a fault. Its page
 and its price then answer 404. "Add first funds" brings a removed first fund back. The removal has three steps:
