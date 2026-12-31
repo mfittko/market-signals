@@ -2660,8 +2660,10 @@ Object.assign(PAGE_CHECKS, {
       new MutationObserver(() => { if (names() !== window.changes.at(-1)) window.changes.push(names()); }).observe(document.querySelector('main'), { childList: true, subtree: true });
     });
     const changes = async (want, when) => {
-      await page.waitForTimeout(100); // the page renders
-      const got = await page.evaluate(() => window.changes);
+      await page.waitForTimeout(100); // time for a change that must not come
+      const read = () => page.evaluate(() => window.changes);
+      for (const end = Date.now() + SETTLE_CAP_MS; Date.now() < end && (await read()).length < want.length;) await page.waitForTimeout(100);
+      const got = await read();
       expect(JSON.stringify(got) === JSON.stringify(want), `${when}: the instruments were ${JSON.stringify(got)}`);
     };
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
