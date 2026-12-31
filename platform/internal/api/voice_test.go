@@ -791,6 +791,47 @@ func TestVoiceThatSpeechCannotInterrupt(t *testing.T) {
 	})
 }
 
+// With the switch off, a question that waits during a tool gets its own answer, and its sound leaves the present one.
+func TestVoiceQuestionWaitsForAnAnswerWithATool(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newVoiceRig(t, &testutil.VoiceDouble{Answers: [][]event{{created, played("one")}, {created, said("First."), completed}, {created, said("Second."), completed}}}, nil)
+		r.stored = map[string]any{settings.VoiceInterrupt: false}
+		c := r.dial(voiceStart)
+		c.until("ready")
+		r.speak("One?")
+		got := c.until("sound")
+		sound := event{"type": "conversation.item.added", "item": event{"id": "waiting sound", "content": []any{event{"type": "input_audio"}}}}
+		for _, e := range []event{speechStarted, speechStopped, sound, transcript("Two?"), called("call-1", "price_distance", `{"from":1,"to":2}`), completed} {
+			r.double.Out <- e
+		}
+		got = append(append(got, c.until("done")...), c.until("done")...)
+		var texts []any
+		for _, e := range got {
+			switch e["type"] {
+			case "question":
+				texts = append(texts, e["text"])
+			case "done":
+				texts = append(texts, e["reply"])
+			}
+		}
+		if want := []any{"One?", "First.", "Two?", "Second."}; !slices.Equal(texts, want) {
+			t.Errorf("questions and answers %v, want %v", texts, want)
+		}
+		responses, deleted := 0, []int(nil) // the responses before each deletion of the sound
+		for _, m := range r.double.Messages() {
+			if m["type"] == "response.create" {
+				responses++
+			} else if m["item_id"] == "waiting sound" {
+				deleted = append(deleted, responses)
+			}
+		}
+		if n := r.double.Count("response.cancel"); n != 0 || responses != 3 || !slices.Equal(deleted, []int{1}) {
+			t.Errorf("%d cancels, %d responses, sound deleted after %v responses", n, responses, deleted)
+		}
+		c.conn.CloseNow()
+	})
+}
+
 // Speech that goes on when a question arrives follows the switch of the answer to this question.
 func TestVoiceSwitchChangesBetweenTwoQuestions(t *testing.T) {
 	for _, interrupts := range []bool{true, false} { // the new value

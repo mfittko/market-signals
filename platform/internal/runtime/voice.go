@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,8 +90,13 @@ type VoiceSession struct {
 	tuned  VoiceDetection // the Threshold and the Silence that the provider has
 
 	mu       sync.Mutex
-	items    []string // the conversation at the provider, with the sound of each question
+	items    []voiceItem // the conversation at the provider, with the sound of each question
 	response *voiceResponse
+}
+
+type voiceItem struct {
+	id    string
+	sound bool // of the microphone
 }
 
 type voiceResponse struct {
@@ -105,9 +111,12 @@ type providerMessage struct {
 	Name       string
 	CallID     string `json:"call_id"`
 	Arguments  string
-	Item       struct{ ID string }
-	Error      struct{ Code string }
-	Response   struct {
+	Item       struct {
+		ID      string
+		Content []struct{ Type string }
+	}
+	Error    struct{ Code string }
+	Response struct {
 		Status string
 		Usage  voiceUsage
 	}
@@ -199,7 +208,8 @@ func (s *VoiceSession) read(ctx context.Context) {
 		}
 		s.mu.Lock()
 		if m.Type == "conversation.item.added" && m.Item.ID != "" {
-			s.items = append(s.items, m.Item.ID)
+			sound := slices.ContainsFunc(m.Item.Content, func(part struct{ Type string }) bool { return part.Type == "input_audio" })
+			s.items = append(s.items, voiceItem{m.Item.ID, sound})
 		}
 		r := s.response
 		s.mu.Unlock()
@@ -423,11 +433,12 @@ func joinText(parts ...string) string {
 }
 
 // ask sends the messages that the provider does not have. The first call replaces the conversation at the provider, which
-// also holds the sound of the present question.
+// also holds the sound of the present question. A later call deletes only the sound since then, because it belongs to the
+// next question.
 func (a *VoiceAnswer) ask(ctx context.Context, req map[string]any, r *voiceResponse) error {
-	s := a.Session
+	s, first := a.Session, a.sent == 0
 	messages, _ := req["messages"].([]map[string]any)
-	if a.sent == 0 {
+	if first {
 		specs, _ := req["tools"].([]map[string]any)
 		var tools []map[string]any
 		for _, spec := range specs { // the provider takes the fields of the function beside the type
@@ -449,17 +460,24 @@ func (a *VoiceAnswer) ask(ctx context.Context, req map[string]any, r *voiceRespo
 			return err
 		}
 		a.sent, a.size = 1, len(s.config)
-		s.mu.Lock()
-		old := s.items
-		s.items = nil
-		s.mu.Unlock()
-		for i, id := range old {
-			if _, err := s.send(ctx, map[string]any{"type": "conversation.item.delete", "item_id": id}); err != nil {
-				s.mu.Lock()
-				s.items = append(old[i:], s.items...) // the next question deletes them
-				s.mu.Unlock()
-				return err
-			}
+	}
+	var old, kept []voiceItem
+	s.mu.Lock()
+	for _, item := range s.items {
+		if first || item.sound {
+			old = append(old, item)
+		} else {
+			kept = append(kept, item)
+		}
+	}
+	s.items = kept
+	s.mu.Unlock()
+	for i, item := range old {
+		if _, err := s.send(ctx, map[string]any{"type": "conversation.item.delete", "item_id": item.id}); err != nil {
+			s.mu.Lock()
+			s.items = append(old[i:], s.items...) // the next question deletes them
+			s.mu.Unlock()
+			return err
 		}
 	}
 	text := func(role, content string) map[string]any {
