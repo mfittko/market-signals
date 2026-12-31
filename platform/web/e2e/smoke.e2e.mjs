@@ -1726,7 +1726,7 @@ Object.assign(PAGE_CHECKS, {
     for (const [viewport, open, part, pairs] of [
       [laptop, settings('#bots'), bot, [['WTICO/USD M5', 'NAS100/USD M15'], ['XAG/USD M15', 'EUR/USD H1']]],
       [laptop, settings('#alerts'), card, [[/^Signal alerts per market/, 'Alerts and notifications']]],
-      [laptop, settings('#models'), card, [['Chat and model', 'Prediction model']]],
+      [laptop, settings('#models'), card, [['Chat and model', 'Model of the alert filter']]],
       [laptop, portfolio, card, [['Equity', 'Open positions (1)'], ['Equity', 'Closed trades (1)'], ['Equity', /^Agent positions/]]],
       [laptop, () => openFeed(page), card, [['Alert rules', 'Recent'], ['Follow-through watches', 'Recent']]],
       [desktop, instrument, card, [['Prediction', 'Agents']]],

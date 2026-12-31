@@ -194,6 +194,39 @@ func TestChatStoredSelection(t *testing.T) {
 	}
 }
 
+func TestChatIgnoresTheModelOfTheAlertFilter(t *testing.T) {
+	d := testutil.DB(t)
+	for _, provider := range []string{"none", "openai", "openai-compatible", "claude-code"} {
+		stored := map[string]any{"provider": provider, "OPENAI_API_KEY": "fixture", "models": map[string]any{provider: "chat-model"}, settings.FilterModel: nil}
+		if provider == "none" {
+			delete(stored, "models")
+		}
+		if provider == "openai-compatible" {
+			stored["OPENAI_BASE_URL"] = "https://compat.example"
+		} else {
+			stored["OPENAI_BASE_URL"] = nil
+		}
+		var want chatSelection
+		var wantErr error
+		for i, own := range []any{nil, map[string]any{"provider": "openai", "model": "own"}, map[string]any{"provider": "claude-code", "model": "own"}} {
+			stored[settings.FilterModel] = own
+			if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, stored, nil); err != nil {
+				t.Fatal(err)
+			}
+			got, err := chatProvider(t.Context(), d, "/opt/claude")
+			if i == 0 {
+				want, wantErr = got, err
+				if provider != "none" && (err != nil || got.Model != "chat-model") {
+					t.Fatalf("%s: %q %v", provider, got.Model, err)
+				}
+			}
+			if got != want || err != wantErr {
+				t.Errorf("%s with the filter model %v: %q %v, want %q %v", provider, own, got.Model, err, want.Model, wantErr)
+			}
+		}
+	}
+}
+
 func TestChatCancelProvider(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
 	started, stopped := make(chan struct{}), make(chan struct{})
