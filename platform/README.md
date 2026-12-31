@@ -910,12 +910,13 @@ The model can make tool calls in seven of the at most eight rounds of an answer 
   unavailable" for this call and keeps the other results. A panic also writes one line `chat tool panic` with its stack. A
   panic in the shared run of `market_prediction` writes the line `prediction panic` with its stack in place of it. A change
   that reached its limit still counts as the one change of the answer, because it can be stored.
-- After a stop, the answer ends at once, also while reads run.
+- After a stop, a typed answer ends at once, also while reads run. In a voice answer, the calls that run end first, and no later
+  call starts.
 - In `sentinel_news.mjs`, GDELT, NewsAPI.ai and GNews start with the other sources and have 3.5 seconds each. The other sources
   have 15 seconds. The sentinel briefing uses the same limits.
 - The log has one line `chat step` for each round and each call that ran: `kind` (`round` or `call`), `name` (the tool, or `chat` or
   `voice` for a round), `ms`, `size` (the bytes of the text) and, for a round, `calls`. It holds no question, argument, result
-  or error text. After a stop, the calls that still run write no line.
+  or error text. After a stop of a typed answer, the calls that still run write no line.
 
 ### Map of the pages
 
