@@ -3175,7 +3175,13 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]
 
 const HIDDEN_NOTE = 'A hidden instrument is left out of the Desk and the lists. Its history stays.';
 const shownBox = (page, name) => oandaOf(page).getByRole('checkbox', { name, exact: true });
-const openChoice = (page) => oandaOf(page).getByText('Choose instruments', { exact: true }).click();
+// By keyboard, because the first state of the source moves this line down, and a click between press and release then misses it.
+const openChoice = async (page) => {
+  const line = oandaOf(page).locator('summary');
+  await line.waitFor(); // a hidden tab takes no focus
+  await line.press('Enter');
+  await shows(oandaOf(page), HIDDEN_NOTE);
+};
 
 await scenario('the operator hides an instrument without a use on the Desk and in the lists, and shows it again', 390, async ({ stack, open, context }) => {
   await context.unroute('**/api/v1/sources/oanda'); // the choice needs the uses of the real api
@@ -3184,7 +3190,6 @@ await scenario('the operator hides an instrument without a use on the Desk and i
   const page = await open('/settings#providers');
   const card = oandaOf(page);
   await openChoice(page);
-  await shows(card, HIDDEN_NOTE);
   await shownBox(page, wti).and(page.locator(':checked:disabled')).waitFor();
   await shows(card, 'Paper bot M5: Switch the bot off, then stop watching the pair.');
   await shows(card, 'Watched pair M5: Stop watching the pair.');
