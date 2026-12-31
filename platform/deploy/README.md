@@ -124,7 +124,8 @@ docker restart ms-worker ms-console
   while it checks it.
 - The restore is complete when it prints `restored.` and ends without an error.
 - When a restore is killed or fails in the middle, the api and the backup refuse to start on this database. Run the
-  restore again with the same folder or with another one.
+  restore again with the same folder until it prints `restored.`. Only then restore another folder, because a restore
+  leaves a file unchanged when its folder does not hold it.
 - The replaced files stay on the volume of the database in `/app/platform/.dev/.pre-restore-<time>.<letters>/`. Each
   restore adds such a folder, and nothing removes them. Remove them by hand when you do not need them any more.
 - After a power loss of the host during a restore, the database that the restore kept can be incomplete. Keep the backup
