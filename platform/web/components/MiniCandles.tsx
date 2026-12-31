@@ -40,11 +40,13 @@ export function MiniCandles({ slug, gran, height: H = 44, price = null }: { slug
       } catch (e) {
         if (dead) return;
         const { code } = e as ApiError;
-        if (code === 'candles_loading') { clearTimeout(soon); soon = setTimeout(pull, LOADING_RETRY_MS); return; } // the tile stays as it is
+        if (code === 'candles_loading') { clearTimeout(soon); soon = setTimeout(again, LOADING_RETRY_MS); return; } // the tile stays as it is
         if (code === 'no_timeframe') { clearInterval(t); setMissing(true); return; }
         setCs(cache.get(key)?.cs ?? []); // a failed request shows whatever is cached, which another request may have filled
       }
     };
+    // a hidden tab keeps the retry, so a returning tab does not wait for the interval
+    const again = () => { if (document.visibilityState === 'visible') void pull(); else soon = setTimeout(again, LOADING_RETRY_MS); };
     const t = setInterval(pull, REFRESH);
     void pull();
     return () => { dead = true; clearInterval(t); clearTimeout(soon); };

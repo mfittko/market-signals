@@ -33,12 +33,12 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     void read();
     return () => { reads.current++; };
   }, [read, keyChange]);
-  const fault = source?.state === 'fault';
+  const retry = source === null || source?.state === 'fault';
   useEffect(() => {
-    if (!fault) return;
+    if (!retry) return;
     const t = setInterval(() => { if (document.visibilityState === 'visible') void read(); }, RETRY_MS);
     return () => clearInterval(t);
-  }, [fault, read]);
+  }, [retry, read]);
 
   const add = async () => {
     if (busy) return;
@@ -55,7 +55,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
   return (
     <div role="group" aria-label="Alpaca prices">
       <Card title="Alpaca prices">
-        <p ref={line} tabIndex={-1}>{source === undefined ? 'Reading the state…' : source === null ? 'State unknown. Reload the page to try again.' : sentence(source)}</p>
+        <p ref={line} tabIndex={-1}>{source === undefined ? 'Reading the state…' : source === null ? 'State unknown. The page tries again every 30 seconds.' : sentence(source)}</p>
         {source?.state === 'ok' && funds.length < FIRST_FUNDS && <p><button type="button" onClick={() => void add()}>{busy ? 'Adding…' : 'Add first funds'}</button></p>}
         <div role="status">{source?.state === 'ok' && funds.length > 0 && <p>Charts and prices work now. Signal alerts for these markets are not available yet.</p>}</div>
         <div role="alert">{refusal && <p className="msg err">{refusal}</p>}</div>

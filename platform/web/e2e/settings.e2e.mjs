@@ -2661,9 +2661,17 @@ await scenario('the card Alpaca prices names each state and follows a change of 
   await shows(card, WORKS[2]);
   assert.equal(await page.evaluate(() => window.kept), true, 'the page was loaded again');
   assert.equal(fake.clicks, 0, 'funds were added without a click');
-  fake.down = true;
+  // a failed read during a fault does not end the reads
+  [fake.state, fake.reason] = SILENT;
+  await page.clock.install();
   await page.reload();
-  await shows(card, 'State unknown. Reload the page to try again.');
+  await shows(card, SILENT[2]);
+  fake.down = true;
+  await page.clock.fastForward(31_000); // jumps over the 30 s interval
+  await shows(card, 'State unknown. The page tries again every 30 seconds.');
+  Object.assign(fake, { down: false, state: WORKS[0], reason: WORKS[1] });
+  await page.clock.fastForward(31_000);
+  await shows(card, WORKS[2]);
 }, BOTS_OFF);
 
 await scenario('one click adds the four funds, and the button goes away while the links stay', 390, async ({ open, context }) => {
@@ -2820,6 +2828,13 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await page.locator('.chart-aside').getByText(/spread 0\.04$/).waitFor();
     assert.equal(await page.locator('.chart-aside').getByText('market closed').count(), 0);
     await seen(page, 'page-open');
+    if (height === 340) {
+      const chart = page.locator('.chart-card svg[role=img]').first();
+      await chart.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      await seen(page, 'page-chart');
+      const box = await chart.boundingBox();
+      assert.ok(box.y >= 0 && box.y + box.height <= height, `the chart does not fit on the screen: ${JSON.stringify(box)}`);
+    }
 
     fund.open = false;
     await page.goto(BASE);
@@ -2835,29 +2850,40 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await seen(page, 'tile-open');
   });
 
-  await scenario(`the Desk shows the four funds in an open and a closed market at a height of ${height} px`, width, async ({ open, context }) => {
+  await scenario(`the Desk shows the four funds beside today's markets in an open and a closed market at a height of ${height} px`, width, async ({ open, context }) => {
     const fund = { open: false };
     await prepareCandles(context, 'alp-*', fund);
-    await prepareDesk(context, FUNDS.map((f) => ({ ...f, slug: f.symbol.toLowerCase().replace('/', '-') })));
+    const today = [{ symbol: 'WTICO/USD', name: 'WTI oil', market: 'commodity', mid: 59.88 }, { symbol: 'BTC/USD', name: 'Bitcoin', market: 'crypto', mid: 64880.5 }];
+    const rows = [...today, ...FUNDS].map((row) => ({ ...row, slug: row.symbol.toLowerCase().replace('/', '-') }));
+    for (const { slug, mid } of rows.slice(0, today.length)) {
+      const candles = FUND_BARS.map((b) => ({ ...b, ...Object.fromEntries(['open', 'high', 'low', 'close'].map((k) => [k, b[k] * mid / FUND_BARS.at(-1).close])) }));
+      await context.route(`**/api/v1/instruments/${slug}/live?*`, (route) => route.fulfill({ json: { candles } }));
+      await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill({ json: { mid } }));
+    }
+    await prepareDesk(context, rows);
     const page = await open('/');
     await page.setViewportSize({ width, height });
-    await showAll(page);
-    const four = async (locator) => { await locator.nth(3).waitFor(); assert.equal(await locator.count(), 4); };
-    for (const state of ['closed', 'open']) {
-      fund.open = state === 'open';
-      await four(page.locator('.tile').getByText(fund.open ? '501.02' : 'Market closed', { exact: true }));
-      await four(page.locator('.tile svg[role=img]'));
+    await page.getByRole('checkbox', { name: /^Only with a bot or agent/ }).uncheck();
+    const count = async (locator, n) => { await locator.nth(n - 1).waitFor(); assert.equal(await locator.count(), n); };
+    const pictures = async (part) => {
+      for (const { mid } of today) await shows(page.locator('.tile'), String(mid));
       await noError(page);
       for (const colorScheme of ['light', 'dark']) {
         await page.emulateMedia({ colorScheme });
         await fits(page);
-        await page.screenshot({ path: join(OUT, `settings-fund-desk-${state}-${width}-${colorScheme}.png`), fullPage: true });
+        await page.screenshot({ path: join(OUT, `settings-fund-desk-${part}-${width}-${colorScheme}.png`), fullPage: true });
       }
+    };
+    for (const state of ['closed', 'open']) {
+      fund.open = state === 'open';
+      await count(page.locator('.tile').getByText(fund.open ? '501.02' : 'Market closed', { exact: true }), 4);
+      await count(page.locator('.tile svg[role=img]'), 6);
+      await pictures(state);
     }
     await resolution(page).selectOption('H1');
-    await four(page.locator('.tile').getByText('This market has no H1 candles. M1 to M30 work.', { exact: true }));
-    await fits(page);
-    await page.screenshot({ path: join(OUT, `settings-fund-desk-h1-${width}.png`), fullPage: true });
+    await count(page.locator('.tile').getByText('This market has no H1 candles. M1 to M30 work.', { exact: true }), 4);
+    await count(page.getByRole('img', { name: /^H1 candles, last / }), 2);
+    await pictures('h1');
   });
 }
 
@@ -2885,6 +2911,26 @@ await scenario('the tile and the page of a fund wait for the first read and ask 
   await lacks(page.locator('main'), 'Live data unavailable');
   await page.locator('.chart-card svg[role=img]').waitFor();
   assert.deepEqual(fund.asked, ['M5', 'M5', 'M5']);
+});
+
+await scenario('a tile that was hidden during its first read asks again soon after the return', 390, async ({ open, context }) => {
+  const fund = { open: true, loading: Infinity };
+  await prepareFund(context, fund);
+  await prepareDesk(context, [{ ...FUNDS[2], slug: 'smoke-test' }]);
+  const page = await context.newPage();
+  await page.clock.install();
+  await page.goto(BASE);
+  const first = page.waitForResponse((r) => r.url().includes('/live?'));
+  await showAll(page);
+  assert.equal((await first).status(), 503);
+  await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }));
+  await page.clock.fastForward(2_100); // the retry falls into the hidden time
+  const asked = fund.asked.length;
+  await page.clock.fastForward(2_100);
+  assert.equal(fund.asked.length, asked, 'a hidden tile asks');
+  fund.loading = 0;
+  await page.evaluate(() => { delete document.visibilityState; });
+  await page.getByRole('img', { name: /^M5 candles, last / }).waitFor(); // within 10 s, and the normal pace is 30 s
 });
 
 await scenario('a tile asks no more for a timeframe that its market does not have', 390, async ({ open, context }) => {

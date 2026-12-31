@@ -15,6 +15,11 @@ import (
 // The owner check runs against a stand-in for curl, which keeps its arguments and its input and answers invented bars.
 func TestTheOwnerCheckSendsTheListedFieldsAndShowsNoKeyAndNoPrice(t *testing.T) {
 	const id, secret, price = "invented-id", "invented-secret", "123.456"
+	const script = "../../scripts/alpaca-fields.sh"
+	// the test cache of Go sees a change only of a file that the test itself opens
+	if _, err := os.ReadFile(script); err != nil {
+		t.Fatal(err)
+	}
 	const curl = `#!/bin/sh
 printf '%s\n' "$@" END >>"$LANE/arguments"
 cat >>"$LANE/input"
@@ -29,9 +34,9 @@ esac
 			if err := os.WriteFile(filepath.Join(dir, "curl"), []byte(curl), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			args := []string{"../../scripts/alpaca-fields.sh"}
+			args := []string{script}
 			if trace {
-				args = []string{"-x", args[0]}
+				args = []string{"-x", script}
 			}
 			cmd := exec.CommandContext(t.Context(), "bash", args...)
 			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "LANE=" + dir, "TOKEN=" + token}

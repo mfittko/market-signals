@@ -1204,7 +1204,8 @@ To see the first funds:
 2. Connect the test account under **Settings → Providers**.
 3. Press "Add first funds" in the card "Alpaca prices". This adds SPY, QQQ, GLD and USO as `ALP/SPY`, `ALP/QQQ`, `ALP/GLD` and
    `ALP/USO`. Nothing is added without this click. The button goes away when all four funds are there.
-4. Open a fund by its link in the card, or press "Show all instruments" on the Desk.
+4. Open a fund by its link in the card. To see the funds on the Desk, clear the box "Only with a bot or agent" there, and choose
+   the market "all" or "funds".
 
 A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5, and the address chooses another timeframe, for
 example `/instruments/alp-spy?granularity=M15`. The program stores no bar of a fund.
@@ -1217,7 +1218,8 @@ example `/instruments/alp-spy?granularity=M15`. The program stores no bar of a f
 - The state is the result of the newest request with the stored key. When none exists, the route asks for
   the price of SPY and waits up to 10 s. It asks again one minute after a fault, and after the reset time when the request
   limit is reached. No answer holds a key or a text of Alpaca.
-- The card reads the state again after each change of the key, and every 30 seconds during a fault.
+- The card reads the state again after each change of the key, and every 30 seconds during a fault or after a
+  failed read.
 - The whole program shares one data client, which sends one request at a time and keeps the request limit of Alpaca. After a
   timeout, a broken connection or a server error, it sends nothing for one minute. A chart or a price that gives up after its
   own limit does not end the request, so a service that hangs also causes this pause.
