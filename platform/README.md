@@ -361,6 +361,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled `bot.bots` entry whose
   pair is not in the watcher list, and a write that removes the watched pair of an open Go paper position or of an
   enabled flat bot (`bot.enabled` without `bot.bots`).
+  The program stores no bars for a market of a [price source](#price-sources) other than `oanda`. A new watched pair, a
+  new default instrument or a bot on such a market is refused with `409` and `market_without_signals`.
+  [Write preconditions](docs/write-preconditions.md) holds the exact rule.
   Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
   (`docs/write-preconditions.md`).
@@ -659,6 +662,7 @@ Pushover is on, each new fire also queues one message for the
   muted.
 - `delivery` is the status of the message of the last fire: `pending`, `sent` or `failed`. It is empty when that fire
   queued no message.
+- A rule for a market of a [price source](#price-sources) other than `oanda` is refused with 400 and is not stored.
 - `reason` is `pair not watched` when the settings watch no such instrument and timeframe. The rule is stored anyway.
   Otherwise the `rules` hook sets it: `waiting for data`, a disabled condition, an invalid stored field, an impulse
   volume window that is longer than the stored history, or empty.
@@ -681,7 +685,9 @@ of the page that sends the question. Another page gives no default, so the tool 
 page that `open_page` opens in the same answer replaces this default: an opened chart becomes the default, and another
 opened page leaves none. The mode and cooldown have the defaults above, and the expiry is seven days after the call. For a
 change, `conditions` replaces all stored conditions. Each other missing value stays as it is, and only an expiry in the past
-becomes seven days ahead. The API and the tool share the decoder `domain.ParseRule` and the writes of `rules.Store`.
+becomes seven days ahead. The API and the tool share the decoder `parseRule` in
+`internal/api/alert_rules.go` and the writes of `rules.Store`. `parseRule` also refuses a market of a
+[price source](#price-sources) other than `oanda`.
 
 - A field error goes back to the model, which can correct the call in the same turn. The tool also refuses an instrument
   that is not in the `instruments` table and names the known ones. It refuses `news_escalation`, because a rule with that
