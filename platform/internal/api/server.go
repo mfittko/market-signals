@@ -299,6 +299,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/alert-deliveries", s.alertDeliveries)
 	m.HandleFunc("GET /api/v1/alpaca", s.getAlpaca)
 	m.HandleFunc("GET /api/v1/sources", s.getSources)
+	m.HandleFunc("GET /api/v1/sources/oanda", s.getOandaSource)
 	m.HandleFunc("POST /api/v1/sources/{id}/first-instruments", s.addFirstInstruments)
 	m.HandleFunc("POST /api/v1/recheck", s.recheck)
 	m.HandleFunc("POST /api/v1/bot-pauses/{id}/resume", s.resumeBot)
@@ -552,7 +553,7 @@ func degradedConditions(workers []queue.WorkerInfo, agents []queue.Agent, spentU
 		if len(feed.Failing) > 0 {
 			why = append(why, "the candle keeper could not fetch or store "+strings.Join(feed.Failing, ", "))
 		}
-		if feedAge > 5*time.Minute {
+		if feedAge > oandaSweepAge {
 			why = append(why, "the candle keeper has not finished a sweep for over 5 minutes")
 		}
 		if len(why) > 0 {
