@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, money, type ApiError, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
 import { priceStopped, systemStatus } from '@/lib/health-text';
@@ -20,15 +20,31 @@ const GRAN_KEY = 'ms-desk-gran', SIZE_KEY = 'ms-desk-size', FAV_KEY = 'ms-desk-f
 const load = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
 const save = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private window */ } };
 
-// Latest tick (near-live mid) for one Desk card, polled every 2 s while the tab is visible, like the instrument page.
+// True while the element with this ref is on the screen or at most 200 px above or below it.
+function useNear() {
+  const [near, setNear] = useState(false);
+  const ref = useCallback((el: HTMLElement | null) => {
+    if (!el) return;
+    const seen = new IntersectionObserver((entries) => setNear(entries[entries.length - 1].isIntersecting), { rootMargin: '200px 0px' });
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, []);
+  return { ref, near };
+}
+
+// Latest tick (near-live mid) for one Desk card or row, polled every 2 s while it is near and the tab is visible, like the instrument page.
+// The ref belongs to the element that holds the price, which stays in the page without a price too.
 // Green or red shows the direction of the last change; the first colour compares with the api's previous different mid. A failed poll hides the price.
-// shortcut: one poll per card; the api caches 1 s per instrument, add a batch endpoint if the grid grows large.
+// shortcut: one poll per near card, and the others ask nothing; the api caches 1 s per instrument, add a batch endpoint if many are near at once.
 const PRICE_POLL_MS = 2000;
 type Tick = { mid: number; dir: number; time: string | null };
 function useLivePrice(slug: string) {
+  const { ref, near } = useNear();
   const [p, setP] = useState<Tick | null>(null);
   const [closed, setClosed] = useState(false); // only a market with a calendar says so
   useEffect(() => {
+    if (!near) return;
+    setP(null); // the price from before the return can be old, and a request that hangs would leave it there
     let dead = false, busy = false;
     const pull = async () => {
       // one pull at a time, so an older response never lands after a newer one
@@ -47,27 +63,27 @@ function useLivePrice(slug: string) {
     const t = setInterval(pull, PRICE_POLL_MS);
     document.addEventListener('visibilitychange', pull); // a returning tab refreshes at once instead of showing the old mid
     return () => { dead = true; clearInterval(t); document.removeEventListener('visibilitychange', pull); };
-  }, [slug]);
-  return { p, closed };
+  }, [slug, near]);
+  return { ref, near, p, closed };
 }
 
 const tone = (dir: number) => (dir > 0 ? 'good-t' : dir < 0 ? 'bad-t' : '');
 
 function ListPrice({ slug }: { slug: string }) {
-  const { p, closed } = useLivePrice(slug);
-  return p ? <span className={`num mid ${tone(p.dir)}`} title="Live mid price">{p.mid}</span> : <span className="mid muted">{closed ? 'Market closed' : '–'}</span>;
+  const { ref, p, closed } = useLivePrice(slug);
+  return <span ref={ref} className={p ? `num mid ${tone(p.dir)}` : 'mid muted'} title={p ? 'Live mid price' : undefined}>{p ? p.mid : closed ? 'Market closed' : '–'}</span>;
 }
 
 const lastSignal = (r: DeskRow) => (r.lastSignal ? <>Last signal <strong>{r.lastSignal}</strong> <Ago iso={r.lastSignalAt} /></> : 'No signals');
 
 // Symbol, latest tick and candle strip of one card. The same tick moves the strip's forming candle, so price and strip agree.
 function LiveRow({ r, gran, height }: { r: DeskRow; gran: string; height: number }) {
-  const { p, closed } = useLivePrice(r.slug);
+  const { ref, near, p, closed } = useLivePrice(r.slug);
   return <>
-    <div className="row small"><span className="muted">{r.symbol}</span>
+    <div ref={ref} className="row small live"><span className="muted">{r.symbol}</span>
       {closed && <span className="muted">Market closed</span>}
       {p && <span className={`num price ${tone(p.dir)}`} title="Live mid price">{p.mid}</span>}</div>
-    <MiniCandles slug={r.slug} gran={gran} height={height} price={p} />
+    <MiniCandles slug={r.slug} gran={gran} near={near} height={height} price={p} />
   </>;
 }
 

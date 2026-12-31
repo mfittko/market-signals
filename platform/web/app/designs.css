@@ -9,7 +9,7 @@
   --good: light-dark(#0b6b34, #55e08c); --good-bg: light-dark(#cde8d3, #123722); --warn: light-dark(#7a4800, #f2c057); --warn-bg: light-dark(#f4e3b8, #3b2f12);
   --bad: light-dark(#b3191f, #ff8c80); --bad-bg: light-dark(#f6dad7, #45201e); --info: light-dark(#1b526c, #8dc8e2); --info-bg: light-dark(#d0e4eb, #17323d);
   --neutral-bg: light-dark(#dbe6e0, #26342e);
-  --radius: 3px; --radius-card: 3px; --fs-small: 12px;
+  --radius: 3px; --radius-card: 3px; --fs-small: 12px; --price-row: 24px;
   --mono: ui-monospace, Menlo, monospace;
   --sans: 'Helvetica Neue', Helvetica, Arial, sans-serif;
   --figures: Charter, 'Iowan Old Style', ui-serif, Georgia, serif;
@@ -73,7 +73,7 @@
   --bad: light-dark(#c91020, #ff7469); --bad-bg: light-dark(#fcdede, #451916); --info: light-dark(#1f2bdc, #a9b9ff); --info-bg: light-dark(#e2e2fb, #262c5e);
   --neutral-bg: light-dark(#e6e6e6, #2a2a2a);
   --rule: light-dark(#0f0f0f, #f2f2f2); --on-rule: light-dark(#ffffff, #161616);
-  --radius: 4px; --radius-card: 4px; --fs-small: 12.5px; --menu: 48px;
+  --radius: 4px; --radius-card: 4px; --fs-small: 12.5px; --menu: 48px; --price-row: 22px;
   --sans: 'Helvetica Neue', Helvetica, Arial, sans-serif;
 }
 
@@ -134,7 +134,7 @@
   --bad: light-dark(#c4121a, #ff8a80); --bad-bg: light-dark(#fde0df, #571c22); --info: light-dark(#00558a, #9fd6fc); --info-bg: light-dark(#d5e8f5, #0b4668);
   --neutral-bg: light-dark(#dae1e8, #0d4160);
   --sign: light-dark(#00558a, #005c8f); --on-sign: light-dark(#ffffff, #ffffff); --insert: light-dark(#00456f, #00456f); --line: light-dark(#a3bfd1, #2b6283);
-  --radius: 4px; --radius-card: 8px; --fs-small: 13px;
+  --radius: 4px; --radius-card: 8px; --fs-small: 13px; --price-row: 30px;
   --sans: 'Helvetica Neue', Helvetica, Arial, sans-serif;
   --plate: 'DIN Alternate', 'Avenir Next', 'Helvetica Neue', sans-serif;
 }
