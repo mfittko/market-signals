@@ -2930,7 +2930,13 @@ const still = async (page) => {
   await page.evaluate(() => new Promise((ok) => { new IntersectionObserver((_, seen) => { seen.disconnect(); ok(); }).observe(document.body); }));
   await page.waitForTimeout(250);
 };
-// the same with a clock that stands still, so a request leaves only at once or after a step of the clock
+// waits until `read` gives `want` and then for anything that comes too much, and returns the last value
+const settles = async (page, read, want) => {
+  for (const end = Date.now() + SETTLE_CAP_MS; Date.now() < end && await read() !== want;) await page.waitForTimeout(50);
+  await still(page);
+  return read();
+};
+// openMany with a clock that stands still, so a request leaves only at once or after a step of the clock
 const openManyPaused = async (page, options) => {
   await page.clock.resume();
   const asked = await openMany(page, options);
@@ -2938,10 +2944,10 @@ const openManyPaused = async (page, options) => {
   await still(page);
   return asked;
 };
-// the line with the price of each instrument in the order of the page, with its distance from the screen
+// the line with the price of each instrument in the order of the page, with its distance from the screen and the top of its first text, in a tile the symbol
 const priceLines = (page) => page.locator('.tile .live, .lines .mid').evaluateAll((els) => els.map((el) => {
-  const { top, bottom } = el.getBoundingClientRect();
-  return { slug: el.closest('a').pathname.split('/').pop(), top, away: Math.max(-bottom, top - innerHeight, 0), priced: !!el.parentElement.querySelector('[title="Live mid price"]') };
+  const { top, bottom } = el.getBoundingClientRect(), text = (el.firstElementChild ?? el).getBoundingClientRect().top;
+  return { slug: el.closest('a').pathname.split('/').pop(), top, text, away: Math.max(-bottom, top - innerHeight, 0), priced: !!el.parentElement.querySelector('[title="Live mid price"]') };
 }));
 const nearSlugs = async (page) => (await priceLines(page)).filter((l) => l.away <= 200).map((l) => l.slug);
 // scrolls until the line with the price is in the middle of the screen, `away` px below the screen or, with a negative value, above it
@@ -3001,8 +3007,8 @@ Object.assign(PAGE_CHECKS, {
         await Promise.all(held.map((send) => send()));
         await page.waitForFunction(() => [...document.querySelectorAll('.tile .live, .lines .mid')].filter((el) => el.getBoundingClientRect().bottom >= 0 && el.getBoundingClientRect().top <= innerHeight)
           .every((el) => el.parentElement.querySelector('[title="Live mid price"]') && (el.matches('.mid') || el.closest('a').querySelector('svg[role=img]'))), null, { timeout: SETTLE_CAP_MS });
-        const moved = (await priceLines(page)).find((l) => l.slug === line.slug).top - line.top, grown = await height() - high;
-        expect(Math.abs(moved) <= 1 && Math.abs(grown) <= 1, `${when}: ${line.slug} moves by ${moved} px, and the page grows by ${grown} px`);
+        const now = (await priceLines(page)).find((l) => l.slug === line.slug), moved = [now.top - line.top, now.text - line.text], grown = await height() - high;
+        expect([...moved, grown].every((px) => Math.abs(px) <= 1), `${when}: ${line.slug} and its symbol move by ${moved} px, and the page grows by ${grown} px`);
         held = [];
         holding = true;
       }
@@ -3017,20 +3023,23 @@ Object.assign(PAGE_CHECKS, {
         const line = (await priceLines(page)).find((l) => l.slug === slugOf(32));
         expect(Math.abs(line.away - Math.abs(away)) <= 1, `${size}: the price line is ${line.away} px away, want ${away}`);
         await page.clock.fastForward(4000);
-        await still(page);
-        const n = asksOf(asked.slice(from), slugOf(32), 'price');
-        expect(asks ? n > 0 : n === 0, `${size}: ${away} px away, the instrument asks ${n} times`);
+        const asking = await settles(page, () => asksOf(asked.slice(from), slugOf(32), 'price') > 0, asks);
+        expect(asking === asks, `${size}: ${away} px away, the instrument ${asking ? 'asks' : 'does not ask'}`);
       }
     }
 
     const asked = await openManyPaused(page, { favs: [MANY[0].symbol] });
     const change = async (what, act) => {
+      let before = [], from = asked.length;
+      // true when each near instrument that `before` does not hold has asked, and there is one
+      const asking = async () => { const fresh = (await nearSlugs(page)).filter((slug) => !before.includes(slug)); return fresh.length > 0 && fresh.every((slug) => asksOf(asked.slice(from), slug, 'price')); };
       await page.clock.fastForward(2000); // now the timers of all near instruments start together
-      await still(page);
-      const before = await nearSlugs(page), from = asked.length;
+      await settles(page, asking, true);
+      before = await nearSlugs(page);
+      from = asked.length;
       await act();
       await page.clock.runFor(200); // the wait of the search
-      await still(page);
+      await settles(page, asking, true);
       await page.clock.runFor(1000);
       await still(page);
       const after = await nearSlugs(page), fresh = after.filter((slug) => !before.includes(slug)), since = asked.slice(from);
@@ -3065,6 +3074,7 @@ Object.assign(PAGE_CHECKS, {
       const content = () => item.evaluate((el) => el.innerText + (el.querySelector('svg')?.outerHTML ?? ''));
       await put(page, 33);
       await seen(mid.getByText('93.02', { exact: true }));
+      if (size === 'M') await seen(strip(33));
       const kept = await content();
       let from = asked.length;
       await put(page, 33, 1000);
@@ -3075,7 +3085,8 @@ Object.assign(PAGE_CHECKS, {
       let held = hold(33, 'price');
       from = asked.length;
       await put(page, 33);
-      expect(asks(from) === (size === 'M' ? '1 1' : '1 0'), `${size}: after 60 seconds it asks for ${asks(from)} prices and candles`);
+      const both = size === 'M' ? '1 1' : '1 0';
+      expect(await settles(page, () => asks(from), both) === both, `${size}: after 60 seconds it asks for ${asks(from)} prices and candles`);
       expect(await mid.count() === 0 && (size === 'M' || await item.locator('.mid').innerText() === '–'), `${size}: the old price shows before the answer`);
       await held[0].fulfill(price(100, 101)); // above the last shown price and below prevMid
       await seen(mid.getByText('100', { exact: true }));
@@ -3086,7 +3097,8 @@ Object.assign(PAGE_CHECKS, {
       await page.clock.fastForward(9000);
       from = asked.length;
       await put(page, 33);
-      expect(asks(from) === '1 0', `${size}: after 9 seconds it asks for ${asks(from)} prices and candles`);
+      expect(await settles(page, () => asks(from), '1 0') === '1 0', `${size}: after 9 seconds it asks for ${asks(from)} prices and candles`);
+      await seen(mid);
 
       answers(33, 'price', refusal(502, 'market_closed'));
       await page.clock.fastForward(2000);
@@ -3096,17 +3108,17 @@ Object.assign(PAGE_CHECKS, {
       expect(await closed.count() === 1, `${size}: "Market closed" goes away with the instrument`);
       held = hold(33, 'price');
       await put(page, 33);
-      expect(held.length === 1 && await closed.count() === 1 && await mid.count() === 0, `${size}: "Market closed" goes away before the answer`);
+      expect(await settles(page, () => held.length, 1) === 1 && await closed.count() === 1 && await mid.count() === 0, `${size}: "Market closed" goes away before the answer`);
       await held[0].fulfill(price(100));
       await seen(mid.getByText('100', { exact: true }));
       expect(await closed.count() === 0, `${size}: "Market closed" stays after a price`);
 
       held = hold(33, 'price');
       await page.clock.fastForward(2000);
-      await still(page);
+      await settles(page, () => held.length, 1);
       await put(page, 33, 1000);
       await put(page, 33);
-      expect(held.length === 2, `${size}: a request that hangs leaves ${held.length} requests, want 2`);
+      expect(await settles(page, () => held.length, 2) === 2,`${size}: a request that hangs leaves ${held.length} requests, want 2`);
       await held[1].fulfill(price(110));
       await seen(mid.getByText('110', { exact: true }));
       await held[0].fulfill(price(50));
@@ -3118,7 +3130,7 @@ Object.assign(PAGE_CHECKS, {
     const lives = (n, gran = 'M5') => asked.filter((a) => a.slug === slugOf(n) && a.gran === gran).length;
     let held = hold(33, 'live');
     await put(page, 33);
-    expect(await strip(33).count() === 0, 'the strip shows before the answer');
+    expect(await settles(page, () => held.length, 1) === 1 && await strip(33).count() === 0, 'the strip shows before the answer');
     await put(page, 33, 1000);
     await held[0].fulfill({ json: fixture['GET /instruments/*/live'] });
     await still(page);
@@ -3126,16 +3138,32 @@ Object.assign(PAGE_CHECKS, {
     await seen(strip(33));
     expect(lives(33) === 1, `candles that arrived while the tile was away: it asks ${lives(33)} times`);
 
+    // the retry after a read that is not ready finds the candles of the request from before the leaving
+    held = hold(45, 'live');
+    await put(page, 45);
+    await settles(page, () => held.length, 1);
+    await put(page, 45, 1000);
+    await put(page, 45);
+    expect(await settles(page, () => held.length, 2) === 2, `a request for candles that hangs leaves ${held.length} requests, want 2`);
+    await held[1].fulfill(refusal(503, 'candles_loading'));
+    await held[0].fulfill({ json: fixture['GET /instruments/*/live'] });
+    await still(page);
+    expect(await strip(45).count() === 0, 'the strip shows before the retry');
+    await page.clock.fastForward(2000);
+    await seen(strip(45));
+    expect(lives(45) === 2, `the retry asks again for candles that are there: ${lives(45)} requests`);
+
     // instrument 57 was never near before
     answers(57, 'live', refusal(503, 'candles_loading'));
     await put(page, 57);
+    await settles(page, () => lives(57), 1);
     await put(page, 57, 1000);
     await page.clock.fastForward(10_000);
     await still(page);
     expect(lives(57) === 1, `a first read that is not ready: the tile asks ${lives(57)} times while it is away`);
     reply = () => false;
     await put(page, 57);
-    expect(lives(57) === 2, `a first read that is not ready: the tile asked ${lives(57)} times after its return`);
+    expect(await settles(page, () => lives(57), 2) === 2,`a first read that is not ready: the tile asked ${lives(57)} times after its return`);
     await seen(strip(57));
 
     const frames = page.getByRole('combobox', { name: 'Candle resolution', exact: true });
@@ -3152,6 +3180,7 @@ Object.assign(PAGE_CHECKS, {
     // this answer arrives after the tile left, so the tile asks one more time
     held = hold(5, 'live');
     await put(page, 5);
+    await settles(page, () => held.length, 1);
     await put(page, 5, -1000);
     await held[0].fulfill(refusal(400, 'no_timeframe'));
     await still(page);
@@ -3170,8 +3199,8 @@ Object.assign(PAGE_CHECKS, {
     await still(page);
     expect(asked.length === from, `a hidden tab asks ${asked.length - from} times`);
     await page.evaluate(() => { delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange')); });
-    await still(page);
-    const back = asked.slice(from).map((a) => `${a.slug} ${a.what}`).sort().join(), want = (await nearSlugs(page)).map((slug) => `${slug} price`).sort().join();
+    const want = (await nearSlugs(page)).map((slug) => `${slug} price`).sort().join();
+    const back = await settles(page, () => asked.slice(from).map((a) => `${a.slug} ${a.what}`).sort().join(), want);
     expect(back === want, `after the return of the tab the requests are ${back}, want ${want}`);
 
     // the Tab key, from the last instrument on the screen of a phone to the first one that was not near
@@ -3184,9 +3213,9 @@ Object.assign(PAGE_CHECKS, {
     let slug = last;
     for (let i = 0; i < 12 && start.includes(slug); i++) { await page.keyboard.press(TAB); slug = await focusedSlug(); }
     expect(slug && !start.includes(slug), `the Tab key reaches ${slug}, which was near at the start`);
-    await still(page);
+    const asking = await settles(page, () => prices.some((p) => p.slug === slug), true);
     expect((await priceLines(page)).find((l) => l.slug === slug).away === 0, `${slug} has the focus and is not on the screen`);
-    expect(prices.some((p) => p.slug === slug), `${slug} has the focus and does not ask`);
+    expect(asking,`${slug} has the focus and does not ask`);
     await Promise.all(prices.map((p) => p.route.fulfill(price(93.02))));
     await seen(page.locator(`a[href^="/instruments/${slug}"]`).getByTitle('Live mid price'));
     expect(await page.evaluate(() => document.activeElement === window.kept), `${slug} loses the focus with its answer`);
