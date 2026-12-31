@@ -140,6 +140,7 @@ You supply the rest:
 4. The watched pairs, in the card "Signal alerts per market" on the Settings page, which has a box for each instrument and
    timeframe, and a first strategy on the Strategies page.
    A new copy watches BCO/USD M5. The Desk shows only markets with a bot or agent until you press "Show all instruments".
+   The search box "Find an instrument" also finds an instrument without a bot or agent.
 5. The first bot, with "Add bot" in the card "Paper bots" on the Settings page, and an agent, with "Add agent for M5" in
    the card "Agents" on the page of an instrument. Both start switched off. Before you switch the bot on, choose its
    strategy and tick its pair under "Signal alerts per market".
@@ -308,14 +309,14 @@ Each change of a console page meets this standard, phones that are held sideways
    1440 by 900 and 1728 by 1000 px, in light and dark.
 3. The sizes hold in each design:
    - No text is smaller than 12 px, also in a chart and in a tooltip. `web/lib/contrast.test.mjs` reads each text size.
-   - Buttons, tabs, selects, text fields and the title lines of folded sections are at least 40 px high. The market and
-     size buttons and the select of the Desk, the tabs of Settings and the links of the menu are at least 44 px high, and
-     the title lines of raw data (`.json`) at least 24 px. The smoke test measures them. Text areas, checkboxes, links in
-     the text, buttons that look like a link and the row buttons in the table of versions have no smallest height. The star
-     keeps its own smallest size of 28 by 28 px.
+   - Buttons, tabs, selects, text fields and the title lines of folded sections are at least 40 px high. The search box,
+     the market and size buttons, the select and the star of a list row of the Desk, the tabs of Settings and the links of
+     the menu are at least 44 px high, and the title lines of raw data (`.json`) at least 24 px. The smoke test measures
+     them. Text areas, checkboxes, links in the text, buttons that look like a link and the row buttons in the table of
+     versions have no smallest height. The star of a tile keeps its own smallest size of 28 by 28 px.
    - Something that can be pressed is never a pill. In Standard, the bot link and the label "Signal alerts" on the
-     instrument page have the corner `--radius`. The bot mark inside a Desk tile may be round, because the whole tile is
-     the link.
+     instrument page have the corner `--radius`. The bot mark inside a Desk tile or a list row may be round, because the
+     mark is only a part of the larger link.
    - A design in `web/app/designs.css` may replace these tokens of `web/app/globals.css`: the colours, the type
      families, `--radius`, `--radius-card`, `--fs-small` and `--menu`. `--menu` always equals the height of the menu in
      one row, because the copilot beside the page starts there. A design may also set its own text sizes from 12 px up. It
@@ -1299,7 +1300,8 @@ To see the first funds:
 3. Press "Add first funds" in the card "Alpaca prices". This adds SPY, QQQ, GLD and USO as `ALP/SPY`, `ALP/QQQ`, `ALP/GLD` and
    `ALP/USO`. Nothing is added without this click. The button goes away when all four funds are there.
 4. Open a fund by its link in the card. To see the funds on the Desk, clear the box "Only with a bot or agent" there, and choose
-   the market "all" or "funds".
+   the market "all" or "funds". The search box "Find an instrument" on the Desk also finds a fund, with any choice of the
+   filters.
 
 A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5. The buttons above the chart
 choose another timeframe, and the address keeps it, for example `/instruments/alp-spy?granularity=M15`. The program stores no
