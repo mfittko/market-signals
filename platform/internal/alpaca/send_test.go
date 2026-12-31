@@ -530,17 +530,23 @@ func TestAnOrderWaitsForEachCondition(t *testing.T) {
 }
 
 func TestAnOrderDoesNotLeaveAfterItsLastTime(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		d := connected(t)
-		storeTestOrder(t, d)
-		s := newService()
-		time.Sleep(sendWithin)
-		l, _ := newLoop(d, s)
-		look(t, l)
-		if r := record(t, d); r.State != "expired" || r.SentAt != nil || r.Reason != reasonLate || s.posts() != 0 {
-			t.Fatalf("%+v after %d tries", r, s.posts())
-		}
-	})
+	for name, c := range map[string]struct{ positions, reason string }{
+		"complete round":    {`[]`, reasonLate},
+		"positions missing": {`null`, reasonLate + " The last cause was: Alpaca gave no usable answer."},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			d := connected(t)
+			storeTestOrder(t, d)
+			s := newService()
+			s.positions = c.positions
+			time.Sleep(sendWithin)
+			l, _ := newLoop(d, s)
+			look(t, l)
+			if r := record(t, d); r.State != "expired" || r.SentAt != nil || r.Reason != c.reason || s.posts() != 0 {
+				t.Errorf("%s: %+v after %d tries", name, r, s.posts())
+			}
+		})
+	}
 }
 
 // Each change happens after the last look at the account, so only the transaction before the order can see it.

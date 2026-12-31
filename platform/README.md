@@ -578,10 +578,11 @@ checks the connection, the stop and the 2 minutes again. Otherwise the order wai
 | The order was not placed in time | Remove the last cause, which the text names, and send the order again. |
 | Another text, with the state `refused` | It is the message of Alpaca, with at most 300 characters and without the key. Correct its cause, then send the order again. When the text says that Alpaca gave no readable reason, look for the cause in the Alpaca dashboard, then send the order again. |
 
-An order that waits keeps its last reason, and a `known` order loses it. When the key is refused or
-belongs to another account, or Alpaca gives no usable answer, the order stays `waiting` also after the 2 minutes, because
-the program cannot learn whether it exists. It does not leave, and it becomes `known` or `expired` after the next usable
-answer.
+An order that waits keeps its last reason, and a `known` order loses it. When the question for the order or the read of
+the account fails, for example with a refused key, or when the key belongs to another account, the order stays `waiting`
+also after the 2 minutes, because the program cannot learn whether it exists. It does not leave, and it becomes `known` or
+`expired` after the next usable answer. When Alpaca does not know the order and only the order list or the positions fail,
+the order becomes `expired` after the 2 minutes.
 
 An order that Alpaca has in another way (case 2 above) also stays `waiting` after the 2 minutes, and a usable answer does
 not change this. The recovery is that of the stop: look at both sides, disconnect, and connect a new test account.
