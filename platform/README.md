@@ -73,6 +73,14 @@ shows its text, the watchdog pushes it after 10 minutes, and the copilot gets it
 is gone after a control plane with the same or a newer schema version starts. Deploy the newer version again, or restore a
 backup from before the deploy.
 
+The status, the Desk, the chart of a bot, the candle keeper and the alert rules also read while other programs keep the disk
+busy, so they read few pages of the file. The migrations 017 and 018 hold their indexes. An index with a condition or an
+expression repeats the text of its query, so a change of the query needs a new index. `TestReadsTouchFewPages` counts the pages
+of the status, the Desk, the chart and the keeper from an empty cache and fails above a limit. `candles_bar_idx` holds whole
+bars, so the candles of a rule check come from it alone; its stored spreads are extra reads. The first start with these
+migrations builds the indexes before the control plane answers. After a stop during file 018, the next start does only that
+file again.
+
 In the console:
 
 1. Start a run. The "New research run" picker lists only LLM agents that have a strategy, so it stays empty
