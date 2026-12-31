@@ -560,9 +560,10 @@ While an order waits, each round begins with a question to Alpaca for its ID:
 4. Alpaca does not know the order, and the 2 minutes are over: the order becomes `expired`.
 5. Alpaca does not know the order: the loop checks the conditions below, stores the time of sending and sends the order.
 
-Only the documented error answer with a code that begins with 404 means that Alpaca does not know the order. Any other
-answer sends nothing. After an unclear answer to the order, for example a timeout, the next try also starts with the
-question, and not before 30 seconds have passed.
+Only status 404 with an error body whose `code` begins with 404 means that Alpaca does not know the order. This form
+follows the general error format of Alpaca and is not confirmed for an unknown order. Any other answer sends nothing. After an
+unclear answer to the order, for example a timeout, the next try also starts with the question, and not before 30 seconds
+have passed.
 
 An order leaves only when the round read everything and found no difference, no stop is open, and the account is the
 confirmed one, has the status `ACTIVE` or `PAPER_ONLY` and is not blocked. The transaction that stores the time of sending
@@ -572,15 +573,18 @@ checks the connection, the stop and the 2 minutes again. Otherwise the order wai
 |---|---|
 | An open stop refuses new orders | Look at both sides, disconnect, and connect a new test account. |
 | The account differs from our record | Look at both sides. The order leaves when the difference is gone within the 2 minutes. |
-| Alpaca takes no orders for this account | Check the account in the Alpaca dashboard, then send the order again. |
+| Alpaca takes no orders for this account | Check the account in the Alpaca dashboard. The order leaves when the account takes orders again within the 2 minutes. |
 | A text of the table for `failure` above | The recovery of that table |
 | The order was not placed in time | Remove the last cause, which the text names, and send the order again. |
-| Another text, with the state `refused` | It is the message of Alpaca, with at most 300 characters and without the key. Correct its cause, then send the order again. |
+| Another text, with the state `refused` | It is the message of Alpaca, with at most 300 characters and without the key. Correct its cause, then send the order again. When the text says that Alpaca gave no readable reason, look for the cause in the Alpaca dashboard, then send the order again. |
 
 An order that waits keeps its last reason, and a `known` order loses it. When the key is refused or
 belongs to another account, or Alpaca gives no usable answer, the order stays `waiting` also after the 2 minutes, because
 the program cannot learn whether it exists. It does not leave, and it becomes `known` or `expired` after the next usable
 answer.
+
+An order that Alpaca has in another way (case 2 above) also stays `waiting` after the 2 minutes, and a usable answer does
+not change this. The recovery is that of the stop: look at both sides, disconnect, and connect a new test account.
 
 ## Completed-bar market rules
 

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
@@ -21,7 +22,7 @@ const (
 const (
 	reasonStop       = "An open stop refuses new orders. " + StopRecovery
 	reasonDifference = "The account differs from our record, so no order leaves. Look at both sides."
-	reasonBlocked    = "Alpaca takes no orders for this account. Check the account in the Alpaca dashboard, then send the order again."
+	reasonBlocked    = "Alpaca takes no orders for this account. Check the account in the Alpaca dashboard."
 	reasonLate       = "The order was not placed in time, and the program stopped trying. Send it again."
 )
 
@@ -73,6 +74,7 @@ func (l *Loop) deliver(ctx context.Context, ours *Record, unknown bool, cause st
 			cause = ours.Reason
 		}
 		if cause != "" {
+			cause, _, _ = strings.Cut(cause, " The program tries again") // an expired order gets no other try
 			cause = " The last cause was: " + cause
 		}
 		return l.mark(ctx, ours, "expired", reasonLate+cause)

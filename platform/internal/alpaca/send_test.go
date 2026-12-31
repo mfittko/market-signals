@@ -430,7 +430,7 @@ func TestARefusedOrExpiredOrderCanBeTriedAgain(t *testing.T) {
 				var arrive func() *http.Response
 				status, tries, reason := 422, 1, "an invented reason"
 				if state == "expired" {
-					status, tries, reason = 500, 4, reasonLate+" The last cause was: "+failures[ErrUnreachable]
+					status, tries, reason = 500, 4, reasonLate+" The last cause was: Alpaca gave no usable answer."
 				}
 				s.post = func(accept func() *http.Response) (*http.Response, error) {
 					arrive = accept
@@ -609,6 +609,13 @@ func TestTooManyRequestsPauseTheLoopAtEachStep(t *testing.T) {
 		"account":  func(s *service) { s.atTheLastCheck(limit(s)) },
 		"order": func(s *service) {
 			s.post = func(func() *http.Response) (*http.Response, error) { return reply(429, "", nil), nil }
+		},
+		"question after a refusal": func(s *service) {
+			s.post = func(accept func() *http.Response) (*http.Response, error) {
+				accept()
+				s.status = 429
+				return reply(422, "", nil), nil
+			}
 		},
 	} {
 		synctest.Test(t, func(t *testing.T) {
