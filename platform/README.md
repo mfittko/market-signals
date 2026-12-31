@@ -1213,8 +1213,9 @@ To see the first funds:
 4. Open a fund by its link in the card. To see the funds on the Desk, clear the box "Only with a bot or agent" there, and choose
    the market "all" or "funds".
 
-A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5, and the address chooses another timeframe, for
-example `/instruments/alp-spy?granularity=M15`. The program stores no bar of a fund.
+A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5. The buttons above the chart
+choose another timeframe, and the address keeps it, for example `/instruments/alp-spy?granularity=M15`. The program stores no
+bar of a fund.
 
 | Route | Answer |
 |---|---|

@@ -2731,12 +2731,16 @@ const FUND_BARS = Array.from({ length: 60 }, (_, i) => {
   return { time: new Date(Date.UTC(2026, 11, 29, 16, 5 * i)).toISOString(), open, high: open + 1, low: open - 1, close: open + (i % 3 ? 0.6 : -0.5), volume: 100, complete: true };
 });
 const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', time: '2026-12-30T16:00:00Z', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
+const FUND_FRAMES = ['M1', 'M5', 'M15', 'M30'];
 // The routes of a fund at the address of the seeded instrument, because the console server knows only that address.
 const prepareFund = async (context, fund) => {
   const at = '**/api/v1/instruments/smoke-test';
-  await context.route(`${at}?*`, (route) => route.fulfill({ json: {
-    symbol: 'ALP/SPY', slug: 'smoke-test', name: FUNDS[2].name, market: 'funds', granularity: 'M5', granularities: [{ granularity: 'M5', candles: 0, last: null }], candles: [], signals: [], trades: [], agents: [],
-    botState: { configured: false, enabled: false, halted: false, strategyName: null, strategyRef: null, openPosition: null }, botDecisions: {} } }));
+  await context.route(`${at}?*`, (route) => {
+    const granularity = new URL(route.request().url()).searchParams.get('granularity') ?? 'M5';
+    return route.fulfill({ json: {
+      symbol: 'ALP/SPY', slug: 'smoke-test', name: FUNDS[2].name, market: 'funds', granularity, granularities: FUND_FRAMES.map((g) => ({ granularity: g, candles: 0, last: null })), candles: [], signals: [], trades: [], agents: [],
+      botState: { configured: false, enabled: false, halted: false, strategyName: null, strategyRef: null, openPosition: null }, botDecisions: {} } });
+  });
   await context.route(at, (route) => route.fallback({ url: `${route.request().url()}?granularity=M5` }));
   await prepareCandles(context, 'smoke-test', fund);
   await context.route(`${at}/news?*`, (route) => route.fulfill({ json: { items: [] } }));
@@ -2806,6 +2810,36 @@ await scenario('the Settings page and the page of a fund show why an alert rule 
 const noError = async (page) => assert.deepEqual(await page.locator('main :is(.msg.err, [role=alert])').filter({ hasText: /\S/ }).allInnerTexts(), [], 'the page shows an error');
 
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
+  await scenario(`the buttons change the timeframe of a fund at a height of ${height} px`, width, async ({ open, context }) => {
+    const fund = { open: true };
+    await prepareFund(context, fund);
+    const page = await open('/instruments/smoke-test');
+    await page.setViewportSize({ width, height });
+    const frames = page.getByRole('group', { name: 'Granularity', exact: true });
+    const charts = async (frame) => {
+      await page.getByRole('heading', { name: `Chart · ${frame}`, exact: true }).waitFor();
+      await page.locator('.chart-card svg[role=img]').waitFor();
+      assert.deepEqual(await frames.getByRole('button').allTextContents(), FUND_FRAMES);
+      assert.deepEqual(await frames.locator('[aria-pressed=true]').allTextContents(), [frame]);
+    };
+    await charts('M5');
+    for (const frame of ['M1', 'M15', 'M30', 'M5', 'M15']) {
+      fund.asked = [];
+      await frames.getByRole('button', { name: frame, exact: true }).click();
+      await charts(frame);
+      assert.equal(new URL(page.url()).search, `?granularity=${frame}`);
+      assert.deepEqual([...new Set(fund.asked)], [frame], 'the page asks for another timeframe');
+    }
+    await page.reload();
+    await charts('M15');
+    await noError(page);
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      await fits(page);
+      await page.screenshot({ path: join(OUT, `settings-fund-timeframes-${width}-${colorScheme}.png`) });
+    }
+  });
+
   await scenario(`the page and the tile of a fund look right in an open and a closed market at a height of ${height} px`, width, async ({ open, context }) => {
     const fund = { open: false };
     await prepareFund(context, fund);
