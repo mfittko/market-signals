@@ -124,7 +124,7 @@ async function startStack(goSettings) {
   return stack;
 }
 
-const OANDA_OK = { id: 'oanda', name: 'OANDA', state: 'ok', checkedAt: '2026-12-31T14:05:06.123456789Z', failing: [], stale: [], instruments: 18 };
+const OANDA_OK = { id: 'oanda', name: 'OANDA', state: 'ok', checkedAt: '2026-12-31T14:05:06.123456789Z', failing: [], stale: [], instruments: 18, instrumentUses: [] };
 
 const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 let failed = 0;
@@ -3171,6 +3171,96 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]
       else assert.ok(box.height <= height, 'the card is higher than the screen');
     }
   }, GO_SETTINGS, IN_UTC);
+}
+
+const HIDDEN_NOTE = 'A hidden instrument is left out of the Desk and the lists. Its history stays.';
+const shownBox = (page, name) => oandaOf(page).getByRole('checkbox', { name, exact: true });
+const openChoice = (page) => oandaOf(page).getByText('Choose instruments', { exact: true }).click();
+
+await scenario('the operator hides an instrument without a use on the Desk and in the lists, and shows it again', 390, async ({ stack, open, context }) => {
+  await context.unroute('**/api/v1/sources/oanda'); // the choice needs the uses of the real api
+  const { instrumentUses } = await stack.call('GET', '/sources/oanda');
+  const [wti, bitcoin, smoke] = ['WTICO/USD', 'BTC/USD', 'SMOKE/TEST'].map((symbol) => instrumentUses.find((i) => i.symbol === symbol).name);
+  const page = await open('/settings#providers');
+  const card = oandaOf(page);
+  await openChoice(page);
+  await shows(card, HIDDEN_NOTE);
+  await shownBox(page, wti).and(page.locator(':checked:disabled')).waitFor();
+  await shows(card, 'Paper bot M5: Switch the bot off, then stop watching the pair.');
+  await shows(card, 'Watched pair M5: Stop watching the pair.');
+  await shows(card, 'Watched pair H1: Stop watching the pair.');
+
+  const box = shownBox(page, bitcoin);
+  const tile = (desk, name) => desk.locator('a.card.inst').filter({ hasText: name });
+  for (const on of [false, true]) {
+    await box.focus();
+    await page.keyboard.press('Space');
+    await says(card, 'status', `Saved. ${bitcoin} is ${on ? 'shown' : 'hidden'}.`);
+    await ticked(box, on);
+    assert.ok(await focused(box), 'the checkbox keeps the focus after a save');
+    assert.deepEqual((await stack.stored()).settings.oandaHidden, on ? [] : ['BTC/USD']);
+    const desk = await open('/');
+    await desk.getByRole('checkbox', { name: /^Only with a bot or agent/ }).uncheck();
+    await tile(desk, smoke).waitFor(); // like Bitcoin, it has no bot that is on
+    assert.equal(await tile(desk, bitcoin).count(), on ? 1 : 0, 'the Desk');
+    const lists = await open('/settings#alerts');
+    await lists.getByRole('checkbox', { name: 'WTICO/USD M5 alerts', exact: true }).waitFor();
+    await lists.getByRole('checkbox', { name: 'SMOKE/TEST M5 alerts', exact: true }).waitFor();
+    assert.equal(await lists.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).count(), on ? 1 : 0, 'the list of the signal alerts');
+    await tabNamed(lists, 'Bots').click();
+    await cardOf(lists).locator('option', { hasText: 'SMOKE/TEST' }).waitFor({ state: 'attached' });
+    assert.equal(await cardOf(lists).locator('option', { hasText: 'BTC/USD' }).count(), on ? 1 : 0, 'the list of the bots');
+  }
+
+  // a position that opened after the last read: the api refuses, and the next read shows the use
+  stack.holdPosition('SMOKE/TEST', 'M5');
+  await shownBox(page, smoke).click();
+  await says(card, 'alert', 'Not saved. An instrument in use cannot be hidden. SMOKE/TEST, Open paper position M5: Wait until its stop or target closes it.');
+  await ticked(shownBox(page, smoke), true);
+  assert.deepEqual((await stack.stored()).settings.oandaHidden, []);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await shownBox(page, smoke).and(page.locator(':checked:disabled')).waitFor();
+  await shows(card, 'Open paper position M5: Wait until its stop or target closes it.');
+
+  // a change in another card is seen at once
+  await tabNamed(page, 'Alerts').click();
+  await page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).click();
+  await says(page.getByRole('group', { name: 'Signal alerts per market', exact: true }), 'status', 'Signal alerts for BTC/USD M5 are on.');
+  await tabNamed(page, 'Providers').click();
+  await box.and(page.locator(':checked:disabled')).waitFor();
+});
+
+const [WAIT, UNWATCH] = ['Wait until its stop or target closes it.', 'Stop watching the pair.'];
+const USES = [
+  ['BCO/USD', 'Brent Oil', [['Default pair M5', 'Watch another pair first.']]],
+  ['WTICO/USD', 'WTI Oil', [['Open paper position M5', WAIT], ['Paper bot M5', 'Switch the bot off, then stop watching the pair.'], ['Watched pair M5', UNWATCH]]],
+  ['XAU/USD', 'Gold', [['Open agent position H1', WAIT], ['Alert rule M15', 'Delete the rule or wait until it expires.'], ['Agent Gold trend with the news of the day', 'Switch the agent off.']]],
+  ['BTC/USD', 'Bitcoin', []],
+  ...ALL_FAIL.slice(4, 16).map(({ name }) => [name, name, []]),
+].map(([symbol, name, uses]) => ({ symbol, name, uses: uses.map(([use, recovery]) => ({ symbol, use, recovery })) }));
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
+  await scenario(`the list of the OANDA instruments names each use at a height of ${height} px`, width, async ({ open, context }) => {
+    const fake = await prepareOanda(context, { instruments: USES.length, instrumentUses: USES });
+    const page = await open('/settings#providers');
+    await page.setViewportSize({ width, height });
+    const card = oandaOf(page);
+    await openChoice(page);
+    for (const { name, uses } of USES) {
+      await shownBox(page, name).and(page.locator(uses.length ? ':checked:disabled' : name === 'Bitcoin' ? ':not(:checked):enabled' : ':checked:enabled')).waitFor();
+      const row = card.getByRole('listitem').filter({ has: page.getByRole('checkbox', { name, exact: true }) });
+      for (const { use, recovery } of uses) await shows(row, `${use}: ${recovery}`);
+    }
+    await card.getByText('Choose instruments').evaluate((el) => scrollTo(0, el.getBoundingClientRect().top + scrollY - document.querySelector('.nav').getBoundingClientRect().height - 8));
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      await fits(page);
+      await page.screenshot({ path: join(OUT, `settings-oanda-choice-${width}-${colorScheme}.png`) });
+    }
+    fake.answer = undefined;
+    await page.clock.fastForward(31_000);
+    await shows(card, OANDA_LOST);
+    assert.equal(await card.getByRole('checkbox').count(), 0, 'old uses stay after a failed read');
+  }, { ...GO_SETTINGS, oandaHidden: ['BTC/USD'] }, IN_UTC);
 }
 
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [320, 568]]) {

@@ -44,6 +44,9 @@ const NoTradeGate = "noTradeGateEnabled"
 // BotModelCalls allows the paid model calls of the Go bot. An unset key reads as off.
 const BotModelCalls = "botModelCalls"
 
+// OandaHidden is the list of the OANDA instruments that the operator hides. See Hidden.
+const OandaHidden = "oandaHidden"
+
 // InworldKey is the key of the voice provider.
 const InworldKey = "INWORLD_API_KEY"
 
@@ -67,6 +70,7 @@ var schema = func() map[string]spec {
 		"instrument":                {check: text},
 		"instruments":               {check: text},
 		"granularity":               {check: text},
+		OandaHidden:                 {check: symbols},
 		"watchers":                  {check: text},
 		"mutedPairs":                {check: text}, // the pairs without flip and impulse messages, a list like watchers
 		"freshBars":                 {check: integer(0, math.MaxInt32)},
@@ -169,7 +173,8 @@ func CheckAll(o Origin, patch map[string]any) error {
 	return errors.New(strings.Join(errs, "; "))
 }
 
-// hasNUL reports whether a string inside v, map keys included, holds a NUL character. No key accepts an array.
+// hasNUL reports whether a string inside v, map keys included, holds a NUL character. It and findPath skip arrays: only
+// OandaHidden accepts one, and symbols refuses both there.
 func hasNUL(v any) bool {
 	switch t := v.(type) {
 	case string:
@@ -210,6 +215,22 @@ func findPath(v any) string {
 func text(v any) error {
 	if _, ok := v.(string); !ok {
 		return errors.New("must be a string")
+	}
+	return nil
+}
+
+var symbolRx = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_]{0,31}$`)
+
+// symbols is a list of instruments of OANDA.
+func symbols(v any) error {
+	list, ok := v.([]any)
+	if !ok {
+		return errors.New("must be a list of instrument symbols")
+	}
+	for _, x := range list {
+		if s, _ := x.(string); !symbolRx.MatchString(s) || NoSignals(s) {
+			return fmt.Errorf("%q must be the symbol of an OANDA instrument", s)
+		}
 	}
 	return nil
 }
@@ -474,16 +495,22 @@ func PairSet(csv string) map[string]bool {
 	return out
 }
 
-// WatchedPairs is the pairs that the scheduler watches: the entries with an instrument, cut after the timeframe,
-// or the default pair when no entry has an instrument, as Node parseWatchers.
-func WatchedPairs(vals map[string]any) map[string]bool {
+// listedPairs is the entries of the watcher list with an instrument, cut after the timeframe.
+func listedPairs(vals map[string]any) map[string]bool {
 	w, _ := vals["watchers"].(string)
-	watched := map[string]bool{}
+	listed := map[string]bool{}
 	for p := range PairSet(w) {
 		if parts := strings.Split(p, "|"); parts[0] != "" {
-			watched[NormPair(parts[0]+"|"+parts[1])] = true
+			listed[NormPair(parts[0]+"|"+parts[1])] = true
 		}
 	}
+	return listed
+}
+
+// WatchedPairs is the pairs that the scheduler watches: listedPairs, or the default pair when it is empty, as Node
+// parseWatchers.
+func WatchedPairs(vals map[string]any) map[string]bool {
+	watched := listedPairs(vals)
 	if len(watched) == 0 {
 		// The default pair is instrument|granularity, BCO/USD|M5 when they are unset.
 		inst, gran := "BCO/USD", "M5"

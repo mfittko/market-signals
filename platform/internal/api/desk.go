@@ -140,7 +140,7 @@ const deskQuery = `
 		    AND (e.granularity, e.kind) < (ls.granularity, ls.kind))
 		ORDER BY ins.agents DESC, i.market, i.symbol, g.gran`
 
-// desk lists every instrument with its data, track record and agents.
+// desk lists every instrument that is not hidden, with its data, track record and agents.
 func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 	ag, err := s.agentsByInstrument(r)
 	if err != nil {
@@ -189,6 +189,12 @@ func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
+	hidden, err := settings.Hidden(r.Context(), s.st.DB, snap.Values)
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	out = slices.DeleteFunc(out, func(d deskRow) bool { return slices.Contains(hidden, d.Symbol) })
 	// the store's newest bar per watched pair (watchers and bot keys)
 	feed := map[string]time.Time{}
 	for p := range marketdata.WatchedPairs(snap.Values) {

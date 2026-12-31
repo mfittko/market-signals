@@ -1273,14 +1273,39 @@ while the tab of the browser is visible, and at once when you return to the tab.
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/sources/oanda` | `id`, `name`, `state` (`ok`, `fault`, `unknown`), `checkedAt`, `failing`, `stale` and `instruments`, the number of instruments. `failing` and `stale` are lists of pairs with `symbol`, `name` and `granularity`. `checkedAt` is the end of the newest sweep, or null while no sweep has ended since the start of the program. |
+| `GET /api/v1/sources/oanda` | `id`, `name`, `state` (`ok`, `fault`, `unknown`), `checkedAt`, `failing`, `stale`, `instruments`, the number of instruments, and `instrumentUses`. `instrumentUses` lists each instrument with `symbol`, `name` and its `uses`, each with `symbol`, `use` and `recovery` (see [Hidden instruments](#hidden-instruments)). `failing` and `stale` are lists of pairs with `symbol`, `name` and `granularity`. `checkedAt` is the end of the newest sweep, or null while no sweep has ended since the start of the program. |
 
-- The route reads only the newest sweep and the table `instruments`. It sends no request to a provider and does not wait for
+- The route reads only the newest sweep and the store. It sends no request to a provider and does not wait for
   Alpaca. The pairs of other sources are left out.
 - `unknown` means that no sweep has ended since the start of the program, or that the newest one ended more than 5 minutes
   ago. In the second case, `failing` and `stale` are still those of this old sweep.
 - `fault` means that the newest sweep has an OANDA pair in `failing` or `stale`. Both follow the rules for a pair of
   `feed_unreachable` and `feed_age` in the [candle keeper](#candle-keeper). The keeper tries again by itself.
+
+### Hidden instruments
+
+"Choose instruments" in the box "OANDA prices" opens a list with one checkbox for each instrument of OANDA. Each change is
+saved at once. A hidden instrument is left out of the answer of `GET /api/v1/desk`, and so of the Desk and of the lists of
+instruments in the console. A list that is already open keeps it until the page is read again. Its page still opens by its
+address. This choice changes only what is shown: the program still requests its prices and keeps its history.
+
+The setting `oandaHidden` holds the choice as a list of symbols, for example `["XAU/USD"]`. It refuses a symbol of another
+[price source](#price-sources). Without a stored list, or with a stored value of a wrong form, all instruments are shown.
+
+An instrument in use is always shown, also when it is in the list. Its checkbox is disabled, and the box names each use and
+what ends it. When the last use of an instrument in the list ends, the instrument is hidden again.
+
+| Use | What ends it |
+|---|---|
+| Open paper position or open agent position | Wait until its stop or target closes it. |
+| Paper bot that is on, also a flat bot | Switch the bot off, then stop watching the pair. |
+| Watched pair | Stop watching the pair. |
+| Default pair, which the program watches while no other pair is watched | Watch another pair first. |
+| Alert rule that has not expired, also a muted one | Delete the rule or wait until it expires. |
+| Agent that is on | Switch the agent off. |
+
+A write that newly hides an instrument in use is refused with `409` and `prices_in_use`.
+[Write preconditions](docs/write-preconditions.md#settings-route) holds the exact rule.
 
 ### Prices of Alpaca
 

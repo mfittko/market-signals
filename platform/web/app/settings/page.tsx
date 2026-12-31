@@ -62,7 +62,7 @@ export default function SettingsPage() {
         ['bots', <GoBotsCard bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} epoch={epoch} />],
         ['providers', <AlpacaKey changed={keyChanged} />],
         ['providers', <AlpacaPrices keyChange={keyChange} />],
-        ['providers', <OandaPrices />],
+        ['providers', <OandaPrices reload={reloadAll} />],
         ['alerts', <WatchersCard reload={reloadAll} />],
         ['theme', <DesignCard />],
         ['models', <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>],
