@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -342,7 +341,7 @@ func TestAnInstallationWithoutAKeySendsNothing(t *testing.T) {
 }
 
 func TestOneClickAddsTheFourFunds(t *testing.T) {
-	d, service, log := testutil.DB(t), &dataService{status: 200}, &bytes.Buffer{}
+	d, service, log := testutil.DB(t), &dataService{status: 200}, &lockedBuffer{}
 	seedAccount(t, queue.NewDB(d))
 	storeDataKey(t, d, dataKeyID)
 	call := fundServer(t, d, service, log)
