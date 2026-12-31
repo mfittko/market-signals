@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ type clockSource struct {
 	every         time.Duration // QuoteEvery; 0 is a minute
 	hold          atomic.Int64
 	empty         atomic.Bool // Bars answers without a bar
+	closing       time.Time   // until then, Bars leaves out the last bar of the first session
 	err           error
 	bars, quotes  atomic.Int32
 	bid, ask, gap *float64
@@ -60,7 +62,11 @@ func (s *clockSource) Bars(ctx context.Context, _ marketdata.Instrument, gran st
 		return nil, nil
 	}
 	step, err := domain.GranularityDuration(gran)
-	return closedBars(500, step, count, time.Now().UTC().Truncate(step)), err // the newest one is not finished
+	bars := closedBars(500, step, count, time.Now().UTC().Truncate(step)) // the newest one is not finished
+	if time.Now().Before(s.closing) {
+		bars = slices.DeleteFunc(bars, func(b marketdata.Candle) bool { return b.Time.Equal(firstDay(21, 0, 0).Add(-step)) })
+	}
+	return bars, err
 }
 
 func (s *clockSource) Quote(ctx context.Context, _ marketdata.Instrument) (marketdata.Price, error) {
@@ -88,11 +94,13 @@ func memoryServer(t *testing.T, sources ...marketdata.Source) func(path string) 
 	}
 }
 
-// sleepUntil waits for a UTC time on the first trading day of the clock of synctest, which starts on a Saturday. The
-// session of that Monday is from 14:30 to 21:00.
-func sleepUntil(hour, minute, second int) {
-	time.Sleep(time.Until(time.Date(2000, 1, 3, hour, minute, second, 0, time.UTC)))
+// firstDay is a UTC time on the first trading day of the clock of synctest, which starts on a Saturday. The session of
+// that Monday is from 14:30 to 21:00.
+func firstDay(hour, minute, second int) time.Time {
+	return time.Date(2000, 1, 3, hour, minute, second, 0, time.UTC)
 }
+
+func sleepUntil(hour, minute, second int) { time.Sleep(time.Until(firstDay(hour, minute, second))) }
 
 func TestAnUnwatchedFundIsReadOnlyWhenABarIsDue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -234,6 +242,46 @@ func TestAnEmptyAnswerOfANewSourceIsAFailedRead(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAMissingLastBarOfASessionIsAskedOnceMore(t *testing.T) {
+	const missing, last = "2000-01-03T20:50:00", "2000-01-03T20:55:00"
+	for _, c := range []struct {
+		name    string
+		closing time.Time
+		night   string // the newest bar after the second read
+	}{
+		{"it comes late", firstDay(21, 0, 20), last},
+		{"it never comes", firstDay(48, 0, 0), missing},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			source := &clockSource{id: marketdata.SourceAlpaca, closing: c.closing}
+			get := memoryServer(t, source)
+			check := func(reads int32, newest string) {
+				t.Helper()
+				for _, path := range []string{"alp-spy/live?granularity=M5", "alp-spy/live?granularity=M5&tile=1"} {
+					code, body := get(path)
+					if n := source.bars.Load(); code != 200 || n != reads || !strings.Contains(body, newest) || newest == missing && strings.Contains(body, last) {
+						t.Errorf("%s, %s at %s: %d after %d reads, want %d with the newest bar %s", c.name, path, time.Now().UTC(), code, n, reads, newest)
+					}
+				}
+			}
+			sleepUntil(21, 0, 5)
+			check(1, missing)
+			sleepUntil(21, 2, 4)
+			check(1, missing)
+			sleepUntil(21, 2, 5)
+			check(2, c.night)
+			for time.Until(firstDay(38, 20, 0)) > 0 { // the next session starts at 14:30
+				time.Sleep(10 * time.Minute)
+				check(2, c.night)
+			}
+			sleepUntil(38, 35, 4)
+			check(2, c.night)
+			sleepUntil(38, 35, 5)
+			check(3, "2000-01-04T14:30:00")
+		})
+	}
 }
 
 // The console asks every 2 s. A price that arrives after the wait of the route is still kept at the next poll.

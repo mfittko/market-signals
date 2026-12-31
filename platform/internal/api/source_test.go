@@ -28,6 +28,7 @@ type fundFeed struct{ calls atomic.Int32 }
 func (*fundFeed) Info() marketdata.SourceInfo {
 	return marketdata.SourceInfo{ID: marketdata.SourceAlpaca, Name: "Test", Prefix: "ALP"}
 }
+func (*fundFeed) Delay(string) (time.Duration, bool) { return 0, true }
 
 func (f *fundFeed) Bars(_ context.Context, in marketdata.Instrument, gran string, _ int, _ time.Time) ([]marketdata.Candle, error) {
 	f.calls.Add(1)

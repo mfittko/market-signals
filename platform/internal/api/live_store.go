@@ -55,6 +55,7 @@ type tailEntry struct {
 	// only for a new source, whose reads run without mu
 	page    time.Time     // until when the last read serves the market pages; zero before the first
 	reading chan struct{} // closed when the running read ends; nil without one
+	late    time.Time     // the due time of the last answer that missed its newest bar; zero before the first
 }
 
 func (c *tailCache) clock() time.Time {
@@ -169,21 +170,26 @@ func (c *tailCache) getNew(ctx context.Context, instrument, granularity string, 
 }
 
 // readNew fills e from a new source. A good read serves until the next bar is due by the calendar. An answer without a
-// usable bar is a failed read, because a session always lies before now. A failed read keeps the last good window.
+// usable bar is a failed read, because a session always lies before now. A failed read keeps the last good window. An
+// answer without the newest bar is asked again once after tileFailTTL, because a source can deliver a bar late.
 func (c *tailCache) readNew(e *tailEntry, instrument, granularity string) {
 	c.others <- struct{}{}
 	defer func() { <-c.others }()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	// tileDelay late, so the source had the time to close the newest bar that the read expects
-	bars, due, err := c.feeds.Window(ctx, c.clock().Add(-tileDelay), instrument, granularity, c.count)
+	bars, due, late, err := c.feeds.Window(ctx, c.clock().Add(-tileDelay), instrument, granularity, c.count)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err != nil || len(bars) == 0 {
 		now := c.clock()
 		e.page, e.tile = now.Add(tailTTL), now.Add(tileFailTTL)
 	} else {
-		e.bars, e.page, e.tile = bars, due.Add(tileDelay), due.Add(tileDelay)
+		until := due.Add(tileDelay)
+		if again := c.clock().Add(tileFailTTL); late && !e.late.Equal(due) && again.Before(until) {
+			until, e.late = again, due
+		}
+		e.bars, e.page, e.tile = bars, until, until
 	}
 	close(e.reading)
 	e.reading = nil

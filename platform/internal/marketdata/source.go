@@ -39,12 +39,8 @@ type Source interface {
 	Bars(ctx context.Context, in Instrument, granularity string, count int, from time.Time) ([]Candle, error)
 	// Quote returns the newest price. A new source sends its time in RFC 3339, and nil for a missing bid, ask and spread.
 	Quote(ctx context.Context, in Instrument) (Price, error)
-}
-
-// Delayer is a Source that knows how late it delivers the prices of a kind. While known is false, the prices count as
-// delayed, and d is the longest possible delay. The rule of the complete bar uses d in both cases, and 0 for a source
-// without this method.
-type Delayer interface {
+	// Delay is how late the source delivers the prices of a kind. While known is false, the prices count as delayed, and d
+	// is the longest possible delay. The rule of the complete bar uses d in both cases.
 	Delay(kind string) (d time.Duration, known bool)
 }
 
@@ -172,32 +168,29 @@ func (f *Feeds) Bars(ctx context.Context, now time.Time, symbol, granularity str
 	if in.Source == SourceOanda {
 		return s.Bars(ctx, in, granularity, count, from)
 	}
-	bars, _, err := sessionBars(ctx, now, s, in, granularity, count, from)
+	bars, _, _, err := sessionBars(ctx, now, s, in, granularity, count, from)
 	return bars, err
 }
 
 // Window returns the newest count complete bars of a symbol of a new source at the time now, and the time when a newer one
-// is due.
-func (f *Feeds) Window(ctx context.Context, now time.Time, symbol, granularity string, count int) (bars []Candle, due time.Time, err error) {
+// is due. late reports that the newest bar that the session has by now is not in the answer.
+func (f *Feeds) Window(ctx context.Context, now time.Time, symbol, granularity string, count int) (bars []Candle, due time.Time, late bool, err error) {
 	in, s, err := f.find(ctx, symbol)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, false, err
 	}
 	return sessionBars(ctx, now, s, in, granularity, count, time.Time{})
 }
 
 // sessionBars reads the complete bars of a new source. It cuts them to count only after the drop, because a source also
-// sends bars outside the session. due is the time when the next bar is complete.
-func sessionBars(ctx context.Context, now time.Time, s Source, in Instrument, granularity string, count int, from time.Time) (bars []Candle, due time.Time, err error) {
+// sends bars outside the session. due is the time when the next bar is complete, and late is as for Window.
+func sessionBars(ctx context.Context, now time.Time, s Source, in Instrument, granularity string, count int, from time.Time) (bars []Candle, due time.Time, late bool, err error) {
 	bar, err := barLength(in.Kind, granularity)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, false, err
 	}
-	var delay time.Duration
-	if d, ok := s.(Delayer); ok {
-		delay, _ = d.Delay(in.Kind) // while it is not known, the longest possible one
-	}
-	ended := now.Add(-delay) // a bar is complete when it ended by this time
+	delay, _ := s.Delay(in.Kind) // while it is not known, the longest possible one
+	ended := now.Add(-delay)     // a bar is complete when it ended by this time
 	newest := from.IsZero()
 	if newest {
 		from = barsBack(in.Kind, bar, count, ended)
@@ -206,7 +199,7 @@ func sessionBars(ctx context.Context, now time.Time, s Source, in Instrument, gr
 	defer cancel()
 	all, err := s.Bars(limited, in, granularity, int(now.Sub(from)/bar)+1, from)
 	if err != nil {
-		return nil, time.Time{}, sourceFault(ctx, limited, err)
+		return nil, time.Time{}, false, sourceFault(ctx, limited, err)
 	}
 	for _, c := range all {
 		if c.Time.Add(bar).After(ended) || !c.Time.Equal(c.Time.Truncate(bar)) || !inSession(in.Kind, bar, c.Time) ||
@@ -219,7 +212,8 @@ func sessionBars(ctx context.Context, now time.Time, s Source, in Instrument, gr
 	if newest {
 		bars = bars[max(0, len(bars)-count):]
 	}
-	return bars, nextBarEnd(in.Kind, bar, ended).Add(delay), nil
+	late = len(bars) == 0 || bars[len(bars)-1].Time.Before(barsBack(in.Kind, bar, 1, ended))
+	return bars, nextBarEnd(in.Kind, bar, ended).Add(delay), late, nil
 }
 
 // Quote returns the newest price of symbol, which the answer always carries, also when the source has another name. The
@@ -267,7 +261,8 @@ type Oanda struct {
 	CandlesURL, PricingURL string       // "" means Endpoint and PricingEndpoint; tests point them at a fake provider
 }
 
-func (Oanda) Info() SourceInfo { return SourceInfo{ID: SourceOanda, Name: "OANDA"} }
+func (Oanda) Info() SourceInfo                   { return SourceInfo{ID: SourceOanda, Name: "OANDA"} }
+func (Oanda) Delay(string) (time.Duration, bool) { return 0, true }
 
 func (o Oanda) Bars(ctx context.Context, in Instrument, granularity string, count int, from time.Time) ([]Candle, error) {
 	endpoint := o.CandlesURL

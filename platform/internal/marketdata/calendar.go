@@ -9,9 +9,10 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 )
 
-// specialDays are the holidays (0) and the short days (the hour of the close) of the US exchanges from 2026 to 2029, as
-// listed on https://www.nyse.com/markets/hours-calendars. New Year's Day of 2028 is a Saturday and closes no other day.
-// Each other weekday has a normal session, also outside these years. Add the next year when the page lists it.
+// specialDays are the holidays (0) and the short days (the hour of the close) of the US exchanges from 2026 to 2029.
+// Those from 2027 to 2029 are as listed on https://www.nyse.com/markets/hours-calendars, which no longer lists 2026. New
+// Year's Day of 2028 is a Saturday and closes no other day. Each other weekday has a normal session, also
+// outside these years. Add the next year when the page lists it.
 var specialDays = map[string]int{
 	"2026-01-01": 0, "2026-01-19": 0, "2026-02-16": 0, "2026-04-03": 0, "2026-05-25": 0, "2026-06-19": 0, "2026-07-03": 0,
 	"2026-09-07": 0, "2026-11-26": 0, "2026-11-27": 13, "2026-12-24": 13, "2026-12-25": 0,

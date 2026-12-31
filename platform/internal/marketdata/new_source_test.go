@@ -55,9 +55,10 @@ func TestABarOfANewSourceIsCompleteAfterItsEndAndTheDelay(t *testing.T) {
 			want int
 			due  time.Time
 		}{{end.Add(-1), 0, end}, {end, 1, end.Add(5 * time.Minute)}, {end.Add(5*time.Minute - 1), 1, end.Add(5 * time.Minute)}, {end.Add(5 * time.Minute), 2, end.Add(10 * time.Minute)}} {
-			bars, due, err := feeds.Window(t.Context(), c.now, "ALP/SPY", "M5", 10)
-			if err != nil || len(bars) != c.want || !due.Equal(c.due) || slices.ContainsFunc(bars, func(b Candle) bool { return !b.Complete }) {
-				t.Errorf("delay %s, unknown %t, at %s: %v, due %s, %v", f.delay, f.unknown, c.now, bars, due, err)
+			bars, due, late, err := feeds.Window(t.Context(), c.now, "ALP/SPY", "M5", 10)
+			// before the first bar, the newest one of the last session is missing
+			if err != nil || len(bars) != c.want || !due.Equal(c.due) || late != (c.want == 0) || slices.ContainsFunc(bars, func(b Candle) bool { return !b.Complete }) {
+				t.Errorf("delay %s, unknown %t, at %s: %v, due %s, late %t, %v", f.delay, f.unknown, c.now, bars, due, late, err)
 			}
 		}
 	}

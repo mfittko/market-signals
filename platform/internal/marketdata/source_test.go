@@ -57,7 +57,8 @@ type orderSource struct {
 	order *[]string
 }
 
-func (s orderSource) Info() SourceInfo { return SourceInfo{ID: s.id} }
+func (s orderSource) Info() SourceInfo                 { return SourceInfo{ID: s.id} }
+func (orderSource) Delay(string) (time.Duration, bool) { return 0, true }
 func (s orderSource) Bars(_ context.Context, in Instrument, _ string, _ int, _ time.Time) ([]Candle, error) {
 	*s.order = append(*s.order, in.ProviderSymbol)
 	return nil, nil

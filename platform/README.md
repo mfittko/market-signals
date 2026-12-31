@@ -981,8 +981,8 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
 Each instrument belongs to one source, and the bars of two sources never mix. `internal/marketdata/source.go` holds the
 rules. Today the program has one source, `oanda`.
 
-- A source is a `marketdata.Source` with `Info`, `Bars` and `Quote`. `marketdata.Feeds` holds the sources of one key owner
-  and chooses the source of each instrument. `cmd/api` creates one `Feeds` and gives it to the keeper, both caches of the
+- A source is a `marketdata.Source` with `Info`, `Bars`, `Quote` and `Delay`. `marketdata.Feeds` holds the sources of one key
+  owner and chooses the source of each instrument. `cmd/api` creates one `Feeds` and gives it to the keeper, both caches of the
   chart and the live price. The recorder of the daily research and the chat rates keep their own requests.
 - The row in `instruments` holds `source` (default `oanda`), `provider_symbol` (the name at the source, NULL means the same
   as `symbol`) and `kind` (`cfd`, `etf`, `stock` or `crypto`, default `cfd`). A trigger refuses an update of `source`: add a
@@ -1015,8 +1015,8 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - `Feeds` calculates the start of the wanted number of session bars, and the source returns all bars from there on.
   `Feeds` drops the bars outside the session, off the time grid or without a price above 0, and the bars that are not
   complete. After that, it keeps the newest wanted bars. A bar is complete when its end plus the delay of the source is not
-  after now. A source with the method `Delay` names this delay. While the delay is not known, the method returns the
-  longest possible delay, and this rule uses it. For a source without the method, this rule uses the delay 0.
+  after now. The method `Delay` of the source names this delay. While the delay is not known, the method returns the
+  longest possible delay, and this rule uses it.
 - `etf` and `stock` have the timeframes M1, M5, M15 and M30. `crypto` has M1 to M59 and H1 to H23. `Feeds` refuses the others
   without a request.
 - A `marketdata.SourceError` has one of the reasons `no_key`, `key_refused`, `plan_missing`, `limit_reached`, `timeout`,
@@ -1027,6 +1027,9 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   the next bar is due by the calendar, so a closed market costs one read per pair after a start of the api. After a failed
   read, the page asks again after 8 s and the tile after 2 minutes, and the last good window stays. An answer without a
   usable bar counts as a failed read.
+- A source can deliver a bar late. When the newest bar that has ended is missing in a good answer, the page and the tile
+  show the other bars and ask once more after 2 minutes, or when the next bar is due if that is earlier. An interval
+  without a trade therefore costs at most one extra read.
 - In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and `mid` is then the last trade. The
   page then shows no spread. A quote without a time is refused. A price, also a failed one, is asked again only after
   `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. While the market
@@ -1138,6 +1141,8 @@ store read fails) gets the stale-store error
   and the hint `check the keeper in health`.
 - The Desk freshness of each watched pair (watchers or the default pair, bot keys, a bare symbol as M5) is the newest stored bar.
   A watched pair with no stored bar keeps its imported time.
+- A market of a new source has other rules for the provider reads of the live route, the window in memory and the tiles than
+  the bullets below, see [Price sources](#price-sources).
 - `/api/v1/instruments/{slug}/live` and the run chart answer from the store with `source` `store` while the newest
   stored bar opened less than 3 bars ago. The live route adds the closed bars the
   keeper has not stored yet and the forming bar from one provider read of the newest 3 bars, kept in memory for 8 s
@@ -1156,8 +1161,7 @@ store read fails) gets the stale-store error
   M5 to H4, for all open Desks together. A failed read serves the tiles for 2 minutes.
 - At most 4 provider reads for tiles run at the same time. A tile waits at most 10 s for one of these 4 places.
   Without a place it gets the `could not be loaded` answer, nothing is kept, and its next poll tries again. The market
-  pages and the keeper do not count in this limit. A market of a new source has other rules, see
-  [Price sources](#price-sources).
+  pages and the keeper do not count in this limit.
 - The page of a market shows `last candle` with its time when the newest bar opened more than 3 bars before the
   answer, for example on a weekend.
 
