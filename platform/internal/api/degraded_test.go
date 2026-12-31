@@ -1,6 +1,8 @@
 package api
 
 import (
+	"database/sql/driver"
+	"log/slog"
 	"math"
 	"reflect"
 	"testing"
@@ -9,6 +11,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 func TestDegradedConditions(t *testing.T) {
@@ -70,6 +73,30 @@ func TestDegradedFeed(t *testing.T) {
 		{"snapshot exactly 5 minutes old", clean, 5 * time.Minute, []degradedCondition{}},
 	} {
 		if got := degradedConditions(nil, nil, 0, 5, c.feed, c.age, 0, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestHealthReportsTheEndOfTheCalendar(t *testing.T) {
+	soon := time.Date(2029, 11, 2, 4, 0, 0, 0, time.UTC)
+	ends := []degradedCondition{{"calendar_ends", "the trading calendar of US funds and stocks ends on 2029-12-31; install a version with the next dates"}}
+	for _, c := range []struct {
+		name string
+		now  time.Time
+		row  []driver.Value // the answer whether a fund or a stock exists; nil fails the read
+		want []degradedCondition
+	}{
+		{"the present date", time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC), []driver.Value{true}, nil},
+		{"60 days before", soon, []driver.Value{true}, ends},
+		{"a moment earlier", soon.Add(-1), []driver.Value{true}, nil},
+		{"no fund", soon, []driver.Value{false}, nil},
+		{"a failed read", soon, nil, nil},
+	} {
+		d := testutil.RowDB(func(string, []driver.NamedValue) []driver.Value { return c.row })
+		defer d.Close()
+		s := New(Config{}, queue.NewDB(d), slog.New(slog.DiscardHandler))
+		if got := s.calendarEnds(t.Context(), c.now); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}

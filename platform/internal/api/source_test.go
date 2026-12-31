@@ -16,6 +16,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -159,6 +160,69 @@ func TestEveryReaderAsksOnlyTheSourceOfTheInstrument(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// priceFund is a test source with M5 bars that all close at price.
+type priceFund struct {
+	fundFeed
+	now   time.Time
+	price float64
+}
+
+func (f *priceFund) Bars(_ context.Context, _ marketdata.Instrument, _ string, _ int, from time.Time) (out []marketdata.Candle, _ error) {
+	for at := from; !at.After(f.now); at = at.Add(5 * time.Minute) {
+		out = append(out, marketdata.Candle{Time: at, Open: f.price, High: f.price, Low: f.price, Close: f.price})
+	}
+	return out, nil
+}
+
+func TestALateCorrectionOfAFundKeepsItsFlipAndItsTrade(t *testing.T) {
+	st, ctx := queue.NewDB(testutil.DB(t)), t.Context()
+	addInstrument(t, st.DB, spy)
+	seedAccount(t, st)
+	testutil.StoreSettings(t, st.DB, map[string]any{"watchers": spy.Symbol + "|M5"})
+	source := &priceFund{now: time.Date(2026, 12, 15, 21, 0, 5, 0, time.UTC), price: 500}
+	k := &marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Feeds: marketdata.NewFeeds(st.DB, source), Log: slog.New(slog.DiscardHandler),
+		Now: func() time.Time { return source.now }, NewSources: true}
+	read := func(q string) (out string) {
+		t.Helper()
+		if err := st.DB.QueryRowContext(ctx, q).Scan(&out); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		return out
+	}
+	step := func(want string) {
+		t.Helper()
+		if err := k.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(`SELECT json_group_array(DISTINCT close) FROM (SELECT close FROM candles WHERE instrument='ALP/SPY' ORDER BY time DESC LIMIT 3)`); got != want {
+			t.Errorf("the last bars close at %s, want %s", got, want)
+		}
+	}
+	step(`[500.0]`)
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO signals (instrument,granularity,time,kind,signal,price,verdict,notified)
+		VALUES ('ALP/SPY','M5','2026-12-15T20:55:00.000000Z','supertrend-flip','buy',500,'alert',1)`); err != nil {
+		t.Fatal(err)
+	}
+	id, err := ledger.Open(ctx, st.DB, "open", ledger.OpenInput{Instrument: spy.Symbol, Side: "long", Notional: 100, Price: 500, Leverage: 1, Stop: 490}, source.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Close(ctx, st.DB, "close", id, 500, "exit", source.now); err != nil {
+		t.Fatal(err)
+	}
+	booked := func() string {
+		return read(`SELECT json_group_array(json_array(time, signal, price, verdict, notified)) FROM signals`) +
+			read(`SELECT json_group_array(json_array(entry_price, stop, units)) FROM ledger_positions`) +
+			read(`SELECT json_group_array(json_array(close_time, close_price, close_reason, realized)) FROM ledger_trades`)
+	}
+	before := booked()
+	source.now, source.price = source.now.Add(15*time.Minute), 510
+	step(`[510.0]`)
+	if after := booked(); after != before {
+		t.Errorf("the correction changed the flip or the trade:\n%s\n%s", before, after)
 	}
 }
 

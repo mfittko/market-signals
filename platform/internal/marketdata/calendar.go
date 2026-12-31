@@ -3,6 +3,7 @@ package marketdata
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 	_ "time/tzdata" // the sessions need America/New_York on any host
@@ -112,6 +113,33 @@ func nextBarEnd(kind string, bar time.Duration, t time.Time) time.Time {
 		t = dayAfter(t)
 	}
 	return t.Truncate(bar).Add(bar)
+}
+
+// correctionTime is how long after a close the keeper reads the last bars of the session once more.
+const correctionTime = 15 * time.Minute
+
+// barsDue reports whether a source can have something at the time to that it did not have at the time asked: a newer bar
+// of the session, or the corrections after a close. Both times are without the delay of the source.
+func barsDue(kind string, bar time.Duration, asked, to time.Time) bool {
+	if !nextBarEnd(kind, bar, asked).After(to) {
+		return true
+	}
+	if !hasSessions(kind) {
+		return false
+	}
+	_, end := lastSession(to)
+	last := end.Add(correctionTime)
+	return asked.Before(last) && !to.Before(last)
+}
+
+// CalendarEnds returns the last day of the last listed year, and whether now is within the 60 days before its end or later.
+func CalendarEnds(now time.Time) (last time.Time, soon bool) {
+	year := slices.Max(slices.Collect(maps.Keys(specialDays)))[:4]
+	last, err := time.ParseInLocation(time.DateOnly, year+"-12-31", newYork)
+	if err != nil {
+		panic(err) // the dates are part of the program
+	}
+	return last, !now.Before(dayAfter(last).AddDate(0, 0, -60))
 }
 
 // inSession reports whether the bar that starts at t lies fully inside a session.
