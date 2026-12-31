@@ -303,6 +303,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/runs/{id}/cancel", s.cancelRun)
 	m.HandleFunc("GET /api/v1/settings", s.getSettings)
 	m.HandleFunc("PATCH /api/v1/settings", s.patchSettings)
+	m.HandleFunc("GET /api/v1/model-price", s.modelPrice)
 	m.HandleFunc("GET /api/v1/alert-deliveries", s.alertDeliveries)
 	m.HandleFunc("GET /api/v1/alpaca", s.getAlpaca)
 	m.HandleFunc("GET /api/v1/sources", s.getSources)

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -27,6 +28,29 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revision": snap.Revision, "settings": settings.Masked(snap.Values)})
+}
+
+// modelPrice answers the price per million tokens that the spend ledger uses for a model now, and its source.
+func (s *Server) modelPrice(w http.ResponseWriter, r *http.Request) {
+	model := r.URL.Query().Get("model")
+	if strings.TrimSpace(model) == "" || utf8.RuneCountInString(model) > 200 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "model must be a name with 1 to 200 characters"})
+		return
+	}
+	snap, err := settings.Load(r.Context(), s.st.DB)
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	prices, _ := spend.Config(snap.Values)
+	p, pricedAs := spend.ModelPrice(prices, model)
+	source := "careful"
+	if _, own := prices[model]; own { // an own price has the name as priced_as, and a model can have the name of a source
+		source = "own"
+	} else if pricedAs == spend.LiteLLM {
+		source = "litellm"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"inputPerMTok": p.InputPerMTok, "outputPerMTok": p.OutputPerMTok, "source": source})
 }
 
 // directLocal reports whether the request comes from a loopback peer without proxy headers. A request with proxy
