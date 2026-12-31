@@ -12,6 +12,8 @@ import { MiniCandles } from '@/components/MiniCandles';
 const GRANS = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'];
 // Tile size: minimum tile width in the grid and candle strip height.
 const SIZES: Record<string, { min: number; candles: number }> = { S: { min: 220, candles: 32 }, M: { min: 300, candles: 44 }, L: { min: 440, candles: 80 } };
+const LIST = 'List', VIEWS = [...Object.keys(SIZES), LIST];
+const SEARCH_WAIT_MS = 200;
 const GRAN_KEY = 'ms-desk-gran', SIZE_KEY = 'ms-desk-size', FAV_KEY = 'ms-desk-favs', ACTIVE_KEY = 'ms-desk-active';
 
 // Per-browser Desk preferences. shortcut: localStorage only, so favourites do not follow you to another browser; move to settings if that matters.
@@ -49,13 +51,22 @@ function useLivePrice(slug: string) {
   return { p, closed };
 }
 
+const tone = (dir: number) => (dir > 0 ? 'good-t' : dir < 0 ? 'bad-t' : '');
+
+function ListPrice({ slug }: { slug: string }) {
+  const { p, closed } = useLivePrice(slug);
+  return p ? <span className={`num mid ${tone(p.dir)}`} title="Live mid price">{p.mid}</span> : <span className="mid muted">{closed ? 'Market closed' : '–'}</span>;
+}
+
+const lastSignal = (r: DeskRow) => (r.lastSignal ? <>Last signal <strong>{r.lastSignal}</strong> <Ago iso={r.lastSignalAt} /></> : 'No signals');
+
 // Symbol, latest tick and candle strip of one card. The same tick moves the strip's forming candle, so price and strip agree.
 function LiveRow({ r, gran, height }: { r: DeskRow; gran: string; height: number }) {
   const { p, closed } = useLivePrice(r.slug);
   return <>
     <div className="row small"><span className="muted">{r.symbol}</span>
       {closed && <span className="muted">Market closed</span>}
-      {p && <span className={`num price ${p.dir > 0 ? 'good-t' : p.dir < 0 ? 'bad-t' : ''}`} title="Live mid price">{p.mid}</span>}</div>
+      {p && <span className={`num price ${tone(p.dir)}`} title="Live mid price">{p.mid}</span>}</div>
     <MiniCandles slug={r.slug} gran={gran} height={height} price={p} />
   </>;
 }
@@ -97,10 +108,15 @@ export default function Desk() {
   const [gran, setGran] = useState('M5');
   const [size, setSize] = useState('M');
   const [favs, setFavs] = useState<string[]>([]);
+  const box = useRef<HTMLInputElement>(null);
+  const [text, setText] = useState('');
+  const [query, setQuery] = useState(''); // the part of the text that the instruments follow
+  useEffect(() => { const t = setTimeout(() => setQuery(text.trim().toLowerCase()), SEARCH_WAIT_MS); return () => clearTimeout(t); }, [text]);
+  const locked = !!(text.trim() || query); // a search ignores the filters
   useEffect(() => {
     const g = load(GRAN_KEY), s = load(SIZE_KEY);
     if (g && GRANS.includes(g)) setGran(g);
-    if (s && SIZES[s]) setSize(s);
+    if (s && VIEWS.includes(s)) setSize(s);
     if (load(ACTIVE_KEY) === 'off') setActive(false);
     try { const f = JSON.parse(load(FAV_KEY) ?? '[]'); if (Array.isArray(f)) setFavs([...new Set(f.filter((x): x is string => typeof x === 'string'))]); } catch { /* bad value: no favourites */ }
   }, []);
@@ -178,28 +194,50 @@ export default function Desk() {
     || agentPositions.some((p) => p.instrument === r.symbol && p.needsAttention) || paperPositions.some((p) => p.instrument === r.symbol);
   // Favourites ignore the filters and keep the order they were starred in; the filtered grid below leaves them out.
   // A favourite missing from /desk is skipped, not deleted: a partial response must not wipe stored favourites.
-  const favRows = favs.map((s) => (rows ?? []).find((r) => r.symbol === s)).filter((r): r is DeskRow => !!r);
-  const shown = (rows ?? []).filter((r) => !favs.includes(r.symbol) && (market === 'all' || r.market === market) && (!active || isActive(r)));
+  const found = (r: DeskRow) => query.split(/\s+/).every((word) => `${r.name} ${r.symbol}`.toLowerCase().includes(word));
+  const favRows = favs.map((s) => (rows ?? []).find((r) => r.symbol === s)).filter((r): r is DeskRow => !!r && found(r));
+  const shown = (rows ?? []).filter((r) => !favs.includes(r.symbol) && (query ? found(r) : (market === 'all' || r.market === market) && (!active || isActive(r))));
   shown.sort((a, b) => Number(!!pausedGran(b.symbol)) - Number(!!pausedGran(a.symbol)));
   const total = (rows ?? []).reduce((s, r) => s + r.realized, 0);
   const trades = (rows ?? []).reduce((s, r) => s + r.trades, 0);
   const wins = (rows ?? []).reduce((s, r) => s + r.wins, 0);
-  const sz = SIZES[size];
-  const gridStyle = { gridTemplateColumns: `repeat(auto-fill, minmax(min(${sz.min}px, 100%), 1fr))` };
+
+  const href = (r: DeskRow) => { const paused = pausedGran(r.symbol); return `/instruments/${r.slug}${paused ? `?granularity=${encodeURIComponent(paused)}` : ''}`; };
+  // shortcut: in a tile it is a button inside the card link; preventDefault keeps the click from navigating. Split the card into link + actions if more buttons arrive.
+  const star = (r: DeskRow) => {
+    const fav = favs.includes(r.symbol);
+    return <button type="button" data-fav={r.symbol} className={`fav${fav ? ' on' : ''}`} aria-pressed={fav} aria-label={fav ? `Remove ${r.name} from favourites` : `Add ${r.name} to favourites`}
+      onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleFav(r.symbol, e.detail === 0); }}>{fav ? '★' : '☆'}</button>;
+  };
+  const stopped = (r: DeskRow) => priceStopped(r, health?.degraded) && <span className="pill warn">Price data stopped</span>;
+  const warnings = (r: DeskRow, look: string) => agentPositions.filter((p) => p.instrument === r.symbol && p.needsAttention).map((p) => (
+    <Link key={p.id} href={`/positions/${p.id}`} className={`${look} small`} title={`${r.name} ${p.granularity}`}>Agent position needs attention: open it</Link>
+  ));
+
+  const line = (r: DeskRow) => {
+    const agents = r.agents.filter((a) => a.enabled).length;
+    return <li key={r.symbol}>
+      {star(r)}
+      <Link href={href(r)} className="line">
+        <strong>{r.name}</strong>
+        <span className="symbol small muted">{r.symbol}</span>
+        <ListPrice slug={r.slug} />
+        <span className="signal small muted">{lastSignal(r)}</span>
+        <span className="marks"><BotBadge grans={bots?.get(r.symbol)} />{agents > 0 && <span className="small muted">{agents} {agents === 1 ? 'agent' : 'agents'}</span>}{stopped(r)}</span>
+      </Link>
+      <div className="warnings">{warnings(r, 'notice')}</div>
+    </li>;
+  };
 
   const tile = (r: DeskRow) => {
-    const fav = favs.includes(r.symbol);
-    const paused = pausedGran(r.symbol);
+    const stop = stopped(r);
     // the position links stand outside the card, because the whole card is one link
     return <div className="tile" key={r.symbol}>
-      <Link href={`/instruments/${r.slug}${paused ? `?granularity=${encodeURIComponent(paused)}` : ''}`} className="card inst">
+      <Link href={href(r)} className="card inst">
         <div className="row"><h3>{r.name}</h3>
-          <span className="marks"><span className="bots"><BotBadge grans={bots?.get(r.symbol)} /></span>
-            {/* shortcut: a button inside the card link; preventDefault keeps the click from navigating. Split the card into link + actions if more buttons arrive. */}
-            <button type="button" data-fav={r.symbol} className={`fav${fav ? ' on' : ''}`} aria-pressed={fav} aria-label={fav ? `Remove ${r.name} from favourites` : `Add ${r.name} to favourites`}
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleFav(r.symbol, e.detail === 0); }}>{fav ? '★' : '☆'}</button></span></div>
-        <LiveRow r={r} gran={gran} height={sz.candles} />
-        {priceStopped(r, health?.degraded) && <div><span className="pill warn">Price data stopped</span></div>}
+          <span className="marks"><span className="bots"><BotBadge grans={bots?.get(r.symbol)} /></span>{star(r)}</span></div>
+        <LiveRow r={r} gran={gran} height={SIZES[size].candles} />
+        {stop && <div>{stop}</div>}
         {paperPositions.filter((p) => p.instrument === r.symbol).map((p) => (
           <div className="row small" key={p.id}><span className="muted">Open paper position</span>
             <strong className="num">{p.side} <span className={p.unrealized >= 0 ? 'good-t' : 'bad-t'}>{money(p.unrealized)}</span></strong></div>
@@ -208,9 +246,7 @@ export default function Desk() {
           <span className="muted">Closed trades</span>
           <span className={`num ${!r.trades ? 'muted' : r.realized >= 0 ? 'good-t' : 'bad-t'}`}>{r.trades ? `${money(r.realized)} · ${r.wins}/${r.trades} won` : 'no trades yet'}</span>
         </div>
-        <div className="small muted">
-          {r.lastSignal ? <>Last signal <strong>{r.lastSignal}</strong> <Ago iso={r.lastSignalAt} /></> : 'No signals'}
-        </div>
+        <div className="small muted">{lastSignal(r)}</div>
         <div className="tools">
           {r.agents.length === 0 && <span className="muted small">No agents</span>}
           {r.agents.map((a) => (
@@ -220,19 +256,21 @@ export default function Desk() {
           ))}
         </div>
       </Link>
-      {agentPositions.filter((p) => p.instrument === r.symbol && p.needsAttention).map((p) => (
-        <Link key={p.id} href={`/positions/${p.id}`} className="attention small" title={`${r.name} ${p.granularity}`}>Agent position needs attention: open it</Link>
-      ))}
+      {warnings(r, 'attention')}
     </div>;
   };
+  // the role stays in the markup, because WebKit hides a list without bullets from VoiceOver
+  const show = (list: DeskRow[]) => (size === LIST ? <ul className="lines" role="list">{list.map(line)}</ul>
+    : <div className="inst-grid" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(${SIZES[size].min}px, 100%), 1fr))` }}>{list.map(tile)}</div>);
+  const matches = favRows.length + shown.length;
 
   // they stand above the tiles or, on a phone, below them; globals.css hides the other copy
   const controls = <>
     <span className="small muted">Tiles</span>
     <div className="seg" role="group" aria-label="Tile size">
-      {Object.keys(SIZES).map((s) => <button key={s} aria-pressed={size === s} onClick={() => pickSize(s)}>{s}</button>)}
+      {VIEWS.map((s) => <button key={s} aria-pressed={size === s} onClick={() => pickSize(s)}>{s}</button>)}
     </div>
-    <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>
+    {size !== LIST && <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>}
   </>;
   // one message for one cause: a lost connection explains a failed /desk read, and that explains the other failed reads
   const status = systemStatus(lost, health, rows, now, agentsFailed || paperFailed);
@@ -240,8 +278,12 @@ export default function Desk() {
   return (
     <main className="wrap low-top desk-page">
       <div className="top"><div className="left"><h1>Desk</h1>{(mode || health !== undefined) && <ModeChip mode={mode} />}
-        {rows && trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={total >= 0 ? 'good-t' : 'bad-t'}>{money(total)}</span> · {wins} of {trades} trades won</Link>}</div>
-        <div className="left controls">{controls}</div>
+        {rows && trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={total >= 0 ? 'good-t' : 'bad-t'}>{money(total)}</span><span className="won"> · {wins} of {trades} trades won</span></Link>}</div>
+        <div className="left finder">
+          {/* the search is no typed text of the page, so its input event stays away from the copilot */}
+          {rows && <input ref={box} type="text" className="find" placeholder="Find an instrument" aria-label="Find an instrument" autoComplete="off" autoCorrect="off" value={text}
+            onInput={(e) => e.stopPropagation()} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setText(''); }} />}
+          <div className="left controls">{controls}</div></div>
         {(lost || !error) && <div className="system" role="status">
           {status && (status.ok ? <Link href="/runs" className="good-t"><span className="dot" aria-hidden="true" />{status.lines[0]}</Link>
             : <div className="msg err"><div>{status.lines.map((line) => <div key={line}>{line}</div>)}</div><Link href="/runs">Open Runs</Link></div>)}
@@ -251,17 +293,19 @@ export default function Desk() {
       {swing?.error && !error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{swing.error}</div>}
       {!!swing?.trades.length && <section aria-label="Swing trades" className="small" style={{ marginBottom: 16 }}>{swing.trades.map((t) => <SwingLine key={t.instrument + t.entryTime} t={t} />)}</section>}
       {!rows ? !error && !lost && <Loading /> : <>
+        <div className="found"><span role="status">{query && (matches === 0 ? 'No instrument matches.' : `${matches} ${matches === 1 ? 'match' : 'matches'}`)}</span>
+          {query && <button type="button" className="ghost" onClick={() => { setText(''); box.current?.focus(); }}>Clear search</button>}</div>
         {favRows.length > 0 && <section aria-label="Favourites" style={{ marginBottom: 20 }}>
           <h2 className="small muted" style={{ margin: '0 0 8px' }}>Favourites</h2>
-          <div className="inst-grid" style={gridStyle}>{favRows.map(tile)}</div>
+          {show(favRows)}
         </section>}
         <div className="filters">
           <div className="seg" role="group" aria-label="Market" data-copilot="Market">
-            {markets.map((m) => <button key={m} value={m} aria-pressed={market === m} onClick={() => setMarket(m)}>{m}</button>)}
+            {markets.map((m) => <button key={m} value={m} disabled={locked} aria-pressed={market === m} onClick={() => setMarket(m)}>{m}</button>)}
           </div>
-          <label className="switch"><input type="checkbox" data-copilot="Only with a bot or agent" checked={active} onChange={(e) => pickActive(e.target.checked)} /> Only with a bot or agent ({rows.filter(isActive).length} of {rows.length})</label>
+          <label className="switch"><input type="checkbox" data-copilot="Only with a bot or agent" disabled={locked} checked={active} onChange={(e) => pickActive(e.target.checked)} /> Only with a bot or agent ({rows.filter(isActive).length} of {rows.length})</label>
         </div>
-        {shown.length === 0 ? (
+        {shown.length > 0 ? show(shown) : !query && (
           <Card><div className="empty">{rows.length === 0 ? 'No instruments yet. The api adds them when it starts. Read the api log, then restart the api.'
             // a bot can be on for an instrument that is not listed, and bots is null before its first good read
             : active && bots?.size === 0 && !rows.some(isActive) ? <>No bot or agent is on. <Link href="/strategies">Create a strategy</Link>. Then add a bot, or switch one on, under <Link href="/settings#bots">Paper bots in Settings</Link>. You can also add an agent on the page of an instrument.</>
@@ -270,8 +314,6 @@ export default function Desk() {
               setMarket('all'); pickActive(false);
               document.querySelector<HTMLButtonElement>('.filters button')?.focus(); // this button goes away
             }}>Show all instruments</button></p>}</div></Card>
-        ) : (
-          <div className="inst-grid" style={gridStyle}>{shown.map(tile)}</div>
         )}
         <div className="controls below">{controls}</div>
       </>}
