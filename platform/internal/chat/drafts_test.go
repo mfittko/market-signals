@@ -24,6 +24,14 @@ func TestUntrustedOutputStaysInItsBoundary(t *testing.T) {
 	}
 }
 
+func TestDraftsAcceptTheSymbolsOfNewSources(t *testing.T) {
+	for _, symbol := range []string{"ALP/BRKB", "ALP/F", "ALP/BTCUSD"} {
+		if !draftSymbol.MatchString(symbol) || !draftInstruments.MatchString("XAU/USD|M5, "+symbol+"|M5") {
+			t.Errorf("a strategy draft refuses %s", symbol)
+		}
+	}
+}
+
 func TestDraftVersionsStayInactive(t *testing.T) {
 	ctx, d := t.Context(), testutil.DB(t)
 	if _, err := d.Exec(`INSERT INTO strategies(name,version,prompt,created_by,created_at,active,archived,dedicated)

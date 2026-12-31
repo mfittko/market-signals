@@ -99,7 +99,7 @@ The golden fixtures in [test/golden/](test/golden/README.md) record what the rem
 Go suite. Every test opens its own SQLite file under a temporary directory, so the suite needs no database service and no env file. CI runs the same command:
 
 ```sh
-(cd platform && go test -race -count=1 ./...)
+(cd platform && go test -race -count=1 -timeout 15m ./...)
 ```
 
 Console type check and unit tests:

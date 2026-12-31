@@ -48,9 +48,8 @@ type Config struct {
 	IngestToken string
 	// OperatorToken guards the operator routes (bot model calls, paper halt and balance resets, the Alpaca key). Empty disables them.
 	OperatorToken  string
-	STTBin         string // absolute path to the local transcription wrapper, set only at startup
-	PricingURL     string // the live price provider; "" means marketdata.PricingEndpoint, tests point it at a fake
-	CandlesURL     string // the candle provider for the live forming bar; "" means marketdata.Endpoint, tests point it at a fake
+	STTBin         string            // absolute path to the local transcription wrapper, set only at startup
+	Feeds          *marketdata.Feeds // the price sources of the charts and the live price; nil means none
 	AllowedOrigins []string
 	// Login is the console login. The zero value asks for none.
 	Login Login
@@ -114,11 +113,14 @@ type Server struct {
 }
 
 func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
+	if cfg.Feeds == nil {
+		cfg.Feeds = marketdata.NewFeeds(nil)
+	}
 	s := &Server{cfg: cfg, st: st, gw: &tools.Gateway{Store: st}, log: log, mux: http.NewServeMux(), boot: time.Now(), hub: newSigHub(), tri: newNewsTriage(), streamsDone: make(chan struct{})}
-	s.prices = &marketdata.PriceSource{URL: cfg.PricingURL}
+	s.prices = &marketdata.PriceSource{Feeds: cfg.Feeds}
 	s.proposalNow, s.sessionNow = time.Now, time.Now
-	s.tails.url, s.tails.count = cfg.CandlesURL, 3
-	s.windows.url, s.windows.count = cfg.CandlesURL, liveWindow+1 // the complete bars and the forming one
+	s.tails.feeds, s.tails.count = cfg.Feeds, 3
+	s.windows.feeds, s.windows.count = cfg.Feeds, liveWindow+1 // the complete bars and the forming one
 	s.windows.places, s.windows.wait = make(chan struct{}, tileReads), tileWait
 	s.gw.Predictions.LoadCandles = s.predictionCandles
 	bi, _ := debug.ReadBuildInfo()

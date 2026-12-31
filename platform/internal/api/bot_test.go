@@ -310,9 +310,8 @@ func TestPortfolioServesTheGoBook(t *testing.T) {
 // offlineServer returns a new store and a server on it that reaches no price provider.
 func offlineServer(t *testing.T) (*queue.Store, *Server) {
 	t.Helper()
-	down := noProvider(t)
 	st := queue.NewDB(testutil.DB(t))
-	return st, New(Config{PricingURL: down, CandlesURL: down}, st, slog.New(slog.DiscardHandler))
+	return st, New(Config{Feeds: oandaAt(st.DB, noProvider(t))}, st, slog.New(slog.DiscardHandler))
 }
 
 // An operator run stores the Go paper account and the Go rules. It fails without a run while the
@@ -460,7 +459,7 @@ func TestSwitchedBotReads(t *testing.T) {
 	}, nil)
 	check(err)
 	// No provider or scheduler. The browser uses this same disposable database.
-	s := New(Config{PricingURL: "http://127.0.0.1:1", CandlesURL: "http://127.0.0.1:1"}, st, slog.Default())
+	s := New(Config{Feeds: oandaAt(st.DB, "http://127.0.0.1:1")}, st, slog.Default())
 	hs := httptest.NewServer(s.Handler())
 	defer hs.Close()
 	defer s.StopStreams()

@@ -38,7 +38,7 @@ func newRuleRig(t *testing.T) *ruleRig {
 	t.Helper()
 	st := queue.NewDB(testutil.DB(t))
 	ctx := context.Background()
-	srv := New(Config{WorkerToken: "w", IngestToken: "i", PricingURL: noProvider(t)}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := New(Config{WorkerToken: "w", IngestToken: "i", Feeds: oandaAt(st.DB, noProvider(t))}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	return &ruleRig{t: t, ctx: ctx, hs: hs, st: st, srv: srv}

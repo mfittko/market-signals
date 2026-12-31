@@ -47,6 +47,13 @@ func TestNewsQueriesPathLoadsFromPlatform(t *testing.T) {
 	}
 }
 
+func TestTheProgramFetchesNoPairOfANewSource(t *testing.T) {
+	feeds := marketdata.NewFeeds(nil)
+	if k := candleKeeper(nil, api.Config{Feeds: feeds}, slog.Default()); k.NewSources || k.Feeds != feeds {
+		t.Fatalf("NewSources %v, Feeds %p, want false and %p", k.NewSources, k.Feeds, feeds)
+	}
+}
+
 func TestCycleHooksRunTheWatchAfterTheFlipsAndBeforeTheBot(t *testing.T) {
 	var names []string
 	for _, h := range cycleHooks(queue.NewDB(nil), runtime.NewGateway(nil, nil), nil, "", time.UTC, slog.Default()) {

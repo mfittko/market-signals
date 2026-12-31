@@ -35,7 +35,7 @@ var schemaColumns = map[string][]string{
 	"watch_triggers":     {"id", "watch_id", "instrument", "granularity", "bar_time", "signal", "arrived_at"},
 	"watches":            {"id", "instrument", "opened_at", "deadline", "hard_deadline", "state", "outcome", "held_back"},
 	"workers":            {"id", "runtimes", "capabilities", "last_seen"},
-	"instruments":        {"symbol", "name", "market", "created_at"},
+	"instruments":        {"symbol", "name", "market", "created_at", "source", "provider_symbol", "kind"},
 	"candles":            {"instrument", "granularity", "time", "open", "high", "low", "close", "volume"},
 	"candle_spreads":     {"instrument", "granularity", "time", "spread"},
 	"signals":            {"instrument", "granularity", "time", "kind", "signal", "price", "win_rate", "verdict", "reason", "notified"},
@@ -432,6 +432,72 @@ func TestSQLiteAlpacaTablesApplyWholeAndKeepTheirRows(t *testing.T) {
 			(SELECT count(*) FROM alpaca_stops WHERE ended_at IS NULL)`).Scan(&orders, &open); err != nil || orders != 1 || open != 2 {
 			t.Fatalf("after %s: %d orders and %d open stops, %v", name, orders, open, err)
 		}
+	}
+}
+
+// The instruments of a database at 13 get the present source. The program of 13 still starts and works on the new table,
+// a later version keeps each source, and no write changes a source.
+func TestSQLiteInstrumentSourceAppliesToADatabaseAtThirteen(t *testing.T) {
+	ctx := t.Context()
+	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "thirteen.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	migrate := func(files fs.FS) {
+		t.Helper()
+		if err := db.MigrateSQLite(ctx, d, files); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec := func(q string) {
+		t.Helper()
+		if _, err := d.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	rows := func() (out string) {
+		t.Helper()
+		if err := d.QueryRowContext(ctx, `SELECT group_concat(concat_ws(' ', symbol, source, COALESCE(provider_symbol, '-'), kind), ', ' ORDER BY symbol)
+			FROM instruments`).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	const oldInsert = `INSERT INTO instruments (symbol, name, market) VALUES `
+	migrate(migrationsThrough(t, 13))
+	exec(oldInsert + `('BCO/USD', 'Brent', 'commodities')`)
+	migrate(migrations.SQLite)
+	exec(`INSERT INTO instruments (symbol, name, market, source, provider_symbol, kind) VALUES ('ALP/SPY', 'Fund', 'funds', 'alpaca', 'SPY', 'etf')`)
+
+	migrate(migrationsThrough(t, 13)) // the start of the program of 13
+	exec(oldInsert + `('XAU/USD', 'Gold', 'metals')`)
+	exec(oldInsert + `('XAU/USD', 'Gold', 'metals') ON CONFLICT DO NOTHING`)
+	var symbol, name, market string
+	if err := d.QueryRowContext(ctx, `SELECT symbol, name, market FROM instruments WHERE replace(lower(symbol),'/','-')=$1`, "xau-usd").
+		Scan(&symbol, &name, &market); err != nil || symbol != "XAU/USD" || name != "Gold" || market != "metals" {
+		t.Errorf("old read: %q %q %q %v", symbol, name, market, err)
+	}
+
+	const want = "ALP/SPY alpaca SPY etf, BCO/USD oanda - cfd, XAU/USD oanda - cfd"
+	later := migrationsThrough(t, 15).(fstest.MapFS)
+	later["016_later.sql"] = &fstest.MapFile{Data: []byte(`ALTER TABLE instruments ADD COLUMN later TEXT`)}
+	migrate(later)
+	if got := rows(); got != want {
+		t.Errorf("rows %q, want %q", got, want)
+	}
+
+	for _, q := range []string{`UPDATE instruments SET source = 'massive' WHERE symbol = 'ALP/SPY'`, `UPDATE instruments SET source = 'alpaca'`} {
+		if _, err := d.ExecContext(ctx, q); err == nil || !strings.Contains(err.Error(), "add a new instrument") {
+			t.Errorf("%s: %v", q, err)
+		}
+	}
+	if _, err := d.ExecContext(ctx, `UPDATE instruments SET kind = 'bond'`); err == nil {
+		t.Error("an unknown kind was accepted")
+	}
+	exec(`UPDATE instruments SET provider_symbol = 'NEW' WHERE symbol = 'ALP/SPY'`)
+	if got := rows(); got != strings.Replace(want, " SPY etf", " NEW etf", 1) {
+		t.Errorf("rows after the updates %q", got)
 	}
 }
 

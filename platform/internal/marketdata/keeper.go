@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -40,16 +39,18 @@ type Store interface {
 
 // Keeper keeps the stored candles of every watched, bot, stored and open-position combo fresh with the Node
 // keep-fresh rules. It runs in the api process, which holds the stack lock, so one keeper fetches
-// per database. Its backoff, idle and probe error marks live in memory, so a restart clears them. Log must be non-nil, and Tick
+// per database. Its backoff, idle and probe error marks live in memory, so a restart clears them. Feeds and Log must be non-nil, and Tick
 // is not safe for concurrent use; Run calls it from one goroutine.
 type Keeper struct {
-	Store   Store
-	Client  *http.Client
-	Log     *slog.Logger
-	BaseURL string           // "" means Endpoint; tests point it at a fake provider
-	Now     func() time.Time // nil means time.Now
-	Pause   time.Duration    // between requests; 0 means 250 ms
-	Health  *FeedHealth      // receives a snapshot per tick; nil allowed
+	Store  Store
+	Feeds  *Feeds
+	Log    *slog.Logger
+	Now    func() time.Time // nil means time.Now
+	Pause  time.Duration    // between requests; 0 means 250 ms
+	Health *FeedHealth      // receives a snapshot per tick; nil allowed
+	// NewSources also fetches the pairs of the sources other than oanda. Without it, such a pair gets no request and is
+	// neither failing nor stale. The program leaves it off, because a closed market or a slow source still harms a sweep.
+	NewSources bool
 
 	backoff    map[string]time.Time // combo to the end of its zero-row backoff
 	idle       map[string]bool      // combos whose market looks closed
@@ -105,7 +106,8 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	k.requested = false
 	now := k.now()
 	var failing, stale []string
-	for _, combo := range combos(vals, stored) {
+	pairs, refused := k.sweep(ctx, combos(vals, stored))
+	for _, combo := range pairs {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -114,7 +116,10 @@ func (k *Keeper) Tick(ctx context.Context) error {
 		if err != nil || inst == "" {
 			continue
 		}
-		newest, err := k.keep(ctx, inst, gran, bar, now)
+		var newest time.Time
+		if err = refused[combo]; err == nil {
+			newest, err = k.keep(ctx, inst, gran, bar, now)
+		}
 		if err != nil && ctx.Err() == nil {
 			k.Log.Error("candle keep failed", "combo", combo, "err", err)
 		}
@@ -130,6 +135,38 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	}
 	k.Health.Store(FeedSnapshot{At: k.now(), Failing: failing, Stale: stale})
 	return nil
+}
+
+// sweep returns pairs in the order of a tick: the pairs of oanda, then the others, each group in the order of pairs.
+// It leaves out the pairs of new sources while NewSources is off. refused holds the error of each pair without a source.
+// It reads each instrument once, also after a failed read, so slow reads delay the first request as little as possible.
+func (k *Keeper) sweep(ctx context.Context, pairs []string) (order []string, refused map[string]error) {
+	type result struct {
+		source string
+		err    error
+	}
+	refused = map[string]error{}
+	found := map[string]result{}
+	var others []string
+	for _, combo := range pairs {
+		inst, _, _ := strings.Cut(combo, "|")
+		r, ok := found[inst]
+		if !ok {
+			in, _, err := k.Feeds.find(ctx, inst)
+			r = result{in.Source, err}
+			found[inst] = r
+		}
+		switch {
+		case r.err != nil:
+			refused[combo] = r.err
+			others = append(others, combo)
+		case r.source == SourceOanda:
+			order = append(order, combo)
+		case k.NewSources:
+			others = append(others, combo)
+		}
+	}
+	return append(order, others...), refused
 }
 
 // WatchedPairs is the pairs of settings.WatchedPairs, the default pair included, and the bot.bots keys as
@@ -311,11 +348,7 @@ func (k *Keeper) fetch(ctx context.Context, inst, gran string, count int, from t
 		}
 	}
 	k.requested = true
-	base := k.BaseURL
-	if base == "" {
-		base = Endpoint
-	}
-	return Fetch(ctx, k.Client, base, inst, gran, count, from)
+	return k.Feeds.Bars(ctx, inst, gran, count, from)
 }
 
 func (k *Keeper) now() time.Time {

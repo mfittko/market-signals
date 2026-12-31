@@ -8,8 +8,8 @@ import (
 // FeedSnapshot is the candle keeper's state at the end of one tick. It is not changed after it is stored.
 type FeedSnapshot struct {
 	At      time.Time // when the tick ended
-	Failing []string  // combos whose keep or last probe step failed or that are in backoff, in combos order
-	Stale   []string  // combos not idle whose newest bar opened more than 3 bars before the tick, in combos order
+	Failing []string  // combos without a source, whose keep or last probe step failed or that are in backoff, in the order of the tick
+	Stale   []string  // combos not idle whose newest bar opened more than 3 bars before the tick, in the order of the tick
 }
 
 // FeedHealth holds the keeper's newest snapshot. The keeper stores it and the health route loads it. A nil or

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -31,7 +30,7 @@ const (
 // tailCache keeps the newest provider bars per instrument and timeframe in memory only, so a restarted or
 // replaced server starts empty and its first poll reads the provider.
 type tailCache struct {
-	url    string           // "" means marketdata.Endpoint
+	feeds  *marketdata.Feeds
 	count  int              // the bars of one read
 	now    func() time.Time // nil means time.Now; tests inject a clock
 	places chan struct{}    // one element per running read for a tile; its capacity is the limit
@@ -115,14 +114,10 @@ func (c *tailCache) entry(instrument, granularity string) *tailEntry {
 // read fills e from the provider. The caller holds e.mu.
 func (c *tailCache) read(ctx context.Context, e *tailEntry, instrument, granularity string) []marketdata.Candle {
 	start := c.clock()
-	url := c.url
-	if url == "" {
-		url = marketdata.Endpoint
-	}
 	// a caller that gives up must not cache its cancellation as an outage
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	bars, err := marketdata.Fetch(fctx, http.DefaultClient, url, instrument, granularity, c.count, time.Time{})
+	bars, err := c.feeds.Bars(fctx, instrument, granularity, c.count, time.Time{})
 	e.at = c.clock()
 	if err != nil {
 		bars, e.tile = nil, e.at.Add(tileFailTTL)

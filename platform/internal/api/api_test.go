@@ -47,6 +47,11 @@ func noProvider(t *testing.T) string {
 	return s.URL
 }
 
+// oandaAt is a set of sources that holds only oanda, with its candles and prices at url.
+func oandaAt(d *sql.DB, url string) *marketdata.Feeds {
+	return marketdata.NewFeeds(d, marketdata.Oanda{Client: http.DefaultClient, CandlesURL: url, PricingURL: url})
+}
+
 type setupFunc func(*testing.T) (*httptest.Server, *queue.Store)
 
 // setup serves the api on a fresh SQLite store.
@@ -57,8 +62,7 @@ func setup(t *testing.T) (*httptest.Server, *queue.Store) {
 
 func serve(t *testing.T, st *queue.Store) (*httptest.Server, *queue.Store) {
 	t.Helper()
-	down := noProvider(t)
-	srv := New(Config{WorkerToken: "w", IngestToken: "i", PricingURL: down, CandlesURL: down},
+	srv := New(Config{WorkerToken: "w", IngestToken: "i", Feeds: oandaAt(st.DB, noProvider(t))},
 		st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
@@ -236,7 +240,7 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 		io.WriteString(w, `{"prices":[{"bids":[{"price":"71.10"}],"asks":[{"price":"71.14"}]}]}`)
 	}))
 	t.Cleanup(up.Close)
-	s := New(Config{PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := New(Config{Feeds: oandaAt(st.DB, up.URL)}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	started := time.Now().UTC().Truncate(time.Second)
 	out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
@@ -310,7 +314,7 @@ func storeSnapshot(t *testing.T, up http.Handler, seed func(st *queue.Store, cs 
 	}
 	pr := httptest.NewServer(up)
 	t.Cleanup(pr.Close)
-	s := New(Config{PricingURL: pr.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := New(Config{Feeds: oandaAt(st.DB, pr.URL)}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
 	if err != nil {
 		t.Fatal(err)
@@ -795,7 +799,7 @@ func TestInstrumentListsAWatchedTimeframeBeforeItsFirstCandle(t *testing.T) {
 			`{"time":"2026-01-01T11:00:00Z","mid":{"o":"1","h":"1","l":"1","c":"1"},"volume":1,"complete":true}]}`)
 	}))
 	t.Cleanup(up.Close)
-	k := &marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Client: up.Client(), BaseURL: up.URL, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	k := &marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Feeds: oandaAt(st.DB, up.URL), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now: func() time.Time { return now }, Pause: time.Nanosecond}
 	if err := k.Tick(ctx); err != nil {
 		t.Fatal(err)
@@ -1034,7 +1038,7 @@ func TestPriceAnswersFromTheProvider(t *testing.T) {
 			io.WriteString(w, body)
 		}))
 		t.Cleanup(up.Close)
-		srv := New(Config{WorkerToken: "w", IngestToken: "i", PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		srv := New(Config{WorkerToken: "w", IngestToken: "i", Feeds: oandaAt(st.DB, up.URL)}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		hs := httptest.NewServer(srv.Handler())
 		t.Cleanup(hs.Close)
 		return call(t, "GET", hs.URL+"/api/v1/instruments/"+slug+"/price", "", "", nil)
