@@ -376,7 +376,7 @@ has no effect. The command that copied `data/settings.json` into the store exist
   each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
   button "Add bot" stores a new bot that is off. A stored key without a schema entry, such as a `jobOwner.*` flag of an
   older store, is not returned and changes nothing.
-- Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
+- Model calls: every Go model call of the `llm` runtime, grill, autogrill, news triage and the suggested questions goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, from the keys `OPENAI_*`, `provider`, `models` and
   `model`), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but
   the filter selects its own primary and fallback from `provider` and `llmFallbackProvider`
@@ -636,8 +636,28 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
   reason, because the operator reads the same text on the page. A fail-safe hold holds a raw error, so its text stays out.
 - A question stores its page in `chat_messages.context`. The history for the model names the page or the chart of each
   earlier question. A message without a valid page there, such as an imported one, has no name.
-- `web/lib/copilot-pages.ts` maps a path of the console to the page name, the line "Sees ..." and the three questions above
-  the message field. The line promises only what the table above lists, so change both together.
+- `web/lib/copilot-pages.ts` maps a path of the console to the page name, the line "Sees ..." and the three fixed questions
+  above the message field. The line promises only what the table above lists, so change both together.
+
+### Suggested questions
+
+`POST /api/v1/chat/suggestions` takes the fields of `POST /api/v1/chat` without `message`, with the same checks. It answers
+`{"suggestions":[...]}` with three different questions of at most 40 characters each (`internal/api/chat_suggestions.go`). The
+model gets the data that a question on this page gets and the last 4 messages of the conversation, all as untrusted data. The
+route stores no message. Its model call has the call site `suggestions` in the spend ledger and counts toward the daily cap.
+
+- The route uses the provider of news triage and strategy coaching (`settings.LLM`): the stored `OPENAI_API_KEY` with OpenAI
+  or with the OpenAI-compatible endpoint, also when the copilot runs on the Claude Code login. Without such a key the fixed
+  questions stay.
+- Without a configured model and at the daily cap it answers 503. It also answers 503, without a model call, when the
+  selected provider cannot run the copilot (`none`, `anthropic` or `pi`), also with a stored `OPENAI_API_KEY`. A failed call
+  and a reply of another form answer 502. The answer and the log line of the route hold no text of the provider. The gateway
+  logs a clipped error text, as for each model call.
+- The console asks 1 second after the panel opens, the page changes, an answer is complete or another conversation opens. It
+  asks once for the same page and the same last answer, also after an error. A closed panel, a running answer, a loading
+  chart and voice stop the request. A model call that was already sent still ends, so the spend ledger gets its real usage.
+- The fixed questions show until the first reply. An error is not shown, and the present questions stay. A reply that arrives
+  while the keyboard focus is on a question is dropped.
 
 ### Map of the pages
 
