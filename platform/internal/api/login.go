@@ -149,6 +149,7 @@ func (s *Server) logIn(w http.ResponseWriter, r *http.Request) {
 		setSession(w, r, s.cfg.Login.session(res.sessionKey, strconv.FormatInt(end, 10)), int(sessionLife.Seconds()))
 		writeJSON(w, http.StatusOK, map[string]any{"user": s.cfg.Login.user, "login": true})
 	case res.setup != nil:
+		s.log.Warn("the setup of an authenticator was opened")
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]any{"setup": res.setup})
 	case res.wait > 0:

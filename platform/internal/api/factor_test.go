@@ -577,6 +577,15 @@ func TestNoLogLineAndOnlyTheOpenSetupHoldASecretOfTheAuthenticator(t *testing.T)
 		t.Errorf("the answer with the key has Cache-Control %q", w.Header().Get("Cache-Control"))
 	}
 	n := openSetup(t, s, code)
+	opened := log.String()
+	if strings.Count(opened, `level=WARN msg="the setup of an authenticator was opened"`+"\n") != 2 {
+		t.Error("the log does not hold one warning without attributes for each opened setup")
+	}
+	for name, value := range map[string]string{"name": "ops", "password": testPassword, "recovery code": code, "secret": n.Secret, "next recovery code": n.RecoveryCode} {
+		if strings.Contains(opened, value) {
+			t.Errorf("the log of the opened setup holds the %s", name)
+		}
+	}
 	good, typed := codeAt(s, n.Secret, 0), "ZZZZYYYYXXXXWWWW"
 	for _, codes := range [][]string{{code, "000000"}, {code, good}, {good}, {typed}, {code}, {codeAt(s, n.Secret, 1)}} {
 		seen.WriteString(tryLogin(s, codes...).Body.String())

@@ -220,6 +220,10 @@ replace the entry in the app. When the connection fails in step 5, reload the pa
 the next code of the new authenticator; when this is refused, the setup is not complete, so log in with the same recovery code
 again. When you lost the next recovery code, run the command and set up again.
 
+Each time a recovery code opens the setup, the api logs the warning "the setup of an authenticator was opened". When you did
+not open the setup, run the command and set up again. Until the api restarts, an open setup keeps its key. A person who saw
+the key before you therefore keeps access when you finish that setup.
+
 - Lost phone: log in with your recovery code and set up the new phone. Without the recovery code, run the command first.
 - Stolen phone: run the command first. Then restart the api, which ends an open voice session. Then set up a new phone.
 - A code works once. The api takes the present code, the one before and the one after. For logins on two devices in the same
@@ -230,7 +234,8 @@ again. When you lost the next recovery code, run the command and set up again.
   new one.
 - The clocks of the server and the phone must be right to about 30 seconds. With a wrong clock no code works, also not the
   first one of a setup. Correct the clock first.
-- The database and its backups hold the key of the authenticator as plain text, and the recovery code only as a hash value.
+- The database and its backups hold the key of the authenticator and the session key as plain text, and the recovery code only
+  as a hash value. The session key signs the sessions together with the password.
 
 With `POST /api/v1/session`, a recovery code in `code` returns `setup` with `secret`, `link` and `recoveryCode`, and no
 cookie. The same body with the first code in `newCode` completes the setup.
@@ -254,6 +259,8 @@ Known limits:
 - A false login page can catch the password and a fresh code. Check the address before you log in.
 - The browser also sends the cookie to other programs on the same host name with another port. Give a public copy its own
   host name.
+- The origin check of the api compares the host and the port and ignores the scheme. An
+  [ingress](deploy/README.md#open-a-copy) must therefore redirect HTTP to HTTPS.
 - When a session ends while you type in the console, the login loses the text. This can happen once in 30 days.
 - The api does not limit attempts with a wrong name or password, because it cannot tell a stranger from you.
 - `scripts/smoke.sh` does not work on a stack with a login.
