@@ -165,6 +165,7 @@ func TestReadAssetAcceptsOnlyAnActiveStockOrFund(t *testing.T) {
 		"name of spaces":           {200, with("Apple Inc. Common Stock", "  "), ErrUnreachable, ""},
 		"name with a control sign": {200, with("Apple Inc.", `Apple\u0007`), ErrUnreachable, ""},
 		"name that ends a line":    {200, with("Common Stock", `Common Stock\n`), ErrUnreachable, ""},
+		"name that turns the text": {200, with("Apple Inc.", `Apple\u202e`), ErrUnreachable, ""},
 		"name with the key":        {200, with("Apple", key.Secret), ErrUnreachable, ""},
 		"broken JSON":              {200, `{"symbol":`, ErrUnreachable, ""},
 		"above 64 KB":              {200, apple + strings.Repeat(" ", 64<<10), ErrUnreachable, ""},

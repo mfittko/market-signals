@@ -195,8 +195,11 @@ func (s *AlpacaSource) State(ctx context.Context) (SourceState, error) {
 	if last.key != key || last.fault.Reason != "" && !time.Now().Before(last.fault.RetryAt) {
 		limited, cancel := context.WithTimeout(ctx, sourceLimit)
 		defer cancel()
-		_, _ = s.Quote(limited, Instrument{ProviderSymbol: "SPY"}) // its result is the newest one
+		_, err := s.Quote(limited, Instrument{ProviderSymbol: "SPY"}) // its result is the newest one
 		last = s.result()
+		if err == nil && last == (alpacaResult{}) { // the fault of another ticker cleared the good result already
+			last = alpacaResult{key: key, since: time.Now()}
+		}
 	}
 	switch {
 	case last.key != key: // no answer in time

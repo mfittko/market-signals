@@ -3132,6 +3132,13 @@ await scenario('a refused ticker shows its reason, and a lost answer shows what 
   await pressIn(leaveDialog(page), 'Remove');
   await says(card, 'status', 'AAPL is removed.');
   assert.equal(await favourites(page), '[]');
+  // the api answered the change, and only the next read of the list fails
+  await findTicker(page, 'BRK.B');
+  await addDialog(page).waitFor();
+  fake.answers = [(route) => { fake.down = true; return route.fulfill({ json: { ok: true, instruments: [stockOf('BRK.B')] } }); }];
+  await pressIn(addDialog(page), 'Add');
+  await says(card, 'status', 'BRK.B is added. The Desk shows it under Favourites.');
+  assert.equal(await favourites(page), '["ALP/BRKB"]');
 }, BOTS_OFF);
 
 await scenario('the button for the first funds stays beside four stocks, and the list shows in each state', 390, async ({ open, context }) => {

@@ -238,6 +238,17 @@ func TestTheFaultOfOneStockIsNoFaultOfTheSource(t *testing.T) {
 	})
 }
 
+// The fault of another ticker can clear the good result of SPY before State reads it.
+func TestAGoodAnswerOfSPYCountsAlsoWithoutAStoredResult(t *testing.T) {
+	s, k := alpacaSource(&alpacaFake{})
+	spy := &alpacaCall{done: make(chan struct{})}
+	close(spy.done)
+	s.running[alpacaCallID{alpacaKey{k.id, k.secret}, "price SPY"}] = spy
+	if got := wantState(t, s, "ok", ""); got.Since == nil || got.Since.IsZero() {
+		t.Errorf("since %v, want the time of the answer", got.Since)
+	}
+}
+
 func TestAlpacaStateAsksAgainOneMinuteAfterAFault(t *testing.T) {
 	for reason, answer := range map[string]func(int, *http.Request) (*http.Response, error){
 		"key_refused":  func(int, *http.Request) (*http.Response, error) { return alpacaAnswer(401, ""), nil },

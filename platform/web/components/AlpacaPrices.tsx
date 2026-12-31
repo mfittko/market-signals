@@ -84,7 +84,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     setBusy(undefined);
   };
 
-  const post = (body: object) => api<{ asset?: Asset }>('/sources/alpaca/instruments', { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(LIMIT_MS) });
+  const post = (body: object) => api<{ asset?: Asset; instruments?: Market[] }>('/sources/alpaca/instruments', { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(LIMIT_MS) });
   const find = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
@@ -107,11 +107,11 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
 
   // Sends one change and reads the list again, which also tells the result of a lost answer. The Desk of this browser
   // follows the change.
-  const change = async (ticker: string, adds: boolean, send: () => Promise<unknown>) => {
+  const change = async (ticker: string, adds: boolean, send: () => Promise<{ instruments?: Market[] }>) => {
     if (busy) return;
     setBusy('change'); setNote(undefined);
-    let refusal = '', answered = false;
-    try { await send(); answered = true; } catch (e) { refusal = refusalOf(e); }
+    let refusal = '', answer: { instruments?: Market[] } | undefined;
+    try { answer = await send(); } catch (e) { refusal = refusalOf(e); }
     confirm.current?.close();
     const now = await read();
     setBusy(undefined);
@@ -119,14 +119,15 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
       line.current?.focus({ preventScroll: true });
       line.current?.scrollIntoView({ block: 'start' });
     }
-    const stored = now?.instruments.find((m) => m.ticker === ticker);
+    const marketIn = (list?: Market[]) => list?.find((m) => m.ticker === ticker);
     if (refusal) return setNote({ ok: false, text: `Not ${adds ? 'added' : 'removed'}. ${refusal}` });
-    if (now ? !!stored !== adds : !answered) return setNote({ ok: false, text: LOST });
+    if (now ? !!marketIn(now.instruments) !== adds : !answer) return setNote({ ok: false, text: LOST });
     if (!adds) {
       if (leaving) setFavourite(leaving.symbol, false);
       return setNote({ ok: true, text: `${ticker} is removed.` });
     }
     if (field.current) field.current.value = '';
+    const stored = marketIn(answer?.instruments) ?? marketIn(now?.instruments);
     setNote({ ok: true, text: `${ticker} is added. ${stored && setFavourite(stored.symbol, true) ? 'The Desk shows it under Favourites.' : 'To see it on the Desk, press "Show all instruments" there.'}` });
   };
 

@@ -236,7 +236,7 @@ func ReadAsset(ctx context.Context, key Key, network http.RoundTripper, ticker s
 		return Asset{}, ErrUnreachable
 	case a.Class != "us_equity" || a.Status != "active" || a.Exchange == "OTC":
 		return Asset{}, ErrNotSupported
-	case strings.TrimSpace(a.Name) == "" || strings.ContainsFunc(a.Name, unicode.IsControl) || !exchangeForm.MatchString(a.Exchange):
+	case strings.TrimSpace(a.Name) == "" || strings.ContainsFunc(a.Name, func(r rune) bool { return !unicode.IsGraphic(r) }) || !exchangeForm.MatchString(a.Exchange):
 		return Asset{}, ErrUnreachable
 	}
 	name := []rune(strings.TrimSpace(a.Name))

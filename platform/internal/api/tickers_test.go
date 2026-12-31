@@ -155,8 +155,8 @@ func TestAStockIsStoredOnlyAfterTheConfirmationAndWorksAsAFund(t *testing.T) {
 
 		rule := fmt.Sprintf(`{"version":1,"instrument":"ALP/AAPL","timeframe":"M5","conditions":[%s],"expiresAt":%q}`, closeBelow, time.Now().Add(24*time.Hour).Format(time.RFC3339Nano))
 		for _, c := range []struct{ name, method, path, body, code, text string }{
-			{"a watched pair", "PATCH", "settings", `{"watchers":"ALP/AAPL|M5"}`, "409 market_without_signals", settings.ErrNoSignals.Error()},
-			{"a bot", "PATCH", "settings", `{"bot":{"bots":{"ALP/AAPL|M5":{"enabled":true}}}}`, "409 market_without_signals", settings.ErrNoSignals.Error()},
+			{"a watched pair", "PATCH", "settings", `{"baseRevision":1,"watchers":"ALP/AAPL|M5"}`, "409 market_without_signals", settings.ErrNoSignals.Error()},
+			{"a bot", "PATCH", "settings", `{"baseRevision":1,"bot":{"bots":{"ALP/AAPL|M5":{"enabled":true}}}}`, "409 market_without_signals", settings.ErrNoSignals.Error()},
 			{"an agent", "POST", "agents", `{"id":"a","instrument":"ALP/AAPL","granularity":"M5","runtime":"llm"}`, "400", settings.ErrNoSignals.Error()},
 			{"a prediction", "POST", "predict", `{"instrument":"ALP/AAPL","granularity":"M5"}`, "400", settings.ErrNoSignals.Error()},
 			{"an alert rule", "POST", "alert-rules", rule, "400", errNoAlerts.Error()},
@@ -319,7 +319,8 @@ func TestTheLimitOfAddedMarketsHoldsForTwoRequestsAtOnce(t *testing.T) {
 	want(t, s, "POST", addRoute, addBody("F", true), "200")
 }
 
-// The Desk polls each price every 2 seconds and each tile every 30 seconds. The tile is asked every 10 seconds here.
+// The Desk polls each price every 2 seconds and each tile every 30 seconds. Here, the tile is asked with each price in the
+// first two minutes and every 10 seconds after them.
 func TestTwentyAlpacaMarketsKeepTheRequestLimit(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -332,7 +333,7 @@ func TestTwentyAlpacaMarketsKeepTheRequestLimit(t *testing.T) {
 		sleepUntil(15, 0, 20)   // the next window is due within the first minute
 		for poll := range 300 { // 10 minutes
 			paths := []string{"/price", "/live?granularity=M1&tile=1"}
-			if poll%5 != 0 {
+			if poll >= 60 && poll%5 != 0 {
 				paths = paths[:1]
 			}
 			for _, slug := range slugs {
