@@ -79,6 +79,30 @@ func TestEachSpecialDayIsAWeekday(t *testing.T) {
 	}
 }
 
+func TestTheCalendarEndsWithItsLastListedYear(t *testing.T) {
+	for at, want := range map[string]bool{
+		"2026-12-31 12:00:00": false,
+		// midnight in New York, 60 days before 2030
+		"2029-11-02 03:59:59": false,
+		"2029-11-02 04:00:00": true,
+		"2031-01-01 00:00:00": true,
+	} {
+		if last, soon := CalendarEnds(utc(t, at)); soon != want || last.Format(time.DateOnly) != "2029-12-31" {
+			t.Errorf("%s: %s, %t, want %t", at, last, soon, want)
+		}
+	}
+}
+
+// A coin has no close, so only a newer bar is due. A clock that went back makes a request due at once.
+func TestBarsOfACoinAreDueAtNight(t *testing.T) {
+	asked := utc(t, "2026-12-15 21:05:00")
+	for at, want := range map[string]bool{"2026-12-15 21:04:59": true, "2026-12-15 21:05:00": false, "2026-12-15 21:15:00": false, "2026-12-15 21:59:59": false, "2026-12-15 22:00:00": true} {
+		if got := barsDue("crypto", time.Hour, asked, utc(t, at)); got != want {
+			t.Errorf("%s: %t", at, got)
+		}
+	}
+}
+
 func TestTimeframesOfANewSource(t *testing.T) {
 	for kind, frames := range map[string]map[string]bool{
 		"etf":    {"M1": true, "M5": true, "M15": true, "M30": true, "M2": false, "H1": false, "D": false},
