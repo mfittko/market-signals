@@ -145,8 +145,8 @@ You supply the rest:
 2. `MS_LOGIN`, when the api listens on an address that is not loopback (see [Login](#login)).
 3. A model provider with its key, on the Settings page. The provider `claude-code` needs no key. Pushover keys are optional.
    From then on, the alert filter makes paid calls for the watched pairs ([provider table](../docs/job-owners.md#alerts)).
-4. The watched pairs, in the card "Signal alerts per instrument" on the Settings page, which has a box for each instrument and
-   timeframe, and a first strategy on the Strategies page.
+4. The watched pairs, in the card "Signal alerts per instrument" on the Settings page, which has a box for each timeframe
+   of each instrument that has signals, and a first strategy on the Strategies page.
    A new copy watches BCO/USD M5. The Desk shows only instruments with a bot or agent until you press "Show all instruments".
    The search box "Find an instrument" also finds an instrument without a bot or agent.
 5. The first bot, with "Add bot" in the card "Paper bots" on the Settings page, and an agent, with "Add agent for M5" in
@@ -339,7 +339,7 @@ A landscape phone is a screen that is at most 500 px high and at least 560 px wi
 limits: the media query for landscape phones near the end of `web/app/globals.css`, the query of the login page (`.login`)
 in the same file, the query of the bot table in the same file (only the height), the query of `.split-side` in the same
 file (only the height), the query of `.chart-wait` and the bot table in the block for wide screens in the same file (only
-the height), `landscapeHeight` in `web/components/EquityChart.tsx`, and the query in `tap` in `web/app/strategies/page.tsx`.
+the height), `landscapeHeight` in `web/components/EquityChart.tsx`, and the query in `onPhone` in `web/app/strategies/page.tsx`.
 The copilot repeats only the height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in
 `web/app/globals.css`, and in the query for `.copilot-button` in `web/app/designs.css`.
 
@@ -1357,7 +1357,8 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
 - `settings.NoSignals` names the instruments of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
   new default pair and a bot on them with `settings.ErrNoSignals`. This covers the settings routes and the cards of the
   copilot, and the Settings page shows the text. The instrument page offers no signal alerts, no agent and no prediction there,
-  and says so. `noSignals` in `web/lib/api.ts` holds the same prefixes. A pair or a bot that an older store still holds
+  and says so. The Settings page lists such an instrument in the table of signal alerts only while a pair of it is stored.
+  `noSignals` in `web/lib/api.ts` holds the same prefixes. A pair or a bot that an older store still holds
   starts no cycle, and it can be removed or switched off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
   while an older store still watches such an instrument. The api adds no agent there and starts no run, also for a demo snapshot
   or an engine event. `POST /api/v1/predict` answers 400 with the same text. An alert rule there would
@@ -1547,9 +1548,10 @@ To see the first funds:
 4. Open a fund by its link in the card. To see a fund on the Desk, enter its ticker in the box
    "Find an instrument" there. The search finds it with any choice of the filters.
 
-A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5. The buttons above the chart
-choose another timeframe, and the address keeps it, for example `/instruments/alp-spy?granularity=M15`. The program stores no
-bar of a fund.
+A fund has a chart in M1, M5, M15 and M30 and a price. From a Desk tile, the page opens with the
+timeframe of the tile. Without a timeframe in the address, and when the fund does not have this timeframe, it opens with M5.
+The buttons above the chart choose another timeframe, and the address keeps it, for example
+`/instruments/alp-spy?granularity=M15`. The program stores no bar of a fund.
 
 The price `mid` of an Alpaca instrument is always the last trade, and `time` is the time of this trade. `bid`, `ask` and
 `spread` come from the newest quote, so the page shows a wide spread beside the price. They are `null` when a side is missing

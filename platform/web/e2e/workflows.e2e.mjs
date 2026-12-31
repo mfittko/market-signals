@@ -2858,15 +2858,25 @@ scenario('a late strategy answer replaces no typed text', async (page) => {
   await editor.fill('Typed after the answer.'); // fill waits until the editor takes text again
 });
 
-scenario('a list tap opens the strategy on a phone and in place of the wizard', async (page) => {
+scenario('an address and a list tap open the strategy on a phone, an unknown name opens none, and a tap replaces the wizard', async (page) => {
   const name = 'E2E tap first', other = 'E2E tap second', text = 'Stored text of the first strategy.', otherText = 'Stored text of the second strategy.';
   await createStrategy(name, text);
   await createStrategy(other, otherText);
   await page.setViewportSize(SIZES[1]);
-  const editor = await openStrategy(page, name, text);
-  await see(page.getByText('No trades to score.', { exact: true }), 'No trades to score.', 'console.log');
-  if (await page.evaluate(() => scrollY)) throw new Error(`${current}: the first page load scrolled`);
+  await page.goto(BASE + '/strategies', { waitUntil: 'load' });
+  await see(promptBox(page), 'the first strategy', 'console.log');
+  if (await page.evaluate(() => scrollY)) throw new Error(`${current}: a page load without a name scrolled`);
+  await page.goto(BASE + '/strategies?name=E2E%20missing', { waitUntil: 'load' });
+  await expect(page.locator('main').getByRole('alert')).toHaveText('The strategy E2E missing does not exist', { timeout: WAIT_MS });
+  if (await promptBox(page).count()) throw new Error(`${current}: an unknown name opens a strategy`);
+  // the results arrive after the scroll and must not push the strategy away
+  let editor;
+  const results = await heldBy(page, BASE + '/api/v1/evaluation', async () => { editor = await openStrategy(page, name, text); });
   const heading = (n) => page.getByRole('heading', { name: `${n} · v1 active`, exact: true });
+  await onScreen(heading(name), name);
+  await results.continue();
+  await see(page.getByText('No trades to score.', { exact: true }), 'No trades to score.', 'console.log');
+  await onScreen(heading(name), name);
   await press(listRow(page, other), other, 'console.log');
   await holds(editor, otherText, 'api.log');
   await onScreen(heading(other), other);
