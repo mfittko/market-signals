@@ -35,6 +35,7 @@ func TestCheck(t *testing.T) {
 		{FromAPI, "oandaHidden", []any{"alp/SPY"}, `"alp/SPY" must be the symbol of an OANDA instrument`},
 		{FromAPI, "oandaHidden", []any{"/etc/passwd"}, "must be the symbol"},
 		{FromAPI, "oandaHidden", []any{"XAU\x00"}, "must be the symbol"},
+		{FromAPI, "oandaHidden", slices.Repeat([]any{"XAU/USD"}, 201), "at most 200"},
 		{FromAPI, "keepFresh", "1", ""},
 		{FromAPI, "keepFresh", "yes", "must be true"},
 		{FromAPI, "NEWSAPI_AI_REQUEST_BUDGET", "500", ""},

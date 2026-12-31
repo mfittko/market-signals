@@ -221,11 +221,14 @@ func text(v any) error {
 
 var symbolRx = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_]{0,31}$`)
 
-// symbols is a list of instruments of OANDA.
+// symbols is a list of at most 200 instruments of OANDA.
 func symbols(v any) error {
 	list, ok := v.([]any)
 	if !ok {
 		return errors.New("must be a list of instrument symbols")
+	}
+	if len(list) > 200 {
+		return errors.New("must hold at most 200 instrument symbols")
 	}
 	for _, x := range list {
 		if s, _ := x.(string); !symbolRx.MatchString(s) || NoSignals(s) {

@@ -1290,7 +1290,8 @@ instruments in the console. A list that is already open keeps it until the page 
 address. This choice changes only what is shown: the program still requests its prices and keeps its history.
 
 The setting `oandaHidden` holds the choice as a list of symbols, for example `["XAU/USD"]`. It refuses a symbol of another
-[price source](#price-sources). Without a stored list, or with a stored value of a wrong form, all instruments are shown.
+[price source](#price-sources) and a list of more than 200 symbols. Without a stored list, or with a stored value of a
+wrong form, all instruments are shown.
 
 An instrument in use is always shown, also when it is in the list. Its checkbox is disabled, and the box names each use and
 what ends it. When the last use of an instrument in the list ends, the instrument is hidden again.

@@ -299,6 +299,9 @@ a:is(.bot-on, .chip), a.chips > *, label.chip { border-radius: var(--radius); } 
 .source-funds { display: flex; flex-wrap: wrap; column-gap: 24px; margin: 0; padding: 0; list-style: none; } .source-funds a { display: inline-flex; align-items: center; min-height: 44px; }
 .source-choice { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); column-gap: 24px; margin: 0; padding: 0; } .source-choice ul { margin: 0 0 8px; padding-left: 26px; }
 .source-choice li { list-style: none; } .source-choice label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+/* the message of a save stays at the lower edge of the window beside the bubble, so that a tick at the top of the list does not scroll the page */
+details[open]:has(.source-choice) + div { position: sticky; bottom: 8px; margin-right: 36px; background: var(--surface); box-shadow: 0 8px var(--surface); }
+.source-choice input { scroll-margin-bottom: 148px; } /* the message covers no focused checkbox */
 /* a label and its unit share one line above the field */
 .settings-page .filter-form label { display: block; } .settings-page .filter-form label > :is(input, select) { display: block; width: 100%; margin-top: 3px; }
 @media (min-width: 561px) {

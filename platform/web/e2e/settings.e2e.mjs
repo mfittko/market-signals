@@ -936,7 +936,7 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   await botBox(page, 'XAU/USD H1').click();
   await botBox(page, 'BTC/USD M5').click();
   release();
-  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per market", then repeat your change\. A pair without a box there cannot be added on this page\.$/);
+  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per market", then repeat your change\. A pair without a box there cannot be added on this page\. If the instrument is hidden, show it first under Providers, OANDA prices\.$/);
   for (const [tab, region] of [['Alerts', gateOf(page)], ['Filter', filter], ['Models', llm]]) {
     await tabNamed(page, tab).click();
     await says(region, 'status', 'Saved.');
@@ -3261,6 +3261,61 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]
     await shows(card, OANDA_LOST);
     assert.equal(await card.getByRole('checkbox').count(), 0, 'old uses stay after a failed read');
   }, { ...GO_SETTINGS, oandaHidden: ['BTC/USD'] }, IN_UTC);
+}
+
+for (const [width, height] of [[390, 844], [844, 340]]) {
+  await scenario(`a tick at the top of the OANDA list shows its message without a scroll at a height of ${height} px`, width, async ({ stack, open, context }) => {
+    const long = [...USES, ...USES.slice(4).map((i) => ({ ...i, symbol: `${i.symbol} 2`, name: `${i.name} 2` }))]; // its end stays below the window
+    await prepareOanda(context, { instruments: long.length, instrumentUses: long });
+    const page = await open('/settings#providers');
+    await page.setViewportSize({ width, height });
+    const card = oandaOf(page);
+    await openChoice(page);
+    const box = shownBox(page, 'Bitcoin');
+    await box.evaluate((el) => scrollTo(0, el.getBoundingClientRect().top + scrollY - document.querySelector('.nav').getBoundingClientRect().height - 8));
+    const place = () => card.evaluate((el) => ({ scroll: scrollY, below: el.getBoundingClientRect().bottom - innerHeight }));
+    const before = await place();
+    assert.ok(before.below > 0, 'the end of the list is on the screen, so this check proves nothing');
+    const bubble = await page.getByRole('button', { name: 'Copilot', exact: true }).boundingBox();
+    const seen = async (part, ...items) => {
+      assert.equal((await place()).scroll, before.scroll, `the page scrolls at ${part}`);
+      for (const item of items) {
+        const r = await item.boundingBox();
+        assert.ok(r.y >= 0 && r.y + r.height <= height, `${part}: an item of the message stands at ${JSON.stringify(r)}`);
+        assert.ok(r.x + r.width <= bubble.x || r.y + r.height <= bubble.y, `${part}: the button of the copilot covers an item of the message at ${JSON.stringify(r)}`);
+        const free = await item.evaluate((el) => { const q = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2)); });
+        assert.ok(free, `${part}: another item covers the message`);
+      }
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await fits(page);
+        await page.screenshot({ path: join(OUT, `settings-oanda-${part}-${width}-${colorScheme}.png`) });
+      }
+    };
+    await box.click();
+    await says(card, 'status', 'Saved. Bitcoin is hidden.');
+    await seen('saved', card.getByRole('status').locator('p'));
+
+    // each checkbox that gets the focus by keyboard stands above the message
+    for (const { name } of long.slice(4)) {
+      await page.keyboard.press(TAB);
+      const next = shownBox(page, name);
+      assert.ok(await focused(next), `${name} has no focus`);
+      assert.ok(await next.evaluate((el) => { const q = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2)); }), `the message covers ${name}`);
+    }
+    await page.evaluate((y) => scrollTo(0, y), before.scroll);
+
+    const { revision } = await stack.stored();
+    await stack.call('PATCH', '/settings', { freshBars: 5, baseRevision: revision }); // another client
+    await box.click();
+    await says(card, 'alert', 'Not saved. Another tab or client changed the settings.');
+    const reload = card.getByRole('button', { name: 'Reload', exact: true });
+    assert.ok(await focused(reload), 'Reload has no focus');
+    await seen('conflict', card.getByRole('alert').locator('p'), reload);
+    await reload.click();
+    await says(card, 'status', 'Settings reloaded.');
+    await seen('reloaded', card.getByRole('status').locator('p'));
+  }, GO_SETTINGS, IN_UTC);
 }
 
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [320, 568]]) {

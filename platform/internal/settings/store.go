@@ -375,8 +375,9 @@ func WriteTx(ctx context.Context, tx *sql.Tx, o Origin, patch map[string]any, ba
 			return fail(err)
 		}
 		var held []Use
+		before := hiddenList(cur.Values)
 		for _, s := range hiddenList(next) {
-			if !slices.Contains(hiddenList(cur.Values), s) {
+			if !slices.Contains(before, s) {
 				held = append(held, uses[s]...)
 			}
 		}
