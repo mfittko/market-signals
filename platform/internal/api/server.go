@@ -537,12 +537,12 @@ func filterFault(reason string) string {
 		text = "The model provider has a fault."
 	case status != "":
 		text = "The model provider refuses the request with HTTP " + status + "."
-	// before the timeout, because the address of the provider follows and can hold that word
 	case has("gateway: not_conf"):
 		text = "The provider of the filter is not set up."
 	case has("gateway: breaker_"):
 		text = "The program pauses the calls for up to one minute after five failures in a row."
-	case has("timeout"):
+	// the two stored forms only, because the address of a provider can hold the word timeout
+	case has("due to timeout") || has("[timeout]"):
 		text = "The model did not answer in time."
 	case has("no verdict JSON") || has("[no answer]"):
 		text = "The model answered without a verdict."

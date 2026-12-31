@@ -2775,7 +2775,7 @@ func TestFilterFaultWordsEachStoredReason(t *testing.T) {
 		{"model gateway: not_configured", "[other]: model gateway: not_confi", "The provider of the filter is not set up."},
 		{"model gateway: breaker_open (https://timeout.example/v1/chat/completions)", "[other]: model gateway: breaker_o",
 			"The program pauses the calls for up to one minute after five failures in a row."},
-		{"model gateway: spend_unrecorded (https://models.example)", "[other]: model gateway: spend_unr", failed},
+		{"model gateway: spend_unrecorded (https://timeout.example)", "[other]: model gateway: spend_unr", failed},
 		{"fetch failed", "[other]: fetch failed", failed},
 		{"marked text", "[other]: marked text", failed},
 		{"openai HTTP 40", "[other]: openai HTTP 4", failed}, // a status without its last digits names no cause
