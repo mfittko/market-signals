@@ -114,7 +114,8 @@ export function DeskSplit(d: Props) {
     </div>
     <div className="split-list">
       <div className="split-tools">
-        <select aria-label="Category" value={query ? 'all' : view.id} onChange={(e) => pick(e.target.value)}>{views.map((v) => <option key={v.id} value={v.id}>{v.sub && '\u2003'}{v.name}{d.rows && ` (${of(v).length})`}</option>)}</select>
+        {/* a search has an entry of its own, because a choice of the entry that is already selected fires no change */}
+        <select aria-label="Category" value={query ? '' : view.id} onChange={(e) => pick(e.target.value)}>{query && <option value="" hidden>All instruments</option>}{views.map((v) => <option key={v.id} value={v.id}>{v.sub && '\u2003'}{v.name}{d.rows && ` (${of(v).length})`}</option>)}</select>
         {d.finder(openFirst)}
       </div>
       <div className="split-title"><h2>{query ? 'All instruments' : `${view.name}${mine ? ', only mine' : ''}`}</h2>

@@ -3152,7 +3152,7 @@ await scenario('a stock is added by its ticker with the keyboard, shows on the D
 
   await tickerField(page).press('Enter');
   await addDialog(page).getByRole('button', { name: 'Add', exact: true }).press('Enter');
-  await says(card, 'status', 'AAPL is added. The Desk shows it under Favourites.');
+  await says(card, 'status', 'AAPL is added. The Desk shows it with your favourites.');
   await focusShows(tickerField(page));
   assert.equal(await tickerField(page).inputValue(), '');
   assert.deepEqual(fake.sent.slice(1), [['POST', 'aapl', false], ['POST', 'AAPL', true]]);
@@ -3265,7 +3265,7 @@ await scenario('a refused ticker shows its reason, and a lost answer shows what 
   await addDialog(page).waitFor();
   fake.answers = [(route) => { fake.down = true; return route.fulfill({ json: { ok: true, instruments: [stockOf('BRK.B')] } }); }];
   await pressIn(addDialog(page), 'Add');
-  await says(card, 'status', 'BRK.B is added. The Desk shows it under Favourites.');
+  await says(card, 'status', 'BRK.B is added. The Desk shows it with your favourites.');
   assert.equal(await favourites(page), '["ALP/BRKB"]');
 }, BOTS_OFF);
 

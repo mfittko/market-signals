@@ -3471,7 +3471,7 @@ Object.assign(PAGE_CHECKS, {
     }
   },
   'the search of the Desk "Split" covers categories and groups, and Enter opens the first match at once': async (page) => {
-    const box = searchBox(page), nowhere = 'No instrument matches.';
+    const box = searchBox(page), select = page.locator('.split-tools select'), nowhere = 'No instrument matches.';
     await openSplit(page, splitState());
     await seesText(page, CALM);
     const finds = async (text, line, first) => {
@@ -3479,7 +3479,9 @@ Object.assign(PAGE_CHECKS, {
       await searchLine(page).getByText(line, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       const names = await splitNames(page);
       expect(names.slice(0, first.length).join('|') === first.join('|') && !(await splitHeads(page)).length, `"${text}" finds ${names}`);
-      expect(await page.locator('.split-tools select').inputValue() === 'all', `"${text}": the select names another category than the title`);
+      // the browser fires no change for the selected entry, so a search must select none of the real entries
+      const selected = await select.evaluate((el) => `${el.value}|${el.selectedOptions[0]?.text}`);
+      expect(selected === '|All instruments', `"${text}": the select has the entry "${selected}"`);
       expect(await addLink(page).count() === 0, `"${text}": the link to add a ticker shows beside a match`);
     };
     await page.getByRole('group', { name: 'Market', exact: true }).getByRole('button', { name: /^Crypto/ }).click();
@@ -3503,6 +3505,10 @@ Object.assign(PAGE_CHECKS, {
     expect(height >= 44 && await addLink(page).getAttribute('href') === '/settings#providers', `the link to add a ticker is ${height} px high, or opens another page`);
     await page.waitForTimeout(500);
     expect(page.url() === `${BASE}/`, `Enter without a match opens ${page.url()}`);
+    await select.selectOption('crypto');
+    await finds('gold', '2 matches', ['Gold, XAU/USD']);
+    await select.selectOption('all');
+    expect(await box.inputValue() === '' && await page.locator('.split-title h2').textContent() === 'All instruments' && (await splitNames(page)).length === 64 && await select.inputValue() === 'all', '"All instruments" in the select keeps the search or the category');
     await box.fill('gold');
     await box.press('Enter');
     await page.waitForURL(`${BASE}/instruments/xau-usd`, { timeout: SETTLE_CAP_MS });
