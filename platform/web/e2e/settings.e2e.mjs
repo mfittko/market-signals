@@ -2390,7 +2390,7 @@ const connectDialog = (page) => page.getByRole('dialog', { name: 'Connect this t
 const removeDialog = (page) => page.getByRole('dialog', { name: 'Disconnect the test account?', exact: true });
 const TEST_ACCOUNT = { id: '11111111-2222-3333-4444-555555555555', number: 'TEST12345', status: 'ACTIVE', currency: 'USD', value: '100000.12' };
 const [CONNECTED, DISCONNECTED] = [{ connected: true, numberEnd: '2345' }, { connected: false, numberEnd: '' }];
-const PLAIN = /The key is stored as plain text in the database and its backups\./;
+const PLAIN = /^The program reads this account and sends only the test order that you confirm\. The key is stored as plain text in the database and its backups\.$/;
 // The prepared answers of the card. state is the answer of the read, and undefined lets it fail. Each key request takes the
 // next entry of answers, and one without an entry fails the scenario.
 const prepareAlpaca = async (context, state = DISCONNECTED) => {

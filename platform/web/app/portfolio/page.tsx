@@ -21,6 +21,7 @@ type Portfolio = {
   tradeCount: number; winCount: number; // of all trades since the reset, as realizedTotal
   resetAt?: string | null; // only the Go ledger sends it, and only that book can be reset
 };
+type Alpaca = { connected: boolean; stop?: object | null };
 
 const money = (v: number | undefined, signed = false) =>
   v == null ? '–' : `${signed && v > 0 ? '+' : ''}${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -55,6 +56,7 @@ function ReasonRow({ t, first, columns, children }: { t: Trade | Position; first
 export default function PortfolioPage() {
   const [p, setP] = useState<Portfolio | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [alpaca, setAlpaca] = useState<Alpaca | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [resets, setResets] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -79,6 +81,8 @@ export default function PortfolioPage() {
     // Polls can overlap; only the newest request may set or clear the book.
     const load = async () => {
       const n = ++latest;
+      // without a good answer there is no link, and the rest of the page does not depend on it
+      void api<Alpaca>('/alpaca').catch(() => null).then((a) => { if (alive && n === latest) setAlpaca(a); });
       try { const r = await api<{ portfolio: Portfolio }>('/portfolio'); if (alive && n === latest) { setP(r.portfolio); setError(null); } }
       // A failed read unmounts the page body. An open dialog would lose the typed token, so it keeps the last book.
       catch (e) { if (alive && n === latest && !dialog.current?.open) { setP(null); setError(e instanceof Error ? e.message : String(e)); } }
@@ -88,7 +92,10 @@ export default function PortfolioPage() {
     return () => { alive = false; clearInterval(id); };
   }, [resets]);
 
-  const heading = <div className="top"><h1>Portfolio</h1><Link href="/evaluation">Evaluation</Link></div>;
+  const heading = <div className="top"><h1>Portfolio</h1><div className="left">
+    {alpaca?.connected && <Link href="/portfolio/alpaca">Alpaca test account{alpaca.stop && ': stopped'}</Link>}
+    <Link href="/evaluation">Evaluation</Link>
+  </div></div>;
   if (!p) return <main className="wrap grid">{heading}{error ? <p className="msg err">Portfolio unavailable: {error}</p> : <Loading full />}</main>;
 
   const counted = p.trades.filter((t) => !t.beforeReset);

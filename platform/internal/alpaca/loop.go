@@ -69,9 +69,12 @@ type Stop struct {
 }
 
 // Stored returns the test order and the open stop of an account. Each one is nil when the account has none.
-func Stored(ctx context.Context, d *sql.DB, account string) (*Record, *Stop, error) {
+// q is the database or a transaction.
+func Stored(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, account string) (*Record, *Stop, error) {
 	r, s := &Record{}, &Stop{}
-	err := d.QueryRowContext(ctx, `SELECT id, alpaca_id, symbol, side, quantity, type, time_in_force, state, sent_at, send_until, status, filled_quantity,
+	err := q.QueryRowContext(ctx, `SELECT id, alpaca_id, symbol, side, quantity, type, time_in_force, state, sent_at, send_until, status, filled_quantity,
 		average_price, filled_at, reason FROM alpaca_orders WHERE account_id = $1 AND kind = 'test'`, account).
 		Scan(&r.ID, &r.AlpacaID, &r.Symbol, &r.Side, &r.Qty, &r.Type, &r.TimeInForce, &r.State, &r.SentAt, &r.SendUntil, &r.Status, &r.FilledQty,
 			&r.AveragePrice, &r.FilledAt, &r.Reason)
@@ -80,7 +83,7 @@ func Stored(ctx context.Context, d *sql.DB, account string) (*Record, *Stop, err
 	} else if err != nil {
 		return nil, nil, err
 	}
-	err = d.QueryRowContext(ctx, `SELECT started_at, difference FROM alpaca_stops WHERE account_id = $1 AND ended_at IS NULL`, account).
+	err = q.QueryRowContext(ctx, `SELECT started_at, difference FROM alpaca_stops WHERE account_id = $1 AND ended_at IS NULL`, account).
 		Scan(&s.StartedAt, &s.Difference)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, nil, nil

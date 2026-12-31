@@ -73,6 +73,7 @@ const ROUTES = {
   '/evaluation': async () => '/evaluation',
   '/instruments/[slug]': async () => '/instruments/smoke-test',
   '/portfolio': async () => '/portfolio',
+  '/portfolio/alpaca': async () => '/portfolio/alpaca', // without an account; alpaca.e2e.mjs checks the other states
   '/positions/[id]': async () => {
     const { positions } = await getJSON('/api/v1/positions?limit=50');
     const p = positions.find((x) => x.instrument === 'SMOKE/TEST');

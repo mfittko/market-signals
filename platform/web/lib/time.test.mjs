@@ -1,7 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { held, timeMs, when } from './time.ts';
+import { held, inTradingHours, timeMs, when } from './time.ts';
+
+test('the trading hours are 9:30 to 16:00 in New York from Monday to Friday, in winter and in summer', () => {
+  for (const [at, want] of [
+    ['2026-01-05T14:29:59Z', false], ['2026-01-05T14:30:00Z', true], ['2026-01-05T20:59:59Z', true], ['2026-01-05T21:00:00Z', false], ['2026-01-06T05:00:00Z', false],
+    ['2026-07-06T13:29:59Z', false], ['2026-07-06T13:30:00Z', true], ['2026-07-06T20:00:00Z', false],
+    ['2026-01-02T15:00:00Z', true], ['2026-01-03T15:00:00Z', false], ['2026-01-04T15:00:00Z', false],
+  ]) assert.equal(inTradingHours(Date.parse(at)), want, at);
+});
 
 test('held names hours only from one hour on', () => {
   for (const [minutes, want] of [[0, '0 min'], [59, '59 min'], [60, '1 h 0 min'], [1515, '25 h 15 min']]) assert.equal(held(minutes), want);

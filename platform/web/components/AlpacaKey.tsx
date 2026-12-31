@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { api, type ApiError } from '@/lib/api';
-import { operatorFailure, operatorWrite } from '@/lib/settings';
+import { BAD_TOKEN, operatorFailure, operatorWrite } from '@/lib/settings';
 import { Card, ConfirmDialog } from '@/components/ui';
 
 type State = { connected: boolean; numberEnd: string };
@@ -10,7 +10,7 @@ type Account = { id: string; number: string; status: string; currency: string; v
 
 function refusal(e: ApiError): string {
   const { badToken, text } = operatorFailure(e);
-  if (badToken) return 'The api did not accept the operator token. The token is wrong, or MS_OPERATOR_TOKEN is not set.';
+  if (badToken) return BAD_TOKEN;
   return text ?? 'The answer was lost. Check the state shown on this card.';
 }
 
@@ -98,7 +98,7 @@ export function AlpacaKey() {
         )}
         <div role="status">{note?.ok && <p className="msg ok">{note.text}</p>}</div>
         <div role="alert">{note && !note.ok && <p className="msg err">{note.text}</p>}</div>
-        <p className="small muted">The program only reads this account. The key is stored as plain text in the database and its backups.</p>
+        <p className="small muted">The program reads this account and sends only the test order that you confirm. The key is stored as plain text in the database and its backups.</p>
       </Card>
       <ConfirmDialog ref={confirm} title="Connect this test account?" confirmLabel="Connect" busy={busy} onConfirm={() => void connect()} onClose={clear}
         fields={<dl className="kv">{Object.entries(facts ?? {}).map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{value || 'not given'}</dd></div>)}</dl>}>
