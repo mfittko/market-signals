@@ -2419,9 +2419,12 @@ Object.assign(PAGE_CHECKS, {
   },
   'the first tiles of the Desk start at most 150 px below the top on a landscape phone': async (page) => {
     const markets = ['commodities', 'crypto', 'currencies', 'indices', 'metals'], state = deskState();
-    state['/desk'] = { instruments: DESK_ROWS.map((r, i) => ({ ...r, market: markets[i % markets.length] })) };
+    state['/desk'] = { instruments: DESK_ROWS.map((r, i) => ({ ...r, market: markets[i % markets.length], realized: i ? -10 : -12345.67 })) };
     await openDesk(page, state, LANDSCAPE['a landscape phone']);
     await page.getByText(HEALTHY, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByRole('link', { name: 'Realized −12395.67', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const box = await searchBox(page).boundingBox(), title = await page.getByRole('heading', { name: 'Desk', exact: true }).boundingBox();
+    expect(box.width >= 200 && box.y < title.y + title.height && title.y < box.y + box.height, `the search box is at ${JSON.stringify(box)}, the title at ${JSON.stringify(title)}`);
     const { y } = await page.locator('.tile').first().boundingBox();
     expect(y <= 150, `the first tile starts at ${y} px`);
     const sizes = await page.locator('main [aria-label="Tile size"]').filter({ visible: true }).all();

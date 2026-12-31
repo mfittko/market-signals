@@ -278,7 +278,7 @@ export default function Desk() {
   return (
     <main className="wrap low-top desk-page">
       <div className="top"><div className="left"><h1>Desk</h1>{(mode || health !== undefined) && <ModeChip mode={mode} />}
-        {rows && trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={total >= 0 ? 'good-t' : 'bad-t'}>{money(total)}</span> · {wins} of {trades} trades won</Link>}</div>
+        {rows && trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={total >= 0 ? 'good-t' : 'bad-t'}>{money(total)}</span><span className="won"> · {wins} of {trades} trades won</span></Link>}</div>
         <div className="left finder">
           {/* the search is no typed text of the page, so its input event stays away from the copilot */}
           {rows && <input ref={box} type="text" className="find" placeholder="Find a market" aria-label="Find a market" autoComplete="off" autoCorrect="off" value={text}
