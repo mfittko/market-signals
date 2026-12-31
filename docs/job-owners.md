@@ -33,7 +33,9 @@ The command switches off new Pushover messages and the paid bot decisions. The p
 the console chat, also when they used `claude-code`, which needs no key. The other callers also run with the provider
 `none`. They stop because their keys are deleted. `PUSHOVER_ENABLED` is read only when a message is queued, so a message
 that was already queued stops only because the Pushover keys are deleted. The command also disconnects the copy from the
-[Alpaca test account](../platform/README.md#alpaca-test-account), which otherwise both copies would use.
+[Alpaca test account](../platform/README.md#alpaca-test-account), which otherwise both copies would use. An
+order of one copy would then stop the other one, as
+[Watch of the Alpaca account](../platform/README.md#watch-of-the-alpaca-account) describes.
 
 To use these services in that copy later, enter the keys again, select the provider and switch Pushover and the paid
 decisions on. The command does not stop agents with the runtime `claude-code`. They use the `claude` login of the

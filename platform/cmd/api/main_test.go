@@ -429,6 +429,7 @@ func testPlane(addr string, rec *recorder, passes *atomic.Int32, served chan<- s
 		cycles:  loop("cycles"),
 		monitor: loop("monitor"),
 		reviews: loop("reviews"),
+		alpaca:  loop("alpaca"),
 		close:   func() { rec.add("pool closed") },
 		event: func(e string) {
 			rec.add(e)
@@ -478,7 +479,7 @@ func TestRunBindsThenStartsLoopsThenServes(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, testPlane(addr, &rec, &passes, served)) }()
 	awaitServe(t, served, done)
-	if got, want := rec.list()[:9], []string{"listen", "reaper", "deliver", "candles", "news", "cycles", "monitor", "reviews", "serve"}; !reflect.DeepEqual(got, want) {
+	if got, want := rec.list()[:10], []string{"listen", "reaper", "deliver", "candles", "news", "cycles", "monitor", "reviews", "alpaca", "serve"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("startup order %q, want %q", got, want)
 	}
 	cancel()
@@ -1191,7 +1192,7 @@ func TestShutdownStopsLoopsBeforeThePoolClosesAndThePortIsReusable(t *testing.T)
 		}
 		ev := rec.list()
 		closed := slices.Index(ev, "pool closed")
-		for _, loop := range []string{"reaper returned", "deliver returned", "candles returned", "news returned", "cycles returned", "monitor returned", "reviews returned"} {
+		for _, loop := range []string{"reaper returned", "deliver returned", "candles returned", "news returned", "cycles returned", "monitor returned", "reviews returned", "alpaca returned"} {
 			if j := slices.Index(ev, loop); j < 0 || closed < j {
 				t.Fatalf("%s must come before the pool closes: %q", loop, ev)
 			}

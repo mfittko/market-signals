@@ -25,6 +25,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/fixtures"
 	"github.com/mfittko/market-signals/platform/internal/alert"
+	"github.com/mfittko/market-signals/platform/internal/alpaca"
 	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
@@ -98,6 +99,7 @@ type Server struct {
 	sttTransport http.RoundTripper
 	// alpacaNetwork replaces the network behind the address guard of the Alpaca client in tests; nil is the real one.
 	alpacaNetwork http.RoundTripper
+	alpacaLatest  alpaca.Latest // what RunAlpaca saw last
 	// tails holds the live route's forming bars; one cache per server, shared by every viewer.
 	tails tailCache
 	// windows holds the live route's whole windows of pairs without fresh stored bars, for the market pages and the tiles.

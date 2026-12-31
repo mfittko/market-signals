@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,8 +15,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
+	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/queue"
@@ -204,7 +208,7 @@ func TestTheOperatorConfirmsTheAlpacaAccount(t *testing.T) {
 		if got, want := storedSettings(t, d), (settings.Snapshot{Revision: 1, Values: alpacaValues(alpacaID, c.number)}); !reflect.DeepEqual(got, want) {
 			t.Fatalf("stored %v, want %v", got, want)
 		}
-		state(`{"connected":true,"numberEnd":"` + c.end + `"}`)
+		state(`{"cash":"","connected":true,"failure":"","lastRound":null,"numberEnd":"` + c.end + `","order":null,"positions":[],"stop":null,"value":""}`)
 		if f.calls != 1 {
 			t.Fatal("the state sent a request")
 		}
@@ -307,6 +311,179 @@ func TestTheAlpacaConnectionSurvivesEachStartUntilItIsRemoved(t *testing.T) {
 	if w := sendKey(s, "PUT", alpacaStore); w.Code != 200 {
 		t.Fatal("a new connection:", w.Code, w.Body)
 	}
+}
+
+const (
+	alpacaOrder    = `{"id":"` + alpacaOther + `","client_order_id":"ms-invented","symbol":"SPY","side":"buy","qty":"1","type":"market","time_in_force":"day","status":"new","filled_qty":"0","filled_avg_price":null,"filled_at":null}`
+	alpacaNoAnswer = "Alpaca gave no usable answer. The program tries again."
+)
+
+// alpacaLists is a fake service for the loop. An answer by path is a body with the status 200, or a status alone.
+type alpacaLists struct {
+	mu     sync.Mutex
+	answer map[string]any
+	err    error
+}
+
+func (f *alpacaLists) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	if status, ok := f.answer[r.URL.Path].(int); ok {
+		return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(f.answer[r.URL.Path].(string)))}, nil
+}
+
+// watchedAlpaca is a server with a connected account and a stored order that Alpaca knows.
+func watchedAlpaca(t *testing.T) (*Server, *alpacaLists, *sql.DB, *bytes.Buffer) {
+	t.Helper()
+	d := testutil.DB(t)
+	s, _, log := alpacaServer(d)
+	f := &alpacaLists{answer: map[string]any{"/v2/account": strings.Replace(alpacaFull, `"equity"`, `"cash":"99999.123456789","equity"`, 1),
+		"/v2/orders": `[` + alpacaOrder + `]`, "/v2/positions": `[]`}}
+	s.alpacaNetwork = f
+	if _, _, err := settings.Write(t.Context(), d, settings.FromOperator, alpacaValues(alpacaID, "TEST12345"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO alpaca_orders (id, account_id, kind, symbol, side, quantity, type, time_in_force, state, sent_at, send_until)
+		VALUES ('ms-invented', ?, 'test', 'SPY', 'buy', '1', 'market', 'day', 'known', '2026-01-05T15:30:00.000000Z', '2026-01-05T15:32:00.000000Z')`, alpacaID); err != nil {
+		t.Fatal(err)
+	}
+	return s, f, d, log
+}
+
+// runAlpaca starts the loop of s. The returned function ends it.
+func runAlpaca(s *Server) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); s.RunAlpaca(ctx) }()
+	return func() { cancel(); <-done }
+}
+
+func readJSON(t *testing.T, s *Server, path string) map[string]any {
+	t.Helper()
+	w := send(s, "GET", path, "")
+	var out map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 {
+		t.Fatal(w.Code, w.Body, err)
+	}
+	return out
+}
+
+func TestTheAlpacaRouteShowsEachStateOfTheOrder(t *testing.T) {
+	for _, c := range []struct {
+		status, qty, price string
+		reason             string // of our record
+		open               bool
+	}{
+		{"filled", "1", "512.123456789", "", false},
+		{"partially_filled", "0.4", "512.1", "", true},
+		{"canceled", "0", "", "", false},
+		{"expired", "0", "", "", false},
+		{"rejected", "0", "", "an invented reason", false},
+		{"held_for_moon", "0", "", "", true}, // an invented status
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			s, f, d, log := watchedAlpaca(t)
+			if _, err := d.Exec(`UPDATE alpaca_orders SET reason = ?`, c.reason); err != nil {
+				t.Fatal(err)
+			}
+			order, positions, filledAt := strings.Replace(alpacaOrder, `"new"`, `"`+c.status+`"`, 1), []any{}, any(nil)
+			if c.price != "" {
+				order = strings.NewReplacer(`"filled_qty":"0"`, `"filled_qty":"`+c.qty+`"`, `"filled_avg_price":null`, `"filled_avg_price":"`+c.price+`"`,
+					`"filled_at":null`, `"filled_at":"2026-01-05T15:30:01Z"`).Replace(order)
+				f.answer["/v2/positions"] = `[{"symbol":"SPY","side":"long","qty":"` + c.qty + `"}]`
+				positions, filledAt = []any{map[string]any{"symbol": "SPY", "side": "long", "qty": c.qty}}, "2026-01-05T15:30:01Z"
+			}
+			f.answer["/v2/orders"] = `[` + order + `]`
+			last := time.Now()
+			end := runAlpaca(s)
+			time.Sleep(9 * time.Second)
+			end()
+			got := readJSON(t, s, "/api/v1/alpaca")
+			if c.open { // it is read every 5 seconds, and a final one every 60 seconds
+				last = last.Add(5 * time.Second)
+			}
+			want := map[string]any{"connected": true, "numberEnd": "2345", "value": "100000.12", "cash": "99999.123456789", "positions": positions, "stop": nil, "failure": "",
+				"lastRound": last.UTC().Format(time.RFC3339Nano), "order": map[string]any{"symbol": "SPY", "side": "buy", "qty": "1", "type": "market", "timeInForce": "day", "state": "known",
+					"sentAt": "2026-01-05T15:30:00Z", "status": c.status, "filledQty": c.qty, "averagePrice": c.price, "filledAt": filledAt, "reason": c.reason}}
+			if !reflect.DeepEqual(got, want) || log.Len() != 0 {
+				t.Errorf("%s:\n got %v\nwant %v\nlog %q", c.status, got, want, log)
+			}
+		})
+	}
+}
+
+func TestAFailedAlpacaRoundKeepsTheLastValues(t *testing.T) {
+	for name, c := range map[string]struct {
+		path   string
+		answer any
+		err    error
+		want   string
+	}{
+		"refused key":         {"/v2/account", 401, nil, "Alpaca refused the key. Disconnect, and connect the account with a new key."},
+		"429":                 {"/v2/orders", 429, nil, "Alpaca got too many requests. The program tries again after one minute."},
+		"server error":        {"/v2/positions", 500, nil, alpacaNoAnswer},
+		"timeout":             {"/v2/account", 200, context.DeadlineExceeded, alpacaNoAnswer},
+		"broken list":         {"/v2/orders", `[{"qty":1}]`, nil, alpacaNoAnswer},
+		"a list with the key": {"/v2/positions", `[{"symbol":"invented-secret","side":"long","qty":"1"}]`, nil, alpacaNoAnswer},
+		"another account": {"/v2/account", strings.Replace(alpacaFull, alpacaID, alpacaOther, 1), nil,
+			"The key now belongs to another account. Disconnect, and connect the account again."},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			s, f, d, log := watchedAlpaca(t)
+			if _, err := d.Exec(`INSERT INTO alpaca_stops (account_id, started_at, difference) VALUES (?, '2026-01-05T15:31:00.000000Z', 'an invented difference')`, alpacaID); err != nil {
+				t.Fatal(err)
+			}
+			set := func(answer any, err error) any {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				old := f.answer[c.path]
+				f.answer[c.path], f.err = answer, err
+				return old
+			}
+			end := runAlpaca(s)
+			defer end()
+			time.Sleep(time.Second)
+			want := readJSON(t, s, "/api/v1/alpaca")
+			if stop, _ := want["stop"].(map[string]any); want["lastRound"] == nil || want["failure"] != "" || stop["difference"] != "an invented difference" ||
+				stop["startedAt"] != "2026-01-05T15:31:00Z" || stop["recovery"] != "Look at both sides, disconnect, and connect a new test account." {
+				t.Fatalf("%s: before the failure %v", name, want)
+			}
+			good := set(c.answer, c.err)
+			time.Sleep(5 * time.Second)
+			want["failure"] = c.want
+			if got := readJSON(t, s, "/api/v1/alpaca"); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s:\n got %v\nwant %v", name, got, want)
+			}
+			set(good, nil)
+			time.Sleep(65 * time.Second)
+			if got := readJSON(t, s, "/api/v1/alpaca"); got["failure"] != "" || got["lastRound"] == want["lastRound"] {
+				t.Errorf("%s: after the recovery %v", name, got)
+			}
+			end()
+			if log.Len() != 0 {
+				t.Errorf("%s: log %q", name, log)
+			}
+		})
+	}
+}
+
+func TestWithoutAnAlpacaAccountHealthStaysEqual(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := testutil.DB(t)
+		s, f, log := alpacaServer(d)
+		before := readJSON(t, s, "/api/v1/health")["degraded"]
+		end := runAlpaca(s)
+		time.Sleep(9 * time.Second)
+		end()
+		if after := readJSON(t, s, "/api/v1/health")["degraded"]; !reflect.DeepEqual(before, after) || f.calls != 0 || log.Len() != 0 {
+			t.Fatalf("health %v, then %v, %d requests, log %q", before, after, f.calls, log)
+		}
+	})
 }
 
 func TestNoAnswerAndNoLogLineHoldsTheAlpacaKey(t *testing.T) {
