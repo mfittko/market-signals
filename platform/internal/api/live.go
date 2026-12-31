@@ -100,6 +100,10 @@ func (s *Server) price(w http.ResponseWriter, r *http.Request) {
 	if newSource && errors.Is(err, context.DeadlineExceeded) {
 		err = marketdata.SourceError{Reason: "timeout"}
 	}
+	if errors.Is(err, marketdata.ErrClosed) {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "code": "market_closed"})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return

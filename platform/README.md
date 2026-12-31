@@ -240,6 +240,8 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | No request of the Alpaca client leaves for another address than the test system, also after a redirect, and no tracked file holds the address of real orders | `alpaca/client_test.go` |
 | An Alpaca key is stored only after the test system accepted it and the operator confirmed its account | `api/alpaca_test.go` |
 | Without a connected Alpaca account, the watch loop sends no request and stores nothing | `alpaca/loop_test.go` `TestWithoutAnAccountTheLoopReadsOnlyTheSettings` |
+| Without a key, no request asks Alpaca for prices, and health shows no new fault | `api/sources_test.go` `TestAnInstallationWithoutAKeySendsNothing` |
+| No bot, prediction, agent run, flip message or filter call starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot` |
 | A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
 | A failed ledger operation writes nothing | `ledger/ledger_test.go` `TestInjectedErrorLeavesLedgerUnchanged` |
 | A repeated ledger idempotency key books nothing twice; a key reused for another position is refused | `ledger/ledger_test.go` `TestSameKeyBooksOnce`, `TestKeyBoundToTarget` |
@@ -1053,7 +1055,7 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
 ## Price sources
 
 Each instrument belongs to one source, and the bars of two sources never mix. `internal/marketdata/source.go` holds the
-rules. Today the program has one source, `oanda`.
+rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca](#prices-of-alpaca).
 
 - A source is a `marketdata.Source` with `Info`, `Bars`, `Quote` and `Delay`. `marketdata.Feeds` holds the sources of one key
   owner and chooses the source of each instrument. `cmd/api` creates one `Feeds` and gives it to the keeper, both caches of the
@@ -1075,7 +1077,12 @@ rules. Today the program has one source, `oanda`.
   as well.
 - The keeper serves the pairs of `oanda` first and then the others. Its switch for new sources, `Keeper.NewSources`, is off
   in the program: the keeper sends no request for a watched pair of a new source, stores nothing and lists it neither as
-  failing nor as stale. So no bot, prediction, agent check, flip message or filter call starts on it.
+  failing nor as stale. So no prediction, flip message or filter call starts on it.
+- `settings.NoSignals` names the markets of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
+  new default pair and a bot on them with `settings.ErrNoSignals`. This covers the Settings page, the market page and the
+  cards of the copilot. A pair or a bot that an older store still holds starts no cycle, and it can be removed or switched
+  off. The api adds no agent there and starts no run, also for a demo snapshot or an engine event. An alert rule can be
+  created, but it never fires, and its draft says that the pair is not watched. A chart and a price stay possible.
 - The `feed` of a bot decision is the source of its instrument.
 
 The rules below hold only for new sources. The requests, bars, prices and waits of `oanda` do not change.
@@ -1107,10 +1114,59 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and `mid` is then the last trade. The
   page then shows no spread. A quote without a time is refused. A price, also a failed one, is asked again only after
   `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. While the market
-  is closed, no request leaves, and the price route answers 502.
+  is closed, no request leaves, and the price route answers 502 with the code `market_closed`. The page then shows "market
+  closed" with the time of the last candle, and the Desk tile shows "Market closed" in the place of the price.
 - The live and price routes wait at most 0.9 s for a source. After this wait, the price route answers 502 with `timeout`,
   and the live route shows the last good window, if any. The read goes on, and the next poll gets its result. At most 4
   window reads of all new sources run at the same time, apart from the 4 places for the tiles of `oanda`.
+
+### Prices of Alpaca
+
+The source `alpaca` gives the prices of the exchange IEX without delay. IEX works in every data plan of Alpaca, and it has
+only a small part of the trades. Bars are adjusted for splits. The source uses the key of the
+[Alpaca test account](#alpaca-test-account) and reads it for each request, so a new or removed key works without a restart.
+Without a key, no request goes to Alpaca. `internal/marketdata/alpaca_source.go` connects the data client in `alpaca.go` to
+`Feeds`.
+
+To see the first funds:
+
+1. Run the owner check below before the first use of a key.
+2. Connect the test account under **Settings → Providers**.
+3. Press "Add first funds" in the card "Alpaca prices". This adds SPY, QQQ, GLD and USO as `ALP/SPY`, `ALP/QQQ`, `ALP/GLD` and
+   `ALP/USO`. Nothing is added without this click, and a second click changes nothing.
+4. Open a fund by its link in the card, or press "Show all instruments" on the Desk.
+
+A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5, and the address chooses another timeframe, for
+example `/instruments/alp-spy?granularity=M15`. The program stores no bar of a fund.
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/sources` | `sources`, a list with the source `alpaca`: `id`, `name`, `state` (`ok`, `fault`, `off`), `reason`, `since`, `delay` in seconds, and its `instruments` with `symbol` and `name`. `reason` is null for `ok`, else one of the reasons above. `since` is null when the start of the state is not known. |
+| `POST /api/v1/sources/alpaca/first-instruments` | Adds the four funds in one transaction and answers `instruments`. While the source does not work, it answers 409 with `source_not_working`, stores nothing and names the recovery: connect a key, or try again later. |
+
+- The state is the result of the newest request with the stored key. When none exists, or when a fault is one minute old, the
+  route asks for the price of SPY and waits up to 10 s. The card reads the state again after each change of the key, and
+  every 30 seconds during a fault. No answer holds a key or a text of Alpaca.
+- The whole program shares one data client, which sends one request at a time and keeps the request limit of Alpaca. After a
+  timeout, a broken connection or a server error, it sends nothing for one minute. A chart or a price that gives up after its
+  own limit does not end the request, so a service that hangs also causes this pause.
+- Two installations with the same key share its request limit.
+
+The owner check sends each field and value of the data client once with your key:
+
+```bash
+bash platform/scripts/alpaca-fields.sh
+```
+
+It asks for the key ID and the secret, sends up to 19 requests and stores nothing. It shows the HTTP status, the number of rows,
+"more pages" and the error code. It shows no key and no price, and the key does not appear in the list of running programs.
+
+| Result | Meaning |
+|---|---|
+| Each `iex` line and both page lines: HTTP 200 with rows | The fields are accepted. |
+| "more pages" on a line `bars` | The window needs more than one page. The client reads up to three. |
+| `price sip`: HTTP 403 or 422 | Normal for the free plan. The program does not use this feed yet. |
+| HTTP 400 on any line | A field or value is wrong. Report the line before you add the funds. |
 
 ## Candle keeper
 

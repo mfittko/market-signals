@@ -126,7 +126,7 @@ func (s *Server) act(ctx context.Context, tx *sql.Tx, action string, args map[st
 // refusedWrite tells a refusal of the stores, which the operator can correct, from a failure.
 func refusedWrite(err error) bool {
 	_, unwatched := errors.AsType[settings.PairError](err)
-	return unwatched || errors.Is(err, settings.ErrInvalid) || errors.Is(err, rules.ErrInvalid) || errors.Is(err, rules.ErrLimit) || errors.Is(err, queue.ErrSnapshotTooLarge)
+	return unwatched || errors.Is(err, settings.ErrNoSignals) || errors.Is(err, settings.ErrInvalid) || errors.Is(err, rules.ErrInvalid) || errors.Is(err, rules.ErrLimit) || errors.Is(err, queue.ErrSnapshotTooLarge)
 }
 
 // runAction makes a change at once and shows it to the operator. A change that needs a click runs only as a trial, which is

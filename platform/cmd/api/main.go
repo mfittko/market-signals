@@ -131,7 +131,8 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	cfg.SchemaNewer = newer
 	cfg.Swing = &research.OpenTrades{}
 	client := &http.Client{Timeout: 25 * time.Second} // the charts and the live price set a shorter limit per request
-	cfg.Feeds = marketdata.NewFeeds(st.DB, marketdata.Oanda{Client: client})
+	// one set for the whole program, because the source of Alpaca holds its one request limit
+	cfg.Feeds = marketdata.NewFeeds(st.DB, marketdata.Oanda{Client: client}, marketdata.NewAlpacaSource(marketdata.StoredAlpacaKey(st.DB), nil, log))
 	srv := api.New(cfg, st, log)
 	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, waitSession: srv.WaitVoice, close: release}
 	// after the stack lock, so one dispatcher sends per database

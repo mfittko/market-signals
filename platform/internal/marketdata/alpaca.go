@@ -81,9 +81,7 @@ type AlpacaClient struct {
 // proxy; tests pass a fake service.
 func NewAlpacaClient(keys func(context.Context) (id, secret string), transport http.RoundTripper, log *slog.Logger) *AlpacaClient {
 	if transport == nil {
-		direct := http.DefaultTransport.(*http.Transport).Clone()
-		direct.Proxy = nil
-		transport = direct
+		transport = &http.Transport{IdleConnTimeout: time.Minute}
 	}
 	return &AlpacaClient{keys: keys, transport: transport, log: log, slot: make(chan struct{}, 1), faults: map[alpacaRequest]AlpacaError{}}
 }

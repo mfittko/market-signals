@@ -100,6 +100,9 @@ func TestNewSymbolsPassEveryNameRule(t *testing.T) {
 		if err := settings.CheckAll(settings.FromAPI, vals); err != nil || !settings.WatchedPairs(vals)[pair] {
 			t.Errorf("settings refuse %s: %v", got, err)
 		}
+		if !settings.NoSignals(pair) || settings.NoSignals("XAU/USD|M5") || !IsNewSource(got) {
+			t.Errorf("the settings and the sources know different prefixes: %s", got)
+		}
 	}
 }
 

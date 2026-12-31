@@ -11,6 +11,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 // IngestInput is one immutable decision-point snapshot to fan out to agents.
@@ -102,6 +103,9 @@ func (in *IngestInput) check() error {
 func (in *IngestInput) prepare() error {
 	if in.IdemKey == "" || in.Instrument == "" || in.Granularity == "" || len(in.Payload) == 0 {
 		return errors.New("idemKey, instrument, granularity and payload are required")
+	}
+	if settings.NoSignals(in.Instrument) { // also for an agent of an older store and the bundled demo snapshot
+		return settings.ErrNoSignals
 	}
 	if in.Trigger == "" {
 		in.Trigger = in.Event

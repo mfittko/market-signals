@@ -23,6 +23,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 // botFlipNow is a minute into the M5 bucket whose last completed bar is bar 518 of eventStore, the sell flip.
@@ -235,18 +236,26 @@ func TestBotHookStrategyRecovery(t *testing.T) {
 	}
 }
 
-// The feed of a decision is the source of the instrument. Without a source there is no decision and no model call.
-func TestBotHookStoresTheSourceAsTheFeed(t *testing.T) {
+// A bot of a fund that an older store still holds starts nothing, also with stored bars and an event. The bot of a market of
+// today decides at the same bars, and the feed of its decision is the source of its instrument.
+func TestBotHookStartsNothingForAFund(t *testing.T) {
 	r := newBotRig(t, botOpen)
-	r.exec(`INSERT INTO candles SELECT 'ALP/SPY', granularity, time, open, high, low, close, volume FROM candles`)
-	r.write(settings.FromAPI, map[string]any{"watchers": "ALP/SPY|M5", "bot": map[string]any{"bots": map[string]any{
-		"ALP/SPY|M5": map[string]any{"enabled": true, "strategyName": "trend"}}}})
-	if err := r.run(); err == nil || !strings.Contains(err.Error(), "the instrument ALP/SPY does not exist") || r.calls.Load() != 0 || r.count("SELECT count(*) FROM snapshots") != 0 {
-		t.Fatalf("no row: %v calls=%d", err, r.calls.Load())
-	}
 	addInstrument(t, r.st.DB, spy)
-	if err := r.run(); err != nil || r.count("SELECT count(*) FROM snapshots WHERE instrument='ALP/SPY' AND payload->>'$.feed'='alpaca'") != 1 {
-		t.Fatalf("a fund: %v rows=%v", err, r.rows())
+	r.exec(`INSERT INTO candles SELECT 'ALP/SPY', granularity, time, open, high, low, close, volume FROM candles`)
+	on := map[string]any{"enabled": true, "strategyName": "trend"}
+	for name, bot := range map[string]map[string]any{
+		"an own entry": {"bots": map[string]any{"ALP/SPY|M5": on}},
+		"a flat bot":   {"enabled": true, "watchers": "ALP/SPY|M5"},
+	} {
+		testutil.StoreSettings(t, r.st.DB, map[string]any{"watchers": "ALP/SPY|M5", "bot": bot})
+		if err := r.run(); err != nil || r.calls.Load() != 0 || r.count("SELECT count(*) FROM snapshots") != 0 || r.count("SELECT count(*) FROM ledger_positions") != 0 {
+			t.Fatalf("%s: %v calls=%d rows=%v", name, err, r.calls.Load(), r.rows())
+		}
+	}
+	testutil.StoreSettings(t, r.st.DB, map[string]any{"watchers": "ALP/SPY|M5,WTICO/USD|M5", "bot": map[string]any{"bots": map[string]any{"ALP/SPY|M5": on, "WTICO/USD|M5": on}}})
+	if err := r.run(); err != nil || r.calls.Load() != 1 || r.count("SELECT count(*) FROM snapshots") != 1 ||
+		r.count("SELECT count(*) FROM snapshots WHERE instrument='WTICO/USD' AND payload->>'$.feed'='oanda'") != 1 {
+		t.Fatalf("a market of today: %v calls=%d rows=%v", err, r.calls.Load(), r.rows())
 	}
 }
 

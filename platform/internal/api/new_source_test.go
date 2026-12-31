@@ -76,20 +76,25 @@ func (s *clockSource) Quote(ctx context.Context, _ marketdata.Instrument) (marke
 
 // memoryServer has the instrument of each address and no stored bar. Its store refuses each write.
 func memoryServer(t *testing.T, sources ...marketdata.Source) func(path string) (int, string) {
+	call := memoryAPI(t, sources...)
+	return func(path string) (int, string) { return call("GET", "instruments/"+path) }
+}
+
+func memoryAPI(t *testing.T, sources ...marketdata.Source) func(method, path string) (int, string) {
 	d := testutil.RowDB(func(q string, args []driver.NamedValue) []driver.Value {
 		switch {
 		case strings.Contains(q, "SELECT symbol FROM instruments"):
 			return []driver.Value{strings.ToUpper(strings.Replace(args[0].Value.(string), "-", "/", 1))}
 		case strings.Contains(q, "SELECT source") && strings.HasPrefix(args[0].Value.(string), "ALP/"):
-			return []driver.Value{marketdata.SourceAlpaca, "SPY", "etf"}
+			return []driver.Value{marketdata.SourceAlpaca, strings.TrimPrefix(args[0].Value.(string), "ALP/"), "etf"}
 		}
 		return nil
 	})
 	t.Cleanup(func() { d.Close() })
 	h := New(Config{Feeds: marketdata.NewFeeds(d, sources...)}, queue.NewDB(d), slog.New(slog.DiscardHandler)).Handler()
-	return func(path string) (int, string) {
+	return func(method, path string) (int, string) {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest("GET", "http://localhost/api/v1/instruments/"+path, nil))
+		h.ServeHTTP(w, httptest.NewRequest(method, "http://localhost/api/v1/"+path, nil))
 		return w.Code, w.Body.String()
 	}
 }
@@ -127,7 +132,7 @@ func TestAnUnwatchedFundIsReadOnlyWhenABarIsDue(t *testing.T) {
 						t.Fatalf("%s %s: %d %.200s", c.name, path, code, body)
 					}
 				}
-				if code, body := get("alp-spy/price"); code != c.price {
+				if code, body := get("alp-spy/price"); code != c.price || strings.Contains(body, `"code":"market_closed"`) != (code == 502) {
 					t.Fatalf("%s: price %d %s", c.name, code, body)
 				}
 				time.Sleep(15 * time.Second)

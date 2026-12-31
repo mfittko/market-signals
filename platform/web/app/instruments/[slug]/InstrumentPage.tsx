@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { api, money, type InstrumentDetail } from '@/lib/api';
+import { api, money, type ApiError, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { BotBadge, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
@@ -110,6 +110,7 @@ function InstrumentView() {
   const [liveData, setLive] = useState<Live | null>(null);
   const [liveErr, setLiveErr] = useState<string | null>(null);
   const [price, setPrice] = useState<Price | null>(null);
+  const [closed, setClosed] = useState(false); // the api knows that the market is closed; only a market with a calendar says so
   const pollRange = useRef<PollRange | null>(null);
   const [news, setNews] = useState<NewsItem[]>([]);
   const [newsErr, setNewsErr] = useState<string | null>(null);
@@ -192,8 +193,8 @@ function InstrumentView() {
       busy = true;
       try {
         const r = await api<Price>(`/instruments/${slug}/price`);
-        if (!dead && Number.isFinite(r.mid)) setPrice(r);
-      } catch { if (!dead) setPrice(null); } // back to the 15s live data
+        if (!dead && Number.isFinite(r.mid)) { setPrice(r); setClosed(false); }
+      } catch (e) { if (!dead) { setPrice(null); setClosed((e as ApiError).code === 'market_closed'); } } // back to the 15s live data
       finally { busy = false; }
     };
     void pull();
@@ -262,7 +263,7 @@ function InstrumentView() {
           {connecting ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
             ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>live data unavailable · last update {liveAt}</span>
-            : `${old ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price && price.spread !== null ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
+            : `${closed && newest ? `market closed · last candle ${when(newest.time)}` : old ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price && price.spread !== null ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
         </span>}>
         {t && !connecting && <AlertLine t={t} kind={kind} alert={alert} now={lastPrice} />}
         {connecting ? (

@@ -107,7 +107,7 @@ func TestRecordedDayWithAWatchedFund(t *testing.T) {
 			checkRecordedDay(t, func(t *testing.T, d *sql.DB, url string, now func() time.Time, log *slog.Logger, health *marketdata.FeedHealth) *marketdata.Keeper {
 				store, source.now = d, now
 				addFund(t, d)
-				write(t, d, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M1,WTICO/USD|M5,XAU/USD|M5," + fund + "|M5"})
+				testutil.StoreSettings(t, d, map[string]any{"watchers": "WTICO/USD|M1,WTICO/USD|M5,XAU/USD|M5," + fund + "|M5"})
 				k := oandaKeeper(t, d, url, now, log, health)
 				k.Feeds = marketdata.NewFeeds(d, marketdata.Oanda{Client: &http.Client{Timeout: 25 * time.Second}, CandlesURL: url}, source)
 				k.NewSources = true
@@ -135,7 +135,7 @@ func TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources(t *testing.T) {
 		VALUES ('trend',1,'rules','test',?,true,false,false)`, db.TS(dayStart)); err != nil {
 		t.Fatal(err)
 	}
-	write(t, d, settings.FromAPI, map[string]any{"watchers": fund + "|M5", "predictionEnabled": "1", "TYPESAFE_API_KEY": "test-key",
+	testutil.StoreSettings(t, d, map[string]any{"watchers": fund + "|M5", "predictionEnabled": "1", "TYPESAFE_API_KEY": "test-key",
 		"bot": map[string]any{"bots": map[string]any{fund + "|M5": map[string]any{"enabled": true, "strategyName": "trend"}}}})
 	write(t, d, settings.FromOperator, map[string]any{settings.BotModelCalls: true})
 
@@ -153,6 +153,9 @@ func TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources(t *testing.T) {
 		return `{"action":"hold","reasoning":"none"}`
 	})}
 	st := queue.NewDB(d)
+	if err := st.UpsertAgent(ctx, queue.Agent{ID: "fund", Name: "Fund", Instrument: fund, Granularity: "M5", Runtime: "llm", AllowedTools: []string{}, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
 	start := time.Now().UTC().Truncate(5 * time.Minute)
 	cycle := scheduler.Cycle{Granularity: "M5", Minutes: 5, Bucket: scheduler.Bucket(start, 5), Start: start, End: start.Add(5 * time.Minute), At: time.Now()}
 	for range 3 {
@@ -170,11 +173,35 @@ func TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources(t *testing.T) {
 	if snap := health.Load(); snap == nil || len(snap.Failing) != 0 || len(snap.Stale) != 0 {
 		t.Errorf("the keeper reports %+v", snap)
 	}
-	handler := api.New(api.Config{Feeds: feeds, FeedHealth: health}, st, log).Handler()
+	complete := func(context.Context, []map[string]any) (string, error) {
+		modelCalls.Add(1)
+		return "{}", nil
+	}
+	handler := api.New(api.Config{Feeds: feeds, FeedHealth: health, IngestToken: "ingest", Complete: complete}, st, log).Handler()
 	request := func(method, path, body string) (int, string) {
 		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, httptest.NewRequest(method, "http://localhost/api/v1/"+path, strings.NewReader(body)))
+		r := httptest.NewRequest(method, "http://localhost/api/v1/"+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer ingest")
+		handler.ServeHTTP(w, r)
 		return w.Code, w.Body.String()
+	}
+	for _, c := range [][2]string{
+		{"runs", `{"agentId":"fund","source":"engine"}`},
+		{"runs", `{"agentId":"fund","source":"demo"}`},
+		{"agents", `{"id":"other","instrument":"ALP/SPY","granularity":"M5","runtime":"llm"}`},
+		{"events", `{"idempotencyKey":"k","instrument":"ALP/SPY","granularity":"M5","event":"flip","payload":{"close":1}}`},
+	} {
+		if code, body := request("POST", c[0], c[1]); code != http.StatusBadRequest || !strings.Contains(body, settings.ErrNoSignals.Error()) {
+			t.Errorf("%s %s: %d %s", c[0], c[1], code, body)
+		}
+	}
+	for path, want := range map[string]int{"recheck": http.StatusNotFound, "strategies/autogrill": http.StatusUnprocessableEntity} {
+		if code, body := request("POST", path, `{"instrument":"ALP/SPY","granularity":"M5","tz":"UTC"}`); code != want {
+			t.Errorf("%s: %d %s, want %d", path, code, body, want)
+		}
+	}
+	if code, body := request("GET", "instruments/alp-spy/news", ""); code != http.StatusOK {
+		t.Errorf("news: %d %s", code, body)
 	}
 	if code, body := request("GET", "health", ""); code != http.StatusOK || strings.Contains(body, "feed_unreachable") || strings.Contains(body, "feed_age") {
 		t.Errorf("health: %d %s", code, body)
@@ -185,7 +212,7 @@ func TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources(t *testing.T) {
 	if source.calls.Load() != 0 || filterCalls.Load() != 0 || modelCalls.Load() != 0 {
 		t.Errorf("%d requests to the source, %d filter calls, %d model calls", source.calls.Load(), filterCalls.Load(), modelCalls.Load())
 	}
-	for _, table := range []string{"candles", "signals", "alert_deliveries", "snapshots", "predictions", "ledger_positions", "model_spend"} {
+	for _, table := range []string{"candles", "signals", "alert_deliveries", "snapshots", "runs", "predictions", "ledger_positions", "model_spend"} {
 		if n := count(t, d, `SELECT count(*) FROM `+table); n != 0 {
 			t.Errorf("%d rows in %s", n, table)
 		}

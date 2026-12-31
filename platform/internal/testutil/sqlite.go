@@ -4,6 +4,7 @@ package testutil
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -25,6 +26,24 @@ func DB(t testing.TB) *sql.DB {
 		t.Fatal(err)
 	}
 	return d
+}
+
+// StoreSettings stores settings without the checks of settings.Write, as an older or changed store can hold them.
+func StoreSettings(t testing.TB, d *sql.DB, values map[string]any) {
+	t.Helper()
+	raw, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO settings_revisions (source, keys) SELECT 'api', json_group_array(key) FROM json_each($1)`,
+		`INSERT INTO settings (key, value, revision) SELECT key, $1 -> fullkey, (SELECT max(revision) FROM settings_revisions) FROM json_each($1)
+			WHERE true ON CONFLICT (key) DO UPDATE SET value = excluded.value, revision = excluded.revision`,
+	} {
+		if _, err := d.Exec(q, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // StoreOldOwnerFlags stores the four job owner flags of an older store as one settings revision. The settings schema
