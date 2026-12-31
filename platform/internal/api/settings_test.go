@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/spend"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -319,6 +322,51 @@ func TestSettingsRouteReturnsOnlyRevisionAndSettings(t *testing.T) {
 	want := map[string]any{"revision": float64(1), "settings": map[string]any{}}
 	if code, out := call(t, "GET", api+"/settings", "", "", nil); code != http.StatusOK || !reflect.DeepEqual(out, want) {
 		t.Fatalf("got %d %v, want %v", code, out, want)
+	}
+}
+
+func TestModelPriceRouteGivesThePriceOfTheLedger(t *testing.T) {
+	d, start := filterStore(t)
+	api := strings.TrimSuffix(start(""), "/settings")
+	// the second own price has the name of a source
+	if code, out := call(t, "PATCH", api+"/settings", "", `{"llmModelPrices":{"own/Model+1 &x":{"inputPerMTok":2,"outputPerMTok":3},"litellm":{"inputPerMTok":0,"outputPerMTok":0}}}`, nil); code != http.StatusOK {
+		t.Fatal(code, out)
+	}
+	for _, c := range []struct{ model, source, pricedAs string }{
+		{"own/Model+1 &x", "own", "own/Model+1 &x"},
+		{"litellm", "own", "litellm"},
+		{"gpt-5.4-mini", "litellm", spend.LiteLLM},
+		{"unknown-e2e-model", "careful", spend.MaxPriced},
+		{strings.Repeat("ä", 200), "careful", spend.MaxPriced},
+	} {
+		code, out := call(t, "GET", api+"/model-price?model="+url.QueryEscape(c.model), "", "", nil)
+		if code != http.StatusOK || out["source"] != c.source || len(out) != 3 {
+			t.Fatal(c.model, code, out)
+		}
+		for field, tokens := range map[string][2]int64{"inputPerMTok": {1e6, 0}, "outputPerMTok": {0, 1e6}} {
+			if err := spend.Record(t.Context(), d, spend.Call{CallSite: "chat", Provider: "openai", Model: c.model, PromptTokens: tokens[0], CompletionTokens: tokens[1]}); err != nil {
+				t.Fatal(err)
+			}
+			var cost float64
+			var pricedAs string
+			if err := d.QueryRow(`SELECT cost_usd, priced_as FROM model_spend ORDER BY id DESC LIMIT 1`).Scan(&cost, &pricedAs); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := out[field].(float64); !ok || math.Abs(got-cost) > 1e-9 || pricedAs != c.pricedAs {
+				t.Fatalf("%s: the route gives %s %v, the ledger %v as %q", c.model, field, out[field], cost, pricedAs)
+			}
+		}
+	}
+	for _, query := range []string{"", "?model=", "?model=%20%09", "?model=" + strings.Repeat("a", 201)} {
+		if code, out := call(t, "GET", api+"/model-price"+query, "", "", nil); code != http.StatusBadRequest || out["error"] != "model must be a name with 1 to 200 characters" {
+			t.Fatal(query, code, out)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := call(t, "GET", api+"/model-price?model=a", "", "", nil); code != http.StatusInternalServerError {
+		t.Fatal("a store that cannot be read:", code, out)
 	}
 }
 

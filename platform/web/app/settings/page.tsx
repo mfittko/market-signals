@@ -6,7 +6,7 @@ import { pairOf, pausesOf } from '@/lib/bots';
 import { LABELS, loadSettings, operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { activeProvider, llmPatch, withFlatModel, type StoredModel } from '@/lib/llm-patch';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
-import { AlertsCard, CardSave, DesignCard, FilterCard, FilterModelCard, GRANS, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
+import { AlertsCard, CardSave, DesignCard, FilterCard, FilterModelCard, GRANS, ModelPrice, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
 import { AlpacaKey } from '@/components/AlpacaKey';
 import { AlpacaPrices } from '@/components/AlpacaPrices';
 import { OandaPrices } from '@/components/OandaPrices';
@@ -15,6 +15,7 @@ import { SettingsTabs } from '@/components/SettingsTabs';
 type LlmSettings = StoredModel & { maxCompletionTokens?: number };
 const PROVIDERS = ['openai-compatible', 'openai', 'anthropic', 'claude-code', 'pi', 'none'];
 const NO_GO_BACKEND = ['pi', 'anthropic']; // FlipJudge.backend in internal/api/flip_judge.go refuses each call of these
+const DEFAULT_MODEL = 'gpt-5.4-mini'; // Go uses it for openai without a model name
 const MASK = '•••';
 
 export default function SettingsPage() {
@@ -109,6 +110,7 @@ function LlmCard({ s, run, busy }: { s: LlmSettings; run: Run; busy: boolean }) 
   const [akey, setAkey] = useState('');
   const [tokens, setTokens] = useState(String(s.maxCompletionTokens ?? ''));
   const needsBase = provider === 'openai-compatible';
+  const priced = provider === 'openai' ? model.trim() || DEFAULT_MODEL : needsBase ? model.trim() : '';
   const noBackend = (p: string) => NO_GO_BACKEND.includes(p);
   // baseline: what this card last loaded or saved, advanced by run() after each successful save
   const bl = useRef<Record<string, unknown>>({ provider: active, model: flat, models: s.models ?? {}, OPENAI_BASE_URL: s.OPENAI_BASE_URL ?? '', maxCompletionTokens: s.maxCompletionTokens });
@@ -141,9 +143,10 @@ function LlmCard({ s, run, busy }: { s: LlmSettings; run: Run; busy: boolean }) 
         {provider !== 'none' && provider !== 'pi' && (
           <label>{LABELS.models}
             <input value={model} onChange={(e) => setModel(e.target.value)} autoCapitalize="off" spellCheck={false}
-              placeholder={provider === 'openai' ? 'gpt-5.4-mini' : undefined} required={needsBase} pattern={needsBase ? '.*\\S.*' : undefined} title={needsBase ? 'a model name' : undefined} />
+              placeholder={provider === 'openai' ? DEFAULT_MODEL : undefined} required={needsBase} pattern={needsBase ? '.*\\S.*' : undefined} title={needsBase ? 'a model name' : undefined} />
           </label>
         )}
+        {priced && <ModelPrice model={priced} />}
         {needsBase && <label>{LABELS.OPENAI_BASE_URL}<input value={base} onChange={(e) => setBase(e.target.value)} inputMode="url" autoCapitalize="off" spellCheck={false}
           required pattern="\s*https?://\S+\s*" title="an address that starts with http:// or https://" /></label>}
         {(provider === 'openai' || provider === 'openai-compatible') && (

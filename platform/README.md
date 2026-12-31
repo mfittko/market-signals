@@ -472,6 +472,13 @@ The first source that knows the model gives its price, in USD per million tokens
   Without internet, the copy counts. After a restart, the copy counts until the first good read.
 - Store an own price for a dear model without a known price, else the daily limit stops it too late. Store one also when the
   highest price of the list is too high for your provider. `PATCH /api/v1/settings` replaces the whole table.
+- `GET /api/v1/model-price?model=<name>` answers the price that the ledger uses for this name now, for example
+  `{"inputPerMTok": 0.3, "outputPerMTok": 1.2, "source": "litellm"}`. `source` is `own`, `litellm` or `careful`. A blank name or
+  a name with more than 200 characters gets HTTP 400.
+- Under **Settings → Models**, the cards "Chat and model" and "Model of the alert filter" show this price and its source in one
+  line below the name of the model. The line follows the name in the field before the save. The text "assumed" beside a new name
+  means that no list knows it, for example after a typing error. "Chat and model" shows the line for `openai` and
+  `openai-compatible`. The other card shows it when the filter has its own model through that connection.
 
 LiteLLM publishes the list under the MIT license, see [`LICENSE.litellm`](internal/spend/LICENSE.litellm). Write a new copy before
 a release, because the bound compares with it. Run this from the root of the repository, then run the Go tests of

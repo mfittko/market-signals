@@ -232,6 +232,29 @@ export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
   );
 }
 
+type Price = { inputPerMTok: number; outputPerMTok: number; source: 'litellm' | 'own' | 'careful' };
+const PRICE_SOURCE = {
+  litellm: 'LiteLLM, highest of its providers', own: 'your own price', careful: 'assumed, because no price is known for this name',
+};
+const usd = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+// The price that the daily limit counts for the model in the field. While the price of a new name is read, the last text
+// keeps its place but is not visible, so it never stands beside another name.
+export function ModelPrice({ model }: { model: string }) {
+  const name = model.trim();
+  const [shown, setShown] = useState<{ name: string; text: string }>();
+  useEffect(() => {
+    let newest = true;
+    const show = (text: string) => { if (newest) setShown({ name, text }); };
+    const timer = setTimeout(() => {
+      api<Price>(`/model-price?model=${encodeURIComponent(name)}`)
+        .then((p) => show(`${usd(p.inputPerMTok)} USD input, ${usd(p.outputPerMTok)} USD output per million tokens (${PRICE_SOURCE[p.source]})`))
+        .catch(() => show('The price could not be read.'));
+    }, 300);
+    return () => { newest = false; clearTimeout(timer); };
+  }, [name]);
+  return <p className="small muted" role="status" style={{ visibility: shown?.name === name ? undefined : 'hidden' }}>{shown?.text ?? '\u00a0'}</p>;
+}
+
 // The own model of the alert filter. It saves without changedPatch, which cannot compare objects.
 export function FilterModelCard({ s, reload, epoch }: { s: StoredModel & { filterModel?: FilterModel }; reload: Reload; epoch: number }) {
   const { loading } = useSettings();
@@ -260,6 +283,7 @@ export function FilterModelCard({ s, reload, epoch }: { s: StoredModel & { filte
         {provider ? <label>Model name
           <input value={model} onChange={(e) => setDraft({ provider, model: e.target.value })} autoCapitalize="off" spellCheck={false} required pattern=".*\S.*" title="a model name" />
         </label> : <p className="small" style={{ overflowWrap: 'anywhere' }}>{sharedFilterModel(s)}</p>}
+        {provider === 'openai' && model.trim() && <ModelPrice key={epoch} model={model} />}
         {provider === 'claude-code' && <p className="small muted">Uses your local Claude Code login. No key is stored.</p>}
         {!keyed && <p className="small muted">No API key is stored. To use the connection, select openai or openai-compatible under Chat and model and save its key.</p>}
         <div><button type="submit" disabled={loading > 0}>Save</button></div>
