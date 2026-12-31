@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -228,10 +229,10 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 15 {
-		t.Fatalf("user_version = %d, want 15", version)
+	if version != 16 {
+		t.Fatalf("user_version = %d, want 16", version)
 	}
-	for files, want := range map[int]bool{14: true, 15: false} {
+	for files, want := range map[int]bool{15: true, 16: false} {
 		if newer, err := db.SchemaNewer(ctx, d, migrationsThrough(t, files)); err != nil || newer != want {
 			t.Errorf("a program with %d migrations: newer = %v, want %v (%v)", files, newer, want, err)
 		}
@@ -336,7 +337,7 @@ func TestSQLiteStrategyReviewsApplyToADatabaseAtEleven(t *testing.T) {
 	}
 	var version, instruments int
 	if err := d.QueryRowContext(ctx, `SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM instruments)`).
-		Scan(&version, &instruments); err != nil || version != 15 || instruments != 1 {
+		Scan(&version, &instruments); err != nil || version != 16 || instruments != 1 {
 		t.Fatalf("version %d, %d instruments (%v)", version, instruments, err)
 	}
 	const due, next = "2026-01-10T06:00:00.000000Z", "2026-01-17T06:00:00.000000Z"
@@ -380,7 +381,7 @@ func TestSQLiteAlpacaTablesApplyWholeAndKeepTheirRows(t *testing.T) {
 		return
 	}
 	with := func(name, text string) fs.FS {
-		files := migrationsThrough(t, 15).(fstest.MapFS)
+		files := migrationsThrough(t, 16).(fstest.MapFS)
 		old := ""
 		if f := files[name]; f != nil {
 			old = string(f.Data)
@@ -398,7 +399,7 @@ func TestSQLiteAlpacaTablesApplyWholeAndKeepTheirRows(t *testing.T) {
 	if d, err = start(migrations.SQLite); err != nil {
 		t.Fatal(err)
 	}
-	if v, tables := state(d); v != 15 || tables != 3 {
+	if v, tables := state(d); v != 16 || tables != 3 {
 		t.Fatalf("after the next start: version %d, %d tables and indexes", v, tables)
 	}
 	const at = "2026-01-05T15:30:00.000000Z"
@@ -422,7 +423,7 @@ func TestSQLiteAlpacaTablesApplyWholeAndKeepTheirRows(t *testing.T) {
 			t.Errorf("order %d: err = %v, want accepted = %v", i, err, c.ok)
 		}
 	}
-	for name, files := range map[string]fs.FS{"a second start": migrations.SQLite, "a rebuild": migrationsThrough(t, 15), "a later version": with("016_later.sql", "CREATE TABLE later (x INTEGER);")} {
+	for name, files := range map[string]fs.FS{"a second start": migrations.SQLite, "a rebuild": migrationsThrough(t, 16), "a later version": with("017_later.sql", "CREATE TABLE later (x INTEGER);")} {
 		d.Close()
 		if d, err = start(files); err != nil {
 			t.Fatal(name, err)
@@ -480,8 +481,8 @@ func TestSQLiteInstrumentSourceAppliesToADatabaseAtThirteen(t *testing.T) {
 	}
 
 	const want = "ALP/SPY alpaca SPY etf, BCO/USD oanda - cfd, XAU/USD oanda - cfd"
-	later := migrationsThrough(t, 15).(fstest.MapFS)
-	later["016_later.sql"] = &fstest.MapFile{Data: []byte(`ALTER TABLE instruments ADD COLUMN later TEXT`)}
+	later := migrationsThrough(t, 16).(fstest.MapFS)
+	later["017_later.sql"] = &fstest.MapFile{Data: []byte(`ALTER TABLE instruments ADD COLUMN later TEXT`)}
 	migrate(later)
 	if got := rows(); got != want {
 		t.Errorf("rows %q, want %q", got, want)
@@ -499,6 +500,151 @@ func TestSQLiteInstrumentSourceAppliesToADatabaseAtThirteen(t *testing.T) {
 	if got := rows(); got != strings.Replace(want, " SPY etf", " NEW etf", 1) {
 		t.Errorf("rows after the updates %q", got)
 	}
+}
+
+func TestSQLiteLeftoverMarketsLeaveADatabaseAtFifteen(t *testing.T) {
+	ctx := t.Context()
+	const at, both = "2026-01-05T00:00:00.000000Z", "WTICO_USD NAS100_USD"
+	const position = `INSERT INTO ledger_positions (instrument, side, notional, units, entry_price, entry_time, leverage, margin, stop, last_mark, last_mark_at)
+		VALUES ('%s', 'long', 1, 1, 1, '` + at + `', 1, 1, 1, 1, '` + at + `');`
+	const agent = `INSERT INTO agents (id, name, instrument, granularity, runtime, allowed_tools) VALUES ('a', 'a', '%s', 'M5', 'mock', '[]');`
+
+	start := func(t *testing.T, path string, files fs.FS) (*sql.DB, error) {
+		t.Helper()
+		d, err := db.Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.SetMaxOpenConns(1) // a temporary table shows only on its own connection
+		t.Cleanup(func() { d.Close() })
+		return d, db.MigrateSQLite(ctx, d, files)
+	}
+	exec := func(t *testing.T, d *sql.DB, q string, args ...any) {
+		t.Helper()
+		if _, err := d.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	// atFifteen is a database at version 15 where each market has bars candles, a spread and a signal.
+	atFifteen := func(t *testing.T, path string, bars int) *sql.DB {
+		t.Helper()
+		d, err := start(t, path, migrationsThrough(t, 15))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for symbol, group := range map[string]string{"WTICO_USD": "unknown", "NAS100_USD": "unknown", "OLD_USD": "unknown",
+			"WTICO/USD": "commodities", "NAS100/USD": "indices"} {
+			exec(t, d, `INSERT INTO instruments (symbol, name, market) VALUES ($1, $1, $2)`, symbol, group)
+			exec(t, d, `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < $1)
+				INSERT INTO candles SELECT $2, 'M5', strftime('%Y-%m-%dT%H:%M:%S.000000Z', '2026-01-05', '+' || (5 * i) || ' minutes'), i, i + 2, i - 1, i + 1, 9 FROM n`, bars, symbol)
+			exec(t, d, `INSERT INTO candle_spreads VALUES ($1, 'M5', $2, 0.5)`, symbol, at)
+			exec(t, d, `INSERT INTO signals (instrument, granularity, time, kind, signal, price) VALUES ($1, 'M5', $2, 'flip', 'sell', 70)`, symbol, at)
+		}
+		return d
+	}
+	// stored is the content of the four tables, one line for each row, without the markets that without names.
+	stored := func(t *testing.T, d *sql.DB, without string) map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		for _, table := range []string{"instruments", "candles", "candle_spreads", "signals"} {
+			cols := schemaColumns[table]
+			var text string
+			if err := d.QueryRowContext(ctx, `SELECT COALESCE(group_concat(r, char(10) ORDER BY r), '') FROM
+				(SELECT json_array(`+strings.Join(cols, ", ")+`) AS r FROM `+table+` WHERE instr($1, `+cols[0]+`) = 0)`, without).Scan(&text); err != nil {
+				t.Fatal(table, err)
+			}
+			out[table] = text
+		}
+		return out
+	}
+	check := func(t *testing.T, d *sql.DB, version int, want map[string]string) {
+		t.Helper()
+		var v, temporary int
+		if err := d.QueryRowContext(ctx, `SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM sqlite_temp_master)`).
+			Scan(&v, &temporary); err != nil || v != version || temporary != 0 {
+			t.Fatalf("version %d, want %d; %d temporary tables (%v)", v, version, temporary, err)
+		}
+		for table, got := range stored(t, d, "") {
+			if got != want[table] {
+				t.Errorf("%s: the %d lines differ from the wanted %d", table, strings.Count(got, "\n")+1, strings.Count(want[table], "\n")+1)
+			}
+		}
+	}
+	checkCounts := func(t *testing.T, rows map[string]string, symbols string, bars, others int) {
+		t.Helper()
+		for _, symbol := range strings.Fields(symbols) {
+			for table, text := range rows {
+				want := others
+				if table == "candles" {
+					want = bars
+				}
+				if n := strings.Count(text, `["`+symbol+`",`); n != want {
+					t.Errorf("%s has %d rows in %s, want %d", symbol, n, table, want)
+				}
+			}
+		}
+	}
+
+	for _, c := range []struct {
+		name, change, removed string
+		bars                  int
+	}{
+		{"both", ``, both, 5300},
+		{"a trade", `INSERT INTO trades (source_key, position_id, instrument, side, notional, units, entry_price, entry_time, close_price, close_time, leverage, realized, close_reason)
+			VALUES ('t', 1, 'WTICO_USD', 'long', 1, 1, 1, '` + at + `', 1, '` + at + `', 1, 0, 'stop')`, "NAS100_USD", 3},
+		{"a ledger position", fmt.Sprintf(position, "NAS100_USD"), "WTICO_USD", 3},
+		{"a ledger trade", fmt.Sprintf(position, "WTICO/USD") + `INSERT INTO ledger_trades (position_id, instrument, side, notional, units, entry_price, entry_time, close_price, close_time, leverage, realized, close_reason)
+			VALUES (1, 'WTICO_USD', 'long', 1, 1, 1, '` + at + `', 1, '` + at + `', 1, 0, 'stop')`, "NAS100_USD", 3},
+		{"a shadow position", fmt.Sprintf(agent, "NAS100/USD") + `INSERT INTO sessions (agent_id) VALUES ('a');
+			INSERT INTO snapshots (idem_key, instrument, granularity, event, source, payload, digest) VALUES ('k', 'NAS100/USD', 'M5', 'flip', 'engine', '{}', 'x');
+			INSERT INTO runs (agent_id, session_id, snapshot_id, trigger) VALUES ('a', 1, 1, 'flip');
+			INSERT INTO shadow_positions (agent_id, run_id, instrument, granularity, side, notional, entry_price, entry_time, initial_stop, stop)
+			VALUES ('a', 1, 'NAS100_USD', 'M5', 'long', 1, 1, '` + at + `', 1, 1)`, "WTICO_USD", 3},
+		{"an agent", fmt.Sprintf(agent, "WTICO_USD"), "NAS100_USD", 3},
+		{"another group", `UPDATE instruments SET market = 'commodities' WHERE symbol = 'WTICO_USD'`, "NAS100_USD", 3},
+		{"another source", `REPLACE INTO instruments (symbol, name, market, source) VALUES ('NAS100_USD', 'NAS100_USD', 'unknown', 'alpaca')`, "WTICO_USD", 3},
+		{"no leftover market", `DELETE FROM candles WHERE instrument IN ('WTICO_USD', 'NAS100_USD');
+			DELETE FROM signals WHERE instrument IN ('WTICO_USD', 'NAS100_USD'); DELETE FROM instruments WHERE symbol IN ('WTICO_USD', 'NAS100_USD')`, "", 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := atFifteen(t, filepath.Join(t.TempDir(), "fifteen.db"), c.bars)
+			if c.change != "" {
+				exec(t, d, c.change)
+			}
+			checkCounts(t, stored(t, d, ""), c.removed, c.bars, 1)
+			want := stored(t, d, c.removed)
+			began := time.Now()
+			if err := db.MigrateSQLite(ctx, d, migrations.SQLite); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("the migration with %d candles per market took %v", c.bars, time.Since(began))
+			check(t, d, 16, want)
+			checkCounts(t, stored(t, d, ""), c.removed, 0, 0)
+		})
+	}
+
+	t.Run("a failed start, the next one, a second one and a rebuild", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "fifteen.db")
+		d := atFifteen(t, path, 3)
+		before, after := stored(t, d, ""), stored(t, d, both)
+		checkCounts(t, before, both, 3, 1)
+		d.Close()
+
+		failing := migrationsThrough(t, 16).(fstest.MapFS)
+		failing["016_leftover_markets.sql"].Data = append(failing["016_leftover_markets.sql"].Data, "SELECT * FROM missing;"...)
+		d, err := start(t, path, failing)
+		if err == nil || !strings.Contains(err.Error(), "no such table: missing") {
+			t.Fatalf("err = %v, want the one of the added statement", err)
+		}
+		check(t, d, 15, before)
+		for _, files := range []fs.FS{migrations.SQLite, migrations.SQLite, migrationsThrough(t, 16)} {
+			d.Close()
+			if d, err = start(t, path, files); err != nil {
+				t.Fatal(err)
+			}
+			check(t, d, 16, after)
+		}
+	})
 }
 
 func TestSQLiteAlertRulesApplyToADatabaseAtNine(t *testing.T) {
