@@ -111,7 +111,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .login { min-height: 100dvh; display: grid; place-content: center; place-items: center; gap: 16px 32px; padding: 12px 16px; }
 .login-brand { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 18px; font-weight: 700; }
 .login form { width: min(340px, calc(100vw - 32px)); overflow-wrap: anywhere; }
-.login form p { margin: 0; }
+.login form p { margin: 0; } .login form a { display: inline-block; line-height: 40px; } .login form .mono { font-size: inherit; }
 @media (max-height: 500px) and (min-width: 560px) { /* the form alone needs the height of a phone that is held sideways, so two fields share a row */
   .login { grid-auto-flow: column; padding-block: 4px; }
   .login form { width: min(420px, calc(100vw - 260px)); grid-template-columns: 1fr 1fr; align-items: end; } .login form > :is(h1, p, .msg) { grid-column: 1 / -1; } .login form .msg { order: 1; }

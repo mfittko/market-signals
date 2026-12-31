@@ -50,10 +50,11 @@ export function LoginPage({ children }: { children: ReactNode }) {
         <form key="setup" className="card form" aria-labelledby="login-title" onSubmit={submit}>
           <h1 id="login-title" ref={title} tabIndex={-1}>Set up the authenticator</h1>
           <p>On this device: <a href={setup.link}>Open the authenticator</a></p>
-          <p>On another device, enter this key: <b className="mono">{setup.secret.match(/.{4}/g)!.join(' ')}</b></p>
-          <p>Next recovery code: <b className="mono">{setup.recoveryCode.match(/.{4}/g)!.join(' ')}</b><br />Write this code down. Do not take a screenshot.</p>
+          <p>On another device, or when no app opens, enter this key: <b className="mono">{setup.secret.match(/.{4}/g)!.join(' ')}</b></p>
+          <p>Next recovery code: <b className="mono">{setup.recoveryCode.match(/.{4}/g)!.join(' ')}</b><br />It is for a lost phone and replaces the code that you just used. Write this code down. Do not take a screenshot.</p>
+          <p>Enter the code that the app shows now. After a wrong code, enter the next one.</p>
           <label>First code of the authenticator<input ref={code} name="newCode" inputMode="numeric" autoComplete="one-time-code" required /></label>
-          {error && <div className="msg err" role="alert">{error}</div>}
+          {error && <div ref={(el) => el?.scrollIntoView({ block: 'nearest' })} className="msg err" role="alert">{error}</div>}
           <button type="submit" disabled={busy}>Finish the setup</button>
         </form>
       ) : (

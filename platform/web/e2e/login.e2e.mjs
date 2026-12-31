@@ -426,20 +426,23 @@ for (const width of [1440, 390]) {
     await page.goto(base + INSTRUMENT);
     await form(page).waitFor();
     const key = await open();
-    await steps.getByText(/^Next recovery code: .*Write this code down\. Do not take a screenshot\.$/).waitFor();
-    for (const [w, h] of [[width, 900], [390, 844], [844, 340]]) {
-      await page.setViewportSize({ width: w, height: h });
-      const cut = await page.evaluate(() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll('.login, .login *')].flatMap((el) => {
-        const { left, right, top } = el.getBoundingClientRect();
-        return left < 0 || right > innerWidth || top + scrollY < 0 || el.scrollWidth > el.clientWidth + 1 && el.clientWidth ? [el.outerHTML.slice(0, 80)] : [];
-      })]);
-      assert.deepEqual(cut, [w], `${w} by ${h} px: a part is cut off`);
-      for (const part of [field, button]) {
-        await part.scrollIntoViewIfNeeded();
-        const box = await part.boundingBox();
-        assert.ok(box.y >= 0 && box.y + box.height <= h, `${w} by ${h} px: a part cannot be reached`);
+    await steps.getByText(/^Next recovery code: .*lost phone and replaces .*Write this code down\. Do not take a screenshot\.$/).waitFor();
+    const fits = async () => {
+      for (const [w, h] of [[width, 900], [390, 844], [844, 340]]) {
+        await page.setViewportSize({ width: w, height: h });
+        const cut = await page.evaluate(() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll('.login, .login *')].flatMap((el) => {
+          const { left, right, top } = el.getBoundingClientRect();
+          return left < 0 || right > innerWidth || top + scrollY < 0 || el.scrollWidth > el.clientWidth + 1 && el.clientWidth ? [el.outerHTML.slice(0, 80)] : [];
+        })]);
+        assert.deepEqual(cut, [w], `${w} by ${h} px: a part is cut off`);
+        for (const part of [steps.getByRole('link'), field, button]) {
+          await part.scrollIntoViewIfNeeded();
+          const box = await part.boundingBox();
+          assert.ok(box.height >= 40 && box.y >= 0 && box.y + box.height <= h, `${w} by ${h} px: a part is too small or cannot be reached: ${JSON.stringify(box)}`);
+        }
       }
-    }
+    };
+    await fits();
     await page.reload();
     await form(page).waitFor();
     assert.equal(await open(), key, 'the same recovery code shows another key');
@@ -448,6 +451,11 @@ for (const width of [1440, 390]) {
     await button.click();
     await steps.getByRole('alert').getByText(REFUSED, { exact: true }).waitFor();
     assert.ok(await focused(field), 'the first code has no focus after the refusal');
+    for (const part of [field, steps.getByRole('alert')]) {
+      const box = await part.boundingBox();
+      assert.ok(box.y >= 0 && box.y + box.height <= 340, `the refusal or the field is outside the screen: ${JSON.stringify(box)}`);
+    }
+    await fits();
     authenticator = { secret: key.replaceAll(' ', ''), step: 0 };
     await page.keyboard.type(await nextCode());
     await page.keyboard.press('Enter');
