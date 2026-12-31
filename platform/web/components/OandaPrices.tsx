@@ -30,7 +30,7 @@ export function OandaPrices() {
     const read = async () => {
       const n = ++latest;
       const next = await api<Source>('/sources/oanda', { signal: AbortSignal.timeout(15_000) }).catch(() => null);
-      if (n === latest) setSource(next);
+      if (n === latest) setSource(next?.state ? next : null); // api() answers {} for a page of a proxy
     };
     void read();
     const readVisible = () => { if (document.visibilityState === 'visible') void read(); };

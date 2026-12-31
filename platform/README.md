@@ -1262,8 +1262,8 @@ while the tab of the browser is visible, and at once when you return to the tab.
   Alpaca. The pairs of other sources are left out.
 - `unknown` means that no sweep has ended since the start of the program, or that the newest one ended more than 5 minutes
   ago. In the second case, `failing` and `stale` are still those of this old sweep.
-- `fault` means that the newest sweep has an OANDA pair in `failing` or `stale`. Both follow the rules of `feed_unreachable`
-  and `feed_age` in the [candle keeper](#candle-keeper). The keeper tries again by itself.
+- `fault` means that the newest sweep has an OANDA pair in `failing` or `stale`. Both follow the rules for a pair of
+  `feed_unreachable` and `feed_age` in the [candle keeper](#candle-keeper). The keeper tries again by itself.
 
 ### Prices of Alpaca
 

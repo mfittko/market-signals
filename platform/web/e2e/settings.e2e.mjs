@@ -3053,13 +3053,13 @@ const OANDA_WORKS = 'OANDA prices were checked at 14:05. No problem was found.';
 const OANDA_FAILS = 'At 14:05, the program could not load or store prices for WTI M1. It tries again by itself.';
 const OANDA_LOST = 'State unknown. The page tries again every 30 seconds.';
 const IN_UTC = { timezoneId: 'UTC' };
-// The prepared answers of the card "OANDA prices" at 14:07 of its last check: fake.answer, or a failed read without one.
+// The prepared answers of the card "OANDA prices" at 14:07 of its last check: fake.answer, or the failed read fake.lost without one.
 const prepareOanda = async (context, change) => {
-  const fake = { answer: { ...OANDA_OK, ...change }, reads: 0 };
+  const fake = { answer: { ...OANDA_OK, ...change }, lost: { status: 500, json: { error: 'internal error' } }, reads: 0 };
   await context.clock.install({ time: new Date('2026-12-31T14:07:00Z') });
   await context.route('**/api/v1/sources/oanda', (route) => {
     fake.reads++;
-    return route.fulfill(fake.answer ? { json: fake.answer } : { status: 500, json: { error: 'internal error' } });
+    return route.fulfill(fake.answer ? { json: fake.answer } : fake.lost);
   });
   return fake;
 };
@@ -3100,14 +3100,16 @@ await scenario('after a failed read, the card OANDA prices shows no old state', 
   const page = await open('/settings#providers');
   const card = oandaOf(page);
   await shows(card, OANDA_WORKS);
-  fake.answer = undefined;
-  await page.clock.fastForward(31_000);
-  await shows(card, OANDA_LOST);
-  await lacks(card, 'No problem was found');
-  await lacks(card, 'OANDA has');
-  fake.answer = OANDA_OK;
-  await page.clock.fastForward(31_000);
-  await shows(card, OANDA_WORKS);
+  for (const lost of [fake.lost, { contentType: 'text/html', body: '<p>proxy</p>' }]) {
+    Object.assign(fake, { answer: undefined, lost });
+    await page.clock.fastForward(31_000);
+    await shows(card, OANDA_LOST);
+    await lacks(card, 'No problem was found');
+    await lacks(card, 'OANDA has');
+    fake.answer = OANDA_OK;
+    await page.clock.fastForward(31_000);
+    await shows(card, OANDA_WORKS);
+  }
 
   // a hidden tab asks nothing, and the return asks at once
   const turn = (to) => page.evaluate((state) => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state }); document.dispatchEvent(new Event('visibilitychange')); }, to);
@@ -3138,6 +3140,8 @@ await scenario('after a failed read, the card OANDA prices shows no old state', 
   await shows(card, OANDA_LOST);
 }, GO_SETTINGS, IN_UTC);
 
+const ALL_FAIL = ['Brent Oil', 'WTI Oil', 'Natural Gas', 'Gold', 'Silver', 'Platinum', 'S&P 500', 'US Tech 100', 'US Wall St 30', 'Germany 30', 'UK 100', 'Japan 225', 'France 40',
+  'EUR/USD', 'USD/JPY', 'GBP/USD', 'Bitcoin', 'Ethereum'].map((name) => oandaPair(name, name, 'M15'));
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
   await scenario(`the card OANDA prices is readable at a height of ${height} px`, width, async ({ open, context }) => {
     const fake = await prepareOanda(context);
@@ -3149,6 +3153,7 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]
       ['fault', { state: 'fault', failing: [WTI], stale: GOLD }, `${OANDA_FAILS} At 14:05, the prices of Gold M5, Gold H1 were late.`],
       ['unknown', { state: 'unknown', checkedAt: null }, 'OANDA prices were not checked yet.'],
       ['lost', null, OANDA_LOST],
+      ['all-fail', { state: 'fault', failing: ALL_FAIL }, `At 14:05, the program could not load or store prices for ${ALL_FAIL.map((p) => `${p.name} M15`).join(', ')}. It tries again by itself.`],
     ]) {
       fake.answer = change && { ...OANDA_OK, ...change };
       await page.reload();
@@ -3159,7 +3164,11 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]
         await fits(page);
         await page.screenshot({ path: join(OUT, `settings-oanda-${part}-${width}-${colorScheme}.png`) });
       }
-      assert.ok((await card.boundingBox()).height <= height, 'the card is higher than the screen');
+      const cut = await card.evaluate((el) => [el, ...el.querySelectorAll('*')].filter((e) => e.scrollWidth > e.clientWidth || e.scrollHeight > e.clientHeight).map((e) => e.outerHTML));
+      assert.deepEqual(cut, [], 'a text of the card is cut');
+      const box = await card.boundingBox();
+      if (part === 'all-fail') console.log(`     with ${ALL_FAIL.length} failing pairs, the card is ${Math.round(box.height)} px high at ${width} by ${height}`); // its height has no limit
+      else assert.ok(box.height <= height, 'the card is higher than the screen');
     }
   }, GO_SETTINGS, IN_UTC);
 }
