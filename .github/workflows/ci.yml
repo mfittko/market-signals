@@ -210,7 +210,7 @@ jobs:
     # The login test does the same and also starts its own console.
     # The three parts run at the same time, each with its own stack. A new test step must name its part.
     runs-on: ubuntu-latest
-    # the limit leaves room for two stopped tries of the WebKit install
+    # the limit leaves room for the stopped tries of the WebKit install, of 2 min each
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -245,15 +245,40 @@ jobs:
           cache: pnpm
           cache-dependency-path: platform/web/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      # The cache keeps WebKit and its Ubuntu packages, so the install needs no Ubuntu server. It is saved only after the
+      # job passed. The packages fit only the runner image and the Playwright version that they were downloaded for, so
+      # both versions are in the key, and restore-keys must stay out.
+      - name: Name the WebKit cache
+        id: webkit
+        run: echo "key=webkit-${ImageOS:?}-${ImageVersion:?}-$(pnpm exec playwright --version | cut -d' ' -f2)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/webkit-debs/*.deb
+          key: ${{ steps.webkit.outputs.key }}
       # the smoke step launches WebKit without a fallback, so a missing browser fails the job
       - name: Install WebKit
-        # A try takes under a minute; a hang ends after 4 min. timeout runs as root, because a user cannot stop the
+        # Without a cache, or when its packages do not install, Playwright downloads everything, and apt-get keeps the
+        # packages in the folder of the cache. A try usually takes under a minute; a slow or stopped download ends after
+        # 2 min. The next try keeps the complete packages and uses the second mirror of the runner, because apt-get
+        # does not leave a slow mirror on its own. timeout runs as root, because a user cannot stop the
         # apt-get that Playwright starts with sudo, and that apt-get would keep the package lock. A stop can also leave
         # packages half installed and a dpkg that still runs, so the next try waits until dpkg can finish them.
         run: |
+          debs="$HOME/webkit-debs"
+          mkdir -p "$debs/partial"
+          if ls "$debs"/*.deb >/dev/null 2>&1; then
+            sudo timeout 2m apt-get install -y --no-install-recommends "$debs"/*.deb &&
+              pnpm exec playwright install webkit && exit 0
+            echo "the cached packages do not install"
+          fi
+          echo "Dir::Cache::archives \"$debs/\";" | sudo tee /etc/apt/apt.conf.d/99webkit
           for try in 1 2 3; do
-            sudo timeout 4m sudo -u "$(id -un)" env "PATH=$PATH" pnpm exec playwright install --with-deps webkit && exit 0
+            sudo timeout 2m sudo -u "$(id -un)" env "PATH=$PATH" pnpm exec playwright install --with-deps webkit && exit 0
             echo "try $try of 3 failed"
+            # the first line names the mirror that was too slow; without the file, the next try still runs
+            [ "$try" = 1 ] && sudo sed -i 1d /etc/apt/apt-mirrors.txt || true
             sudo timeout 30s sh -c 'until dpkg --configure -a; do sleep 2; done' || true
           done
           exit 1
