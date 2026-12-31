@@ -389,9 +389,14 @@ has no effect. The command that copied `data/settings.json` into the store exist
   older store, is not returned and changes nothing.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill, news triage and the suggested questions goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, from the keys `OPENAI_*`, `provider`, `models` and
-  `model`), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but
-  the filter selects its own primary and fallback from `provider` and `llmFallbackProvider`
-  ([provider table](../docs/job-owners.md#alerts)). The control plane reads the store directly. The worker
+  `model`), so a store change applies on the next call. The OpenAI calls of the alert filter also use this kind of
+  gateway, but the filter selects its own primary and fallback from `filterModel`, `provider` and `llmFallbackProvider`
+  ([provider table](../docs/job-owners.md#alerts)). `filterModel` is an object with `provider` (`openai` or
+  `claude-code`) and `model`. The card "Model of the alert filter" under **Settings → Models** sets it, and no other
+  model call reads it. Without it, the filter uses the model of the card "Chat and model". In both cases,
+  `llmFallbackProvider` is the second provider after the first provider of the filter. It keeps its own model from
+  `models`, and has no effect when both providers are the same.
+  [Write preconditions](docs/write-preconditions.md#settings-route) lists the refused choices. The control plane reads the store directly. The worker
   reads `GET /api/v1/runtime/llm-config`, which needs the worker token, answers 404 to a non-loopback peer or a
   proxied request, sends `Cache-Control: no-store` and returns only `configured`, `baseUrl`, `apiKey`, `model`
   and `capReached`. The console proxy does not forward `/api/v1/runtime/`. `MS_LLM_MAX_TOKENS` stays an environment
@@ -409,7 +414,8 @@ has no effect. The command that copied `data/settings.json` into the store exist
   the current UTC day reaches `llmDailyCapUsd`, the api refuses a paid clip with HTTP 429 before any request. A local
   transcription writes no row and has no limit.
 - Deadline and breaker: each call has a 120 s deadline; an earlier caller deadline wins. Each provider endpoint
-  has an in-memory circuit breaker. It opens after 5 consecutive counted failures (transport error, deadline
+  has an in-memory circuit breaker. The alert filter and the console chat each have breakers of their own, so failed
+  calls of a bot do not stop the filter, and failed calls of the filter do not stop a bot. A breaker opens after 5 consecutive counted failures (transport error, deadline
   expiry, HTTP 429, HTTP 5xx; other 4xx answers, an unparsable reply and caller cancellation do not count). An
   open breaker fails calls at once for 60 s, then admits one probe: a successful probe closes it, a failed one
   reopens it for 60 s. A failed call returns `*runtime.ModelError` with the reason `not_configured`, `timeout`,
@@ -419,7 +425,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   once, makes no model call, and keeps passing them through for 5 minutes.
 - Spend ledger: the gateway records every call that got an HTTP 200 answer, or that timed out or was cancelled by
   its caller after its request was sent and before any status arrived, as one `model_spend` row, priced from the
-  settings key `llmModelPrices` (default: an assumed price table for `gpt-5.4-mini` and `glm-5`). A non-200
+  settings key `llmModelPrices` (default: an assumed price table for `gpt-5.4-mini` and `glm-5`). A model without
+  a price there, for example a new model of the alert filter, counts with the highest prices of the table. Store its
+  price when it costs more, else the daily limit stops it too late. A non-200
   answer writes no row, and neither does a call cancelled before its request was sent. A reply without usage, a
   reply with empty or all-zero usage, a 200 reply whose body cannot be read, a 200 reply that does not parse or
   has no choices, or a call that timed out or was cancelled after its request was sent, is recorded as estimated
@@ -1663,7 +1671,8 @@ trade belongs to the version in the snapshot of the bot decision that opened it.
 unlinked trade stays unattributed. The select `Instrument and timeframe` picks the instrument and timeframe of the
 cards below it, and the page address keeps the choice. These cards are `Baselines`, `Bot decisions`,
 `Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
-show Go proposals alongside halts and resets.
+show Go proposals alongside halts and resets. When the ledger refused a decision, its entry shows the stored reason
+after `Not carried out:`, for example `max 3 concurrent positions`.
 
 The card `Agents against the paper bots` shows how each agent compares with the paper bot and which threshold it does
 not meet. It covers all instruments and compares technical behavior only. `GET /api/v1/evaluation/shadow` computes it on

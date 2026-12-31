@@ -47,6 +47,11 @@ try {
       assert.ok(full.includes(value), value);
     }
     assert.equal(full.match(/Confirmed breakout/g)?.length, 1);
+    // Only the refused decision shows a reason, between its head and its reasoning.
+    await show({ ...report, audit: [{ ...report.audit[0], id: 9, skip: 'max 3 concurrent positions' }, report.audit[0]] });
+    const [refused, booked] = await page.locator('main ol.news > li').allInnerTexts();
+    assert.match(refused, /^Proposal · open long · .*\nWTICO\/USD M5 · flip · Trend v3\nNot carried out: max 3 concurrent positions\nConfirmed breakout$/);
+    assert.match(booked, /^Proposal · open long · .*\nWTICO\/USD M5 · flip · Trend v3\nConfirmed breakout$/);
     const proposals = await show({ ...report, scoreboard: [], stale: false, gateDisagreement: null,
       audit: [{ ...report.audit[0], reason: 'Journal note' }] });
     assert.match(proposals, /Journal note/);

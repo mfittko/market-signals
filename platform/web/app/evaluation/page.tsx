@@ -172,6 +172,7 @@ function PairCards({ report, pair }: { report: Evaluation; pair: string }) {
               <strong>{entry.action === 'decision' ? `Proposal · ${entry.decision?.action ?? '—'} ${entry.decision?.side ?? ''}` : entry.action}</strong>
               {' · '}<time dateTime={entry.at}>{when(entry.at)}</time>
               {entry.action === 'decision' && <div className="muted">{entry.instrument} {entry.granularity} · {entry.event ?? '—'} · {strategy(entry)}</div>}
+              {entry.skip && <div>Not carried out: {entry.skip}</div>}
               {entry.reason && entry.reason !== entry.decision?.reasoning && <div>{entry.reason}</div>}
               {entry.decision?.reasoning && <div>{entry.decision.reasoning}</div>}
             </li>

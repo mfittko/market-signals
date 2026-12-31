@@ -87,6 +87,17 @@ func (e PositionError) Error() string {
 	return "an open paper position needs its pair in the watcher list until it closes: " + strings.Join(e.Pairs, ", ")
 }
 
+// FilterModelError refuses a choice for the alert filter that cannot work. Its text names the recovery.
+type FilterModelError string
+
+func (e FilterModelError) Error() string { return string(e) }
+
+const (
+	FilterNeedsKey     FilterModelError = `No API key is stored for the alert filter. Select openai or openai-compatible under "Chat and model" and save its key first.`
+	FilterUsesKey      FilterModelError = `The alert filter uses this API key. Set the alert filter to "Same as Chat and model" first, then repeat the save.`
+	FilterNeedsProgram FilterModelError = "The platform found no usable Claude Code program at its start. Choose another model for the alert filter, or install the program and restart the platform."
+)
+
 // HeldPairs lists the pairs of removed that an open Go paper position needs. The Go bot settles a position only
 // for a watched pair. A position without a timeframe needs every watched pair of its instrument.
 func HeldPairs(ctx context.Context, q querier, removed []string) ([]string, error) {
@@ -383,6 +394,14 @@ func WriteTx(ctx context.Context, tx *sql.Tx, o Origin, patch map[string]any, ba
 		}
 		if len(held) > 0 {
 			return fail(UseError{held})
+		}
+	}
+	if own, _ := next[FilterModel].(map[string]any); own["provider"] == "openai" && Cleared("OPENAI_API_KEY", next["OPENAI_API_KEY"]) {
+		if slices.Contains(changed, FilterModel) {
+			return fail(FilterNeedsKey)
+		}
+		if slices.Contains(changed, "OPENAI_API_KEY") {
+			return fail(FilterUsesKey)
 		}
 	}
 	keys, err := json.Marshal(changed)

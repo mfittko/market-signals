@@ -78,6 +78,16 @@ A write that newly watches a market of a [price source](../README.md#price-sourc
 
 A write that adds an instrument in use to `oandaHidden` answers `409` with `prices_in_use` and stores nothing. The body lists each use in `uses` with `symbol`, `use` and `recovery`, the step that ends the use. [Hidden instruments](../README.md#hidden-instruments) names all uses. The store checks the uses inside the write transaction and after the other changes of the same write, so one write can stop watching a pair and hide its instrument. Only a newly hidden instrument is checked. An instrument of the stored list that gets a use is shown again, and no write is refused for it. The box "OANDA prices" sends the loaded `oandaHidden` with one changed symbol and the loaded `baseRevision`.
 
+`filterModel` gives the alert filter its own model: an object with exactly the fields `provider` (`openai` or `claude-code`) and `model`, or `null` to remove it. A missing, `null` or blank field, another field or another provider answers `400` with `invalid_setting`. A choice that cannot work answers `409` with `filter_model_unusable` and stores nothing. The text of the answer names the recovery:
+
+| Case | Recovery |
+|---|---|
+| The write sets `openai`, and no `OPENAI_API_KEY` is stored after it. | Store the key first, or in the same write. |
+| The write removes `OPENAI_API_KEY`, and the stored choice is `openai`. | Remove `filterModel` first, or in the same write. |
+| The write sets `claude-code`, and the api found no `claude` program at its start, or `claudeBin` names another one. | Choose another model, or install the program and restart the api. |
+
+The api checks the values first, then the base revision, and then whether the choice can work. A write that changes only `provider` or `OPENAI_BASE_URL` is not refused for the filter. The console card **Model of the alert filter** sends `filterModel` with the loaded `baseRevision`.
+
 The operator route `PUT /api/v1/operator/bot-model-calls` takes no base revision. A change through it still raises the revision, so a console tab that loaded settings before it gets `409` on its next save. The tab that changes the paid decisions on the **Paper bots** card does not read the settings again. When the answer reports a change and its revision is the held revision plus 1, the tab takes this revision, so its next save works. In every other case, also after a lost answer, the tab keeps its old revision, and its next save gets `409` when the current revision differs.
 
 The operator routes `PUT` and `DELETE /api/v1/operator/alpaca/key` connect and disconnect the [Alpaca test account](../README.md#alpaca-test-account). They also take no base revision, and each change is one revision. The tab that sends the change takes the new revision by the same rule. `PUT` has an own precondition: while an account is connected, it answers `409` with `alpaca_connected` and stores nothing. The write transaction checks this again, so two tabs cannot replace each other's account.

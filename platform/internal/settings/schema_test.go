@@ -122,6 +122,14 @@ func TestCheck(t *testing.T) {
 		{FromAPI, "llmModelPrices", map[string]any{"m": map[string]any{"inputPerMTok": float64(1), "outputPerMTok": float64(1), "x": float64(1)}}, "unknown key x"},
 		{FromAPI, "llmModelPrices", map[string]any{"m": map[string]any{"inputPerMTok": float64(-1), "outputPerMTok": float64(1)}}, "inputPerMTok must be a number >= 0"},
 		{FromAPI, "llmModelPrices", map[string]any{"m": map[string]any{"inputPerMTok": float64(1), "outputPerMTok": "1"}}, "outputPerMTok must be a number >= 0"},
+		// the own model of the alert filter
+		{FromAPI, FilterModel, map[string]any{"provider": "openai", "model": "gpt-x"}, ""},
+		{FromAPI, FilterModel, map[string]any{"provider": "claude-code", "model": "sonnet"}, ""},
+		{FromAPI, FilterModel, nil, ""},
+		{FromAPI, FilterModel, "gpt-x", "must be an object"},
+		{FromAPI, FilterModel, map[string]any{"provider": "openai", "model": "/bin/sh"}, "path is not accepted"},
+		{FromAPI, FilterModel, map[string]any{}, "needs a provider and a model name"},
+		{FromAPI, FilterModel, map[string]any{"provider": "openai", "model": nil}, "needs a provider and a model name"},
 		// cleared values delete and need no type
 		{FromAPI, "port", "", ""},
 		{FromAPI, "OPENAI_API_KEY", "  ", ""},

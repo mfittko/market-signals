@@ -75,6 +75,7 @@ export const evaluationSchema = z.object({
   axisExpectancy: z.record(z.string(), z.record(z.string(), z.object({ signals: count, expectancyPct: metric }))).nullable(),
   audit: z.array(attribution.extend({
     id: z.int(), at: z.iso.datetime(), action: z.string(), reason: z.string().nullable(), decision: decisionSchema.nullable(),
+    skip: z.string().optional(), // why the ledger refused this decision
     instrument: z.string().nullable(), granularity: z.string().nullable(), event: z.string().nullable(),
   })),
 });

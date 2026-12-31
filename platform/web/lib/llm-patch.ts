@@ -9,6 +9,22 @@ type Models = Record<string, string>;
 export const withFlatModel = (models: Models, active?: string, flat?: string): Models =>
   flat && active && active !== 'none' && !models[active] ? { ...models, [active]: flat } : models;
 
+export type StoredModel = {
+  provider?: string; model?: string; models?: Models; OPENAI_BASE_URL?: string; OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: string;
+  [key: string]: unknown;
+};
+// What the alert filter uses while it has no model of its own.
+export function sharedFilterModel(s: StoredModel): string {
+  const provider = activeProvider(s);
+  const model = withFlatModel(s.models ?? {}, provider, s.model)[provider]?.trim();
+  if (provider === 'none') return 'The filter is off, and alerts go out unfiltered.';
+  if (provider === 'claude-code') return `The filter uses claude-code with ${model ? `the model ${model}` : 'its default model'}.`;
+  if (provider !== 'openai' && provider !== 'openai-compatible') return `The provider ${provider} is not supported, so every call of the filter to it fails.`;
+  if (!s.OPENAI_API_KEY) return `No API key is stored, so every call of the filter to ${provider} fails.`;
+  if (provider === 'openai-compatible' && !(model && s.OPENAI_BASE_URL?.trim())) return 'No model or no base URL is stored, so every call of the filter to openai-compatible fails.';
+  return `The filter uses ${provider} with the model ${model || 'gpt-5.4-mini'}.`;
+}
+
 // The patch the Chat and model card saves. A cleared model or token limit is sent as null, which removes the stored value.
 // When the model or the provider changes, a flat model moves into models and is cleared, so neither change brings it back.
 export function llmPatch(i: {
