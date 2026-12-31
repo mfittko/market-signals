@@ -196,7 +196,7 @@ func TestWriteTxBelongsToTheTransactionOfTheCaller(t *testing.T) {
 	for _, tc := range []struct {
 		patch map[string]any
 		want  error
-	}{{map[string]any{"mutedPairs": "WTICO/USD|M5"}, nil}, {enable, settings.PairError{Pairs: []string{"XAU/USD|H1"}}}, {map[string]any{"port": "x"}, settings.ErrInvalid}} {
+	}{{map[string]any{"mutedPairs": "WTICO/USD|M5"}, nil}, {map[string]any{"oandaHidden": []any{"XAU/USD"}}, nil}, {enable, settings.PairError{Pairs: []string{"XAU/USD|H1"}}}, {map[string]any{"port": "x"}, settings.ErrInvalid}} {
 		var got error
 		if err := db.Write(ctx, pool, func(tx *sql.Tx) error {
 			_, _, got = settings.WriteTx(ctx, tx, settings.FromAPI, tc.patch, nil)
@@ -489,6 +489,132 @@ func TestAnUnreadableLedgerRefusesOnlyARemoval(t *testing.T) {
 	}
 	if err := write("WTICO/USD|M5,XAU/USD|H1,BTC/USD|M5"); err != nil {
 		t.Fatalf("an addition needs no position check: %v", err)
+	}
+}
+
+func TestAnInstrumentInUseCannotBeHidden(t *testing.T) {
+	const (
+		gold   = "XAU/USD"
+		wait   = "Wait until its stop or target closes it."
+		botOff = "Switch the bot off, then stop watching the pair."
+		rule   = `INSERT INTO alert_rules (version,instrument,timeframe,conditions,cooldown_bars,mode,muted,evaluated_to,expires_at)
+			VALUES (1,'XAU/USD','M15','[]',5,'once',1,'2026-01-01T00:00:00.000000Z',`
+		agent = `INSERT INTO agents (id,name,instrument,granularity,allowed_tools,runtime,enabled) VALUES ('a','Trend','XAU/USD','H1','[]',`
+	)
+	watch := func(pairs string) map[string]any { return map[string]any{"watchers": "WTICO/USD|M5," + pairs} }
+	bot := func(pairs string, block map[string]any) map[string]any {
+		vals := watch(pairs)
+		vals["bot"] = block
+		return vals
+	}
+	one := func(on bool) map[string]any {
+		return map[string]any{"bots": map[string]any{"XAU/USD|M5": map[string]any{"enabled": on}}}
+	}
+	paper := func(gran string) func(*testing.T, *sql.DB) {
+		return func(t *testing.T, d *sql.DB) { openPosition(t, d, "open", gold, gran) }
+	}
+	stmt := func(stmts ...string) func(*testing.T, *sql.DB) {
+		return func(t *testing.T, d *sql.DB) {
+			for _, s := range stmts {
+				if _, err := d.Exec(s); err != nil {
+					t.Fatal(err, s)
+				}
+			}
+		}
+	}
+	position := []string{agent + `'llm',0)`, `INSERT INTO sessions (agent_id) VALUES ('a')`,
+		`INSERT INTO snapshots (idem_key,instrument,granularity,event,source,payload,digest) VALUES ('s','XAU/USD','H1','flip','engine','{}','d')`,
+		`INSERT INTO runs (agent_id,session_id,snapshot_id,trigger) VALUES ('a',(SELECT id FROM sessions),1,'flip')`,
+		`INSERT INTO shadow_positions (agent_id,run_id,instrument,granularity,side,notional,entry_price,entry_time,initial_stop,stop)
+			VALUES ('a',1,'XAU/USD','H1','long',100,1.5,'2026-01-01T09:00:00.000000Z',1,1)`}
+	for name, tc := range map[string]struct {
+		seed map[string]any
+		add  func(*testing.T, *sql.DB)
+		want [][2]string // empty means that the instrument can be hidden
+	}{
+		"a paper position":                     {watch(""), paper("M5"), [][2]string{{"Open paper position M5", wait}}},
+		"a paper position without a timeframe": {watch(""), paper(""), [][2]string{{"Open paper position", wait}}},
+		"an agent position":                    {watch(""), stmt(position...), [][2]string{{"Open agent position H1", wait}}},
+		"a closed agent position":              {watch(""), stmt(append(slices.Clone(position), `UPDATE shadow_positions SET status='closed'`)...), nil},
+		"a bot":                                {bot("XAU/USD|M5", one(true)), nil, [][2]string{{"Paper bot M5", botOff}, {"Watched pair M5", "Stop watching the pair."}}},
+		"a bot that is off":                    {bot("", one(false)), nil, nil},
+		"a flat bot of every watched pair":     {bot("XAU/USD|H1", map[string]any{"enabled": true}), nil, [][2]string{{"Paper bot H1", botOff}, {"Watched pair H1", "Stop watching the pair."}}},
+		"a flat bot that names the pair":       {bot("", map[string]any{"enabled": true, "watchers": "XAU/USD|H1"}), nil, [][2]string{{"Paper bot H1", botOff}}},
+		"a flat bot that is off":               {bot("", map[string]any{"enabled": false, "watchers": "XAU/USD|H1"}), nil, nil},
+		"two watched pairs":                    {watch("XAU/USD|M5,XAU/USD|H1"), nil, [][2]string{{"Watched pair H1", "Stop watching the pair."}, {"Watched pair M5", "Stop watching the pair."}}},
+		"the default pair":                     {map[string]any{"instrument": gold, "granularity": "H1"}, nil, [][2]string{{"Default pair H1", "Watch another pair first."}}},
+		"a default pair that is not used":      {map[string]any{"instrument": gold, "watchers": "WTICO/USD|M5"}, nil, nil},
+		"a muted alert rule":                   {watch(""), stmt(rule + `'2099-01-01T00:00:00.000000Z')`), [][2]string{{"Alert rule M15", "Delete the rule or wait until it expires."}}},
+		"an expired alert rule":                {watch(""), stmt(rule + `'2026-01-01T00:00:00.000000Z')`), nil},
+		"an agent":                             {watch(""), stmt(agent + `'llm',1)`), [][2]string{{"Agent Trend", "Switch the agent off."}}},
+		"an agent that is off":                 {watch(""), stmt(agent + `'llm',0)`), nil},
+		"a mock agent, which no page shows":    {watch(""), stmt(agent + `'mock',1)`), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, d := t.Context(), testutil.DB(t)
+			testutil.StoreSettings(t, d, tc.seed)
+			if tc.add != nil {
+				tc.add(t, d)
+			}
+			before := load(t, d)
+			_, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"port": float64(9000), "oandaHidden": []any{gold}}, nil)
+			if len(tc.want) == 0 {
+				if hidden, herr := settings.Hidden(ctx, d, load(t, d).Values); err != nil || herr != nil || !slices.Equal(hidden, []string{gold}) {
+					t.Fatalf("hidden %v, %v, %v", hidden, err, herr)
+				}
+				return
+			}
+			var want []settings.Use
+			for _, u := range tc.want {
+				want = append(want, settings.Use{Symbol: gold, Use: u[0], Recovery: u[1]})
+			}
+			var used settings.UseError
+			if !errors.As(err, &used) || !slices.Equal(used.Uses, want) || !strings.Contains(err.Error(), tc.want[0][0]+": "+tc.want[0][1]) {
+				t.Fatalf("got %v, want %v", err, want)
+			}
+			if after := load(t, d); !reflect.DeepEqual(after, before) {
+				t.Fatalf("a refused write changed the store: %+v, was %+v", after, before)
+			}
+		})
+	}
+}
+
+func TestOnlyANewlyHiddenInstrumentIsRefused(t *testing.T) {
+	ctx, d := t.Context(), testutil.DB(t)
+	bots := func(h1 bool) map[string]any {
+		return map[string]any{"bots": map[string]any{"XAU/USD|M5": map[string]any{"enabled": true}, "XAU/USD|H1": map[string]any{"enabled": h1}}}
+	}
+	testutil.StoreSettings(t, d, map[string]any{"watchers": "WTICO/USD|M5,XAU/USD|M5,XAU/USD|H1", "bot": bots(true), "oandaHidden": []any{"XAU/USD"}})
+	for _, tc := range []struct {
+		name    string
+		patch   map[string]any
+		refused bool
+		hidden  []string // after the write
+	}{
+		{"one of two bots is switched off", map[string]any{"bot": bots(false)}, false, nil},
+		{"another instrument is hidden", map[string]any{"oandaHidden": []any{"XAU/USD", "BTC/USD"}}, false, []string{"BTC/USD"}},
+		{"another instrument in use is hidden", map[string]any{"oandaHidden": []any{"XAU/USD", "WTICO/USD"}}, true, []string{"BTC/USD"}},
+		{"an instrument is hidden and watched in one write", map[string]any{"oandaHidden": []any{"EUR/USD"}, "watchers": "EUR/USD|M5,XAU/USD|M5,XAU/USD|H1"}, true, []string{"BTC/USD"}},
+		{"the last use ends", map[string]any{"bot": nil, "watchers": "WTICO/USD|M5"}, false, []string{"XAU/USD", "BTC/USD"}},
+		{"an instrument loses its use in the same write", map[string]any{"watchers": "EUR/USD|M5", "oandaHidden": []any{"WTICO/USD"}}, false, []string{"WTICO/USD"}},
+		{"all are shown", map[string]any{"oandaHidden": []any{}}, false, nil},
+	} {
+		_, _, err := settings.Write(ctx, d, settings.FromAPI, tc.patch, nil)
+		if used := (settings.UseError{}); errors.As(err, &used) != tc.refused || !tc.refused && err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if hidden, err := settings.Hidden(ctx, d, load(t, d).Values); err != nil || !slices.Equal(hidden, tc.hidden) {
+			t.Fatalf("%s: hidden %v, want %v, %v", tc.name, hidden, tc.hidden, err)
+		}
+	}
+}
+
+// Without a store, each query would panic.
+func TestWithoutAUsableHiddenListNothingIsHiddenAndNothingIsRead(t *testing.T) {
+	for _, stored := range []any{nil, "XAU/USD", true, map[string]any{"XAU/USD": true}, []any{}, []any{"XAU/USD", float64(5)}, []any{"ALP/SPY"}} {
+		if hidden, err := settings.Hidden(t.Context(), nil, map[string]any{"oandaHidden": stored}); err != nil || len(hidden) > 0 {
+			t.Errorf("%v: hidden %v, %v", stored, hidden, err)
+		}
 	}
 }
 
