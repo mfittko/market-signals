@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -78,14 +81,14 @@ func (*AlpacaSource) Info() SourceInfo {
 func (*AlpacaSource) Delay(string) (time.Duration, bool) { return 0, true }
 
 func (s *AlpacaSource) Bars(ctx context.Context, in Instrument, granularity string, _ int, from time.Time) ([]Candle, error) {
-	c, err := s.call(ctx, fmt.Sprint("bars ", in.ProviderSymbol, " ", granularity, " ", from.Unix()), func(ctx context.Context, c *alpacaCall) {
+	c, err := s.call(ctx, fmt.Sprint("bars ", in.ProviderSymbol, " ", granularity, " ", from.Unix()), in.ProviderSymbol, func(ctx context.Context, c *alpacaCall) {
 		c.bars, c.err = s.client.Bars(ctx, alpacaFeed, in.ProviderSymbol, granularity, from, time.Now())
 	})
 	return c.bars, err
 }
 
 func (s *AlpacaSource) Quote(ctx context.Context, in Instrument) (Price, error) {
-	c, err := s.call(ctx, "price "+in.ProviderSymbol, func(ctx context.Context, c *alpacaCall) {
+	c, err := s.call(ctx, "price "+in.ProviderSymbol, in.ProviderSymbol, func(ctx context.Context, c *alpacaCall) {
 		c.price, c.err = s.client.Price(ctx, alpacaFeed, in.ProviderSymbol)
 	})
 	if err != nil {
@@ -98,10 +101,10 @@ func (s *AlpacaSource) Quote(ctx context.Context, in Instrument) (Price, error) 
 	return p, nil
 }
 
-// call joins the running call with this name and key, or starts one. The call runs apart from ctx until the time limit of
-// the client: the client starts its pause for a hanging service only when no caller ends the request. The caller itself
-// returns with ctx.
-func (s *AlpacaSource) call(ctx context.Context, name string, run func(context.Context, *alpacaCall)) (alpacaCall, error) {
+// call joins the running call of ticker with this name and key, or starts one. The call runs apart from ctx until the
+// time limit of the client: the client starts its pause for a hanging service only when no caller ends the request. The
+// caller itself returns with ctx.
+func (s *AlpacaSource) call(ctx context.Context, name, ticker string, run func(context.Context, *alpacaCall)) (alpacaCall, error) {
 	id, secret, err := s.keys(ctx)
 	if err != nil {
 		return alpacaCall{}, err
@@ -122,7 +125,7 @@ func (s *AlpacaSource) call(ctx context.Context, name string, run func(context.C
 			s.mu.Lock()
 			delete(s.running, alpacaCallID{key, name})
 			if key == (alpacaKey{id, secret}) { // else the client may have sent the call with another key
-				s.note(key, c.err, start)
+				s.note(key, ticker, c.err, start)
 			}
 			s.mu.Unlock()
 			close(c.done)
@@ -141,11 +144,20 @@ func (s *AlpacaSource) call(ctx context.Context, name string, run func(context.C
 }
 
 // note keeps the result of a call that began at start. The caller holds mu. A stored fault that a pause gave again is
-// no new result, except the request limit, which holds for every request.
-func (s *AlpacaSource) note(key alpacaKey, err error, start time.Time) {
+// no new result while there is one, except the request limit, which holds for every request. A fault of one ticker says
+// nothing about the source, unless it is SPY: it only ends a good result, and the next State asks SPY.
+func (s *AlpacaSource) note(key alpacaKey, ticker string, err error, start time.Time) {
 	fault, _ := errors.AsType[AlpacaError](err)
-	if err != nil && fault.Reason != alpacaLimitReached && fault.RetryAt.Before(start.Add(alpacaPause)) {
-		return
+	if err != nil && fault.Reason != alpacaLimitReached {
+		if s.last.key == key && fault.RetryAt.Before(start.Add(alpacaPause)) {
+			return
+		}
+		if ticker != "SPY" && fault.Reason != alpacaTimedOut && fault.Reason != alpacaUnreachable {
+			if s.last.fault.Reason == "" {
+				s.last = alpacaResult{}
+			}
+			return
+		}
 	}
 	since := time.Now()
 	if s.last.key == key && s.last.fault.Reason == fault.Reason {
@@ -209,12 +221,69 @@ func (f *Feeds) Alpaca() *AlpacaSource {
 	return a
 }
 
+// alpacaMarkets is the highest number of added markets beside the first funds. Each market needs up to 7 requests per
+// minute, 6 prices and a window in M1, so 20 markets stay below the 200 requests of the free plan.
+const alpacaMarkets = 16
+
+var (
+	ErrSymbolTaken = errors.New("The symbol of this ticker belongs to the market")
+	ErrMarketLimit = fmt.Errorf("%d markets are added already, which is the limit. Remove one of them first.", alpacaMarkets)
+)
+
+// AlpacaMarketExists reports whether the market of ticker is stored. For another one it returns ErrSymbolTaken or
+// ErrMarketLimit when it cannot be added. q is the database or a transaction.
+func AlpacaMarketExists(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, ticker string) (bool, error) {
+	var owner string
+	switch err := q.QueryRowContext(ctx, `SELECT COALESCE(provider_symbol, symbol) FROM instruments WHERE symbol=$1`, NewSymbol(SourceAlpaca, ticker)).Scan(&owner); {
+	case err == nil && owner == ticker:
+		return true, nil
+	case err == nil:
+		return false, fmt.Errorf("%w %s. Remove that market first.", ErrSymbolTaken, owner)
+	case !errors.Is(err, sql.ErrNoRows):
+		return false, err
+	case slices.Contains(alpacaTickers, ticker):
+		return false, nil
+	}
+	var added int
+	err := q.QueryRowContext(ctx, `SELECT count(*) FROM instruments WHERE source=$1 AND provider_symbol NOT IN ('`+strings.Join(alpacaTickers, "','")+`')`, SourceAlpaca).Scan(&added)
+	if err == nil && added >= alpacaMarkets {
+		err = ErrMarketLimit
+	}
+	return false, err
+}
+
+var fundWord = regexp.MustCompile(`(?i)\b(ETF|ETN|Fund)\b`)
+
+// AddAlpacaMarket stores the market of a ticker that Alpaca confirmed. A market that exists stays as it is.
+func AddAlpacaMarket(ctx context.Context, tx *sql.Tx, ticker, name string) error {
+	if exists, err := AlpacaMarketExists(ctx, tx, ticker); exists || err != nil {
+		return err
+	}
+	kind := "stock"
+	if slices.Contains(alpacaTickers, ticker) || fundWord.MatchString(name) {
+		kind = "etf"
+	}
+	return addAlpaca(ctx, tx, ticker, name, kind)
+}
+
+func addAlpaca(ctx context.Context, tx *sql.Tx, ticker, name, kind string) error {
+	return AddInstrument(ctx, tx, Instrument{Symbol: NewSymbol(SourceAlpaca, ticker), Name: name + " (" + ticker + ", Alpaca, one exchange)",
+		Market: kindMarkets[kind], Source: SourceAlpaca, ProviderSymbol: ticker, Kind: kind})
+}
+
+// RemoveAlpacaMarket deletes the market of ticker, which has no bars, signals or agents.
+func RemoveAlpacaMarket(ctx context.Context, tx *sql.Tx, ticker string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM instruments WHERE source=$1 AND provider_symbol=$2`, SourceAlpaca, ticker)
+	return err
+}
+
 // AddAlpacaFunds stores the first funds of the source of one exchange. A fund that exists stays as it is.
 func AddAlpacaFunds(ctx context.Context, tx *sql.Tx) error {
 	names := map[string]string{"SPY": "S&P 500 fund", "QQQ": "Nasdaq 100 fund", "GLD": "Gold fund", "USO": "Oil fund"}
 	for _, ticker := range alpacaTickers {
-		if err := AddInstrument(ctx, tx, Instrument{Symbol: NewSymbol(SourceAlpaca, ticker), Name: names[ticker] + " (" + ticker + ", Alpaca, one exchange)",
-			Market: kindMarkets["etf"], Source: SourceAlpaca, ProviderSymbol: ticker, Kind: "etf"}); err != nil {
+		if err := addAlpaca(ctx, tx, ticker, names[ticker], "etf"); err != nil {
 			return err
 		}
 	}

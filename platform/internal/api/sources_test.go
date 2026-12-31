@@ -86,8 +86,10 @@ func (s *dataService) answer(status int) {
 	s.status = status
 }
 
+func dataSourceKey(context.Context) (string, string, error) { return dataKeyID, dataSecret, nil }
+
 func dataSource(s *dataService) *marketdata.AlpacaSource {
-	return marketdata.NewAlpacaSource(func(context.Context) (string, string, error) { return dataKeyID, dataSecret, nil }, s, slog.New(slog.DiscardHandler))
+	return marketdata.NewAlpacaSource(dataSourceKey, s, slog.New(slog.DiscardHandler))
 }
 
 func hideMarks(t *testing.T, what, text string) {

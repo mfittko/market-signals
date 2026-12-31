@@ -137,6 +137,65 @@ func TestReadAccountAcceptsNoOtherAnswer(t *testing.T) {
 	}
 }
 
+func TestReadAssetAcceptsOnlyAnActiveStockOrFund(t *testing.T) {
+	const apple = `{"id":"` + accountID + `","class":"us_equity","exchange":"NASDAQ","symbol":"AAPL","name":"Apple Inc. Common Stock","status":"active"}`
+	with := func(old, new string) string { return strings.Replace(apple, old, new, 1) }
+	long := strings.Repeat("ä", 120)
+	for name, c := range map[string]struct {
+		status int
+		body   string
+		want   error
+		stored string // the name of an accepted asset
+	}{
+		"accepted":                 {200, apple, nil, "Apple Inc. Common Stock"},
+		"121 characters":           {200, with("Apple Inc. Common Stock", long+"b"), nil, long},
+		"spaces around the name":   {200, with("Apple Inc. Common Stock", " Apple "), nil, "Apple"},
+		"unknown":                  {404, `{"code":40410000,"message":"asset not found for AAPL"}`, ErrUnknownTicker, ""},
+		"unknown without a body":   {404, ``, ErrUnknownTicker, ""},
+		"inactive":                 {200, with(`"active"`, `"inactive"`), ErrNotSupported, ""},
+		"a coin":                   {200, with("us_equity", "crypto"), ErrNotSupported, ""},
+		"over the counter":         {200, with("NASDAQ", "OTC"), ErrNotSupported, ""},
+		"exchange with a sign":     {200, with("NASDAQ", "NAS DAQ"), ErrUnreachable, ""},
+		"no exchange":              {200, with("NASDAQ", ""), ErrUnreachable, ""},
+		"21 letters":               {200, with("NASDAQ", strings.Repeat("A", 21)), ErrUnreachable, ""},
+		"another symbol":           {200, with(`"AAPL"`, `"AAPB"`), ErrUnreachable, ""},
+		"no class":                 {200, with("us_equity", ""), ErrUnreachable, ""},
+		"no status":                {200, with(`"active"`, `null`), ErrUnreachable, ""},
+		"empty name":               {200, with("Apple Inc. Common Stock", ""), ErrUnreachable, ""},
+		"name of spaces":           {200, with("Apple Inc. Common Stock", "  "), ErrUnreachable, ""},
+		"name with a control sign": {200, with("Apple Inc.", `Apple\u0007`), ErrUnreachable, ""},
+		"name that ends a line":    {200, with("Common Stock", `Common Stock\n`), ErrUnreachable, ""},
+		"name with the key":        {200, with("Apple", key.Secret), ErrUnreachable, ""},
+		"broken JSON":              {200, `{"symbol":`, ErrUnreachable, ""},
+		"above 64 KB":              {200, apple + strings.Repeat(" ", 64<<10), ErrUnreachable, ""},
+		"401":                      {401, apple, ErrKeyRefused, ""}, "403": {403, apple, ErrKeyRefused, ""}, "429": {429, apple, ErrTooManyRequests, ""}, "500": {500, apple, ErrUnreachable, ""},
+	} {
+		got, err := ReadAsset(t.Context(), key, network(func(*http.Request) (*http.Response, error) { return reply(c.status, c.body, nil), nil }), "AAPL")
+		if err != c.want || got.Name != c.stored || (err == nil) != (got.Ticker == "AAPL" && got.Exchange == "NASDAQ") {
+			t.Errorf("%s: got %+v, %v, want %q, %v", name, got, err, c.stored, c.want)
+		}
+	}
+}
+
+func TestATickerOfAnotherFormSendsNoRequest(t *testing.T) {
+	var asked []string
+	fake := network(func(r *http.Request) (*http.Response, error) {
+		asked = append(asked, r.Method+" "+r.URL.String())
+		return reply(404, "", nil), nil
+	})
+	for _, ticker := range []string{"", "aapl", " AAPL", "AAPL\n", "SPY,QQQ", "../orders", "BTC/USD", "SPY&feed=sip", "SPY?a=b", "%2e%2e", "037833100", accountID, "GOOGLE", "BRK.", "BRK.ABCD"} {
+		if _, err := ReadAsset(t.Context(), key, fake, ticker); err != ErrInvalidTicker {
+			t.Errorf("%q: %v", ticker, err)
+		}
+	}
+	if asked != nil {
+		t.Errorf("sent %v", asked)
+	}
+	if _, err := ReadAsset(t.Context(), key, fake, "BRK.B"); err != ErrUnknownTicker || !slices.Equal(asked, []string{"GET https://paper-api.alpaca.markets/v2/assets/BRK.B"}) {
+		t.Errorf("%v after %v", err, asked)
+	}
+}
+
 // The key can have the form of a number or a status, so only the comparison with the key finds it there.
 func TestAnAnswerThatRepeatsTheKeyIsRefused(t *testing.T) {
 	letters := Key{ID: "InventedKeyId", Secret: "InventedSecret"}

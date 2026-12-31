@@ -1,12 +1,17 @@
 'use client';
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { api, slugOf, type ApiError } from '@/lib/api';
-import { Card } from '@/components/ui';
+import { Card, ConfirmDialog } from '@/components/ui';
 
-type Source = { id: string; state: 'ok' | 'fault' | 'off'; reason: string | null; instruments: { symbol: string; name: string }[] };
+type Market = { symbol: string; name: string; ticker: string };
+type Source = { id: string; state: 'ok' | 'fault' | 'off'; reason: string | null; instruments: Market[] };
+type Asset = { ticker: string; name: string; exchange: string };
 const RETRY_MS = 30_000; // the api asks Alpaca again one minute after a fault
-const FIRST_FUNDS = 4; // SPY, QQQ, GLD and USO, which only the button adds
+const LIMIT_MS = 15_000; // the api waits up to 10 s for Alpaca
+const FIRST_FUNDS = ['SPY', 'QQQ', 'GLD', 'USO'];
+const LOST = 'The answer was lost. Check the state shown on this card.';
 
 const sentence = ({ state, reason }: Source) =>
   state === 'off' ? 'No Alpaca key is connected.'
@@ -14,25 +19,48 @@ const sentence = ({ state, reason }: Source) =>
       : reason === 'key_refused' ? 'Alpaca refused the key. Connect a new key of the test account.'
         : 'Alpaca gives no usable answer right now. The program tries again within one minute.';
 
-// The prices that the key of the card "Alpaca" gives, and the button for the first funds. keyChange is another number
-// after each change of the key, and the card then reads its state again.
+// The reason of a refusal, or '' when the api may have stored the change: without an answer, and after a server error
+// without a code.
+const refusalOf = (e: unknown) => {
+  const { status, code, message } = e as ApiError;
+  return status && (status < 500 || code) ? message : '';
+};
+
+// Writes a market into the favourites that the Desk keeps in this browser, or takes it out. False when the browser refuses.
+function setFavourite(symbol: string, on: boolean): boolean {
+  const key = 'ms-desk-favs';
+  try {
+    let stored: unknown;
+    try { stored = JSON.parse(localStorage.getItem(key) ?? '[]'); } catch { /* bad value: no favourites, as on the Desk */ }
+    const others = (Array.isArray(stored) ? stored : []).filter((s) => s !== symbol);
+    localStorage.setItem(key, JSON.stringify(on ? [...others, symbol] : others));
+    return true;
+  } catch { return false; }
+}
+
+// The prices that the key of the card "Alpaca" gives, and the markets that use them. keyChange is another number after
+// each change of the key, and the card then reads its state again.
 export function AlpacaPrices({ keyChange }: { keyChange: number }) {
   const [source, setSource] = useState<Source | null>(); // undefined before the answer and null after a failed read
-  const [busy, setBusy] = useState(false);
-  const [refusal, setRefusal] = useState('');
+  const [busy, setBusy] = useState<'find' | 'funds' | 'change'>();
+  const [note, setNote] = useState<{ ok: boolean; text: string }>();
+  const [asset, setAsset] = useState<Asset>(); // what the dialog shows
+  const [leaving, setLeaving] = useState<Market>(); // the market that the other dialog removes
   const reads = useRef(0); // only the newest read counts
-  const line = useRef<HTMLParagraphElement>(null); // the state, which takes the focus when the button goes away
+  const line = useRef<HTMLParagraphElement>(null); // the state, which takes the focus when a control goes away
+  const field = useRef<HTMLInputElement>(null);
+  const [confirm, remove] = [useRef<HTMLDialogElement>(null), useRef<HTMLDialogElement>(null)];
   const read = useCallback(async (repeated = false) => {
     const n = ++reads.current;
-    // the api waits up to 10 s for the first price
-    const answer = await api<{ sources: Source[] }>('/sources', { signal: AbortSignal.timeout(15_000) }).catch(() => null);
-    if (n !== reads.current) return;
+    const answer = await api<{ sources: Source[] }>('/sources', { signal: AbortSignal.timeout(LIMIT_MS) }).catch(() => null);
     const now = answer?.sources?.find((s) => s.id === 'alpaca') ?? null;
+    if (n !== reads.current) return now;
     setSource(now);
-    if (repeated && now?.state === 'ok') setRefusal(''); // the read directly after a click keeps the reason
+    if (repeated && now?.state === 'ok') setNote(undefined); // the read directly after a click keeps the reason
+    return now;
   }, []);
   useEffect(() => {
-    setSource(undefined); setRefusal('');
+    setSource(undefined); setNote(undefined);
     void read();
     return () => { reads.current++; };
   }, [read, keyChange]);
@@ -42,30 +70,103 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     const t = setInterval(() => { if (document.visibilityState === 'visible') void read(true); }, RETRY_MS);
     return () => clearInterval(t);
   }, [retry, read]);
+  useLayoutEffect(() => { if (note && document.activeElement === document.body) line.current?.focus(); }, [note]);
 
-  const add = async () => {
+  const addFunds = async () => {
     if (busy) return;
-    setBusy(true); setRefusal('');
+    setBusy('funds'); setNote(undefined);
     try { await api('/sources/alpaca/first-instruments', { method: 'POST' }); } catch (e) {
-      const { status, message } = e as ApiError;
-      // without an answer or after a server error, the api may have stored the funds
-      setRefusal(status && status < 500 ? `Not added. ${message}` : 'The answer was lost. Check the state shown on this card.');
+      const refusal = refusalOf(e);
+      setNote({ ok: false, text: refusal ? `Not added. ${refusal}` : LOST });
     }
     line.current?.focus({ preventScroll: true }); // before the read, which can remove the button
     await read();
-    setBusy(false);
+    setBusy(undefined);
   };
 
-  const funds = source?.instruments ?? [];
+  const post = (body: object) => api<{ asset?: Asset }>('/sources/alpaca/instruments', { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(LIMIT_MS) });
+  const find = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy('find'); setNote(undefined);
+    let found: Asset | undefined;
+    try {
+      found = (await post({ ticker: field.current?.value })).asset;
+      if (!found) throw new Error('the answer holds no asset');
+    } catch (e) { setNote({ ok: false, text: `Not added. ${refusalOf(e) || 'The answer was lost. Press "Find" again.'}` }); }
+    setBusy(undefined);
+    if (!found) return;
+    // a dialog of a hidden tab would block the page and show nothing
+    if (!field.current?.checkVisibility()) return setNote({ ok: false, text: 'Not added, because you left this tab during the search. Press "Find" again.' });
+    flushSync(() => setAsset(found)); // the dialog never opens empty or with the asset of the search before
+    // gets the focus back when the dialog closes, and the browser does not scroll to it then
+    field.current.focus({ preventScroll: true });
+    field.current.scrollIntoView({ block: 'nearest' });
+    confirm.current?.showModal();
+  };
+
+  // Sends one change and reads the list again, which also tells the result of a lost answer. The Desk of this browser
+  // follows the change.
+  const change = async (ticker: string, adds: boolean, send: () => Promise<unknown>) => {
+    if (busy) return;
+    setBusy('change'); setNote(undefined);
+    let refusal = '', answered = false;
+    try { await send(); answered = true; } catch (e) { refusal = refusalOf(e); }
+    confirm.current?.close();
+    const now = await read();
+    setBusy(undefined);
+    if (!adds) { // the result stands below the state, far above the end of a long list
+      line.current?.focus({ preventScroll: true });
+      line.current?.scrollIntoView({ block: 'start' });
+    }
+    const stored = now?.instruments.find((m) => m.ticker === ticker);
+    if (refusal) return setNote({ ok: false, text: `Not ${adds ? 'added' : 'removed'}. ${refusal}` });
+    if (now ? !!stored !== adds : !answered) return setNote({ ok: false, text: LOST });
+    if (!adds) {
+      if (leaving) setFavourite(leaving.symbol, false);
+      return setNote({ ok: true, text: `${ticker} is removed.` });
+    }
+    if (field.current) field.current.value = '';
+    setNote({ ok: true, text: `${ticker} is added. ${stored && setFavourite(stored.symbol, true) ? 'The Desk shows it under Favourites.' : 'To see it on the Desk, press "Show all instruments" there.'}` });
+  };
+
+  const markets = source?.instruments ?? [];
+  const works = source?.state === 'ok';
   return (
     <div role="group" aria-label="Alpaca prices">
       <Card title="Alpaca prices">
         <p ref={line} tabIndex={-1}>{source === undefined ? 'Reading the state…' : source === null ? 'State unknown. The page tries again every 30 seconds.' : sentence(source)}</p>
-        {source?.state === 'ok' && funds.length < FIRST_FUNDS && <p><button type="button" onClick={() => void add()}>{busy ? 'Adding…' : 'Add first funds'}</button></p>}
-        <div role="status">{source?.state === 'ok' && funds.length > 0 && <p>Charts and prices work now. Signal alerts for these markets are not available yet.</p>}</div>
-        <div role="alert">{refusal && <p className="msg err">{refusal}</p>}</div>
-        {funds.length > 0 && <ul className="source-funds">{funds.map(({ symbol, name }) => <li key={symbol}><Link href={`/instruments/${slugOf(symbol)}`}>{name}</Link></li>)}</ul>}
+        {works && FIRST_FUNDS.some((ticker) => !markets.some((m) => m.ticker === ticker)) && <p><button type="button" onClick={() => void addFunds()}>{busy === 'funds' ? 'Adding…' : 'Add first funds'}</button></p>}
+        {works && (
+          <form className="form source-find" onSubmit={(e) => void find(e)}>
+            <label>Ticker<input ref={field} required placeholder="AAPL" autoComplete="off" autoCapitalize="characters" spellCheck={false} /></label>
+            <button type="submit">{busy === 'find' ? 'Searching…' : 'Find'}</button>
+          </form>
+        )}
+        <div role="status">
+          {note?.ok && <p className="msg ok">{note.text}</p>}
+          {works && markets.length > 0 && <p>Charts and prices work now. Signal alerts for these markets are not available yet.</p>}
+        </div>
+        <div role="alert">{note && !note.ok && <p className="msg err">{note.text}</p>}</div>
+        {markets.length > 0 && <ul className="source-funds">{markets.map((m) => (
+          <li key={m.symbol}>
+            <Link href={`/instruments/${slugOf(m.symbol)}`}>{m.name}</Link>
+            <button type="button" className="ghost" aria-label={`Remove ${m.ticker}`} onClick={(e) => {
+              if (busy) return;
+              e.currentTarget.focus(); // gets the focus back when the dialog closes
+              flushSync(() => setLeaving(m));
+              remove.current?.showModal();
+            }}>Remove</button>
+          </li>))}</ul>}
       </Card>
+      <ConfirmDialog ref={confirm} title="Add this market?" confirmLabel="Add" busy={!!busy} onConfirm={() => { if (asset) void change(asset.ticker, true, () => post({ ticker: asset.ticker, confirm: true })); }}
+        fields={<dl className="kv">{Object.entries({ Ticker: asset?.ticker, Name: asset?.name, Exchange: asset?.exchange }).map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>}>
+        You get its chart and its price. Signals and orders are not available for it.
+      </ConfirmDialog>
+      <ConfirmDialog ref={remove} title="Remove this market?" confirmLabel="Remove" busy={!!busy}
+        onConfirm={() => { if (leaving) void change(leaving.ticker, false, () => api(`/sources/alpaca/instruments/${encodeURIComponent(leaving.ticker)}`, { method: 'DELETE', signal: AbortSignal.timeout(LIMIT_MS) })); }}>
+        {leaving?.name}: its page, its chart and its price go away. You can add it again at any time.
+      </ConfirmDialog>
     </div>
   );
 }

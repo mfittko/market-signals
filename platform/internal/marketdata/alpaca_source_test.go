@@ -143,7 +143,7 @@ func TestAlpacaStateIsTheNewestResult(t *testing.T) {
 			t.Errorf("an hour later: %d requests, since %v, want %v", f.count(), got.Since, began)
 		}
 
-		// the fault of another fund counts, and its repetition during the pause of this fund does not
+		// after the fault of another fund, the state asks SPY, and the repetition during the pause of this fund changes nothing
 		f.answer = func(_ int, r *http.Request) (*http.Response, error) {
 			if r.URL.Query().Get("symbols") == "GLD" {
 				return alpacaAnswer(422, alpacaMark), nil
@@ -152,10 +152,7 @@ func TestAlpacaStateIsTheNewestResult(t *testing.T) {
 		}
 		gold := Instrument{ProviderSymbol: "GLD"}
 		_, _ = s.Quote(t.Context(), gold)
-		wantState(t, s, "fault", "bad_answer")
-		if _, err := s.Quote(t.Context(), spyFund); err != nil {
-			t.Fatal(err)
-		}
+		wantState(t, s, "ok", "")
 		time.Sleep(time.Second)
 		_, _ = s.Quote(t.Context(), gold)
 		wantState(t, s, "ok", "")
@@ -167,6 +164,77 @@ func TestAlpacaStateIsTheNewestResult(t *testing.T) {
 			t.Errorf("H1: %v", err)
 		}
 		wantState(t, s, "ok", "")
+	})
+}
+
+func TestTheFaultOfOneStockIsNoFaultOfTheSource(t *testing.T) {
+	quote := func(t *testing.T, s *AlpacaSource, ticker, reason string) {
+		t.Helper()
+		_, err := s.Quote(t.Context(), Instrument{ProviderSymbol: ticker})
+		if e, _ := errors.AsType[SourceError](err); e.Reason != reason || reason == "" && err != nil {
+			t.Errorf("%s: %v, want the reason %q", ticker, err, reason)
+		}
+	}
+	for _, c := range []struct {
+		status       int
+		body, reason string
+	}{{200, `{}`, "unknown_symbol"}, {200, `{"AAPL":{}}`, "bad_answer"}, {400, "", "bad_answer"}, {403, "", "key_refused"}, {500, "", "server_error"}} {
+		synctest.Test(t, func(t *testing.T) {
+			bad := map[string]bool{"AAPL": true}
+			f := &alpacaFake{answer: func(_ int, r *http.Request) (*http.Response, error) {
+				ticker := r.URL.Query().Get("symbols")
+				if bad[ticker] {
+					return alpacaAnswer(c.status, c.body), nil
+				}
+				return alpacaAnswer(200, strings.Replace(alpacaSnapshot, "SPY", ticker, 1)), nil
+			}}
+			s, _ := alpacaSource(f)
+			for range 3 { // the second round begins in the pause of the stock, and the third one after it
+				quote(t, s, "AAPL", c.reason)
+				wantState(t, s, "ok", "")
+				for _, ticker := range alpacaTickers {
+					quote(t, s, ticker, "")
+				}
+				quote(t, s, "AAPL", c.reason)
+				wantState(t, s, "ok", "")
+				time.Sleep(35 * time.Second)
+			}
+			// the fault of SPY counts, also when a good answer and the fault of the stock came after it
+			time.Sleep(time.Minute)
+			bad["SPY"] = true
+			spyReason := c.reason
+			if c.body == `{"AAPL":{}}` {
+				spyReason = "unknown_symbol"
+			}
+			quote(t, s, "SPY", spyReason)
+			wantState(t, s, "fault", spyReason)
+			quote(t, s, "GLD", "")
+			quote(t, s, "AAPL", c.reason)
+			wantState(t, s, "fault", spyReason)
+		})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		f := &alpacaFake{answer: func(int, *http.Request) (*http.Response, error) { return alpacaAnswer(401, ""), nil }}
+		s, _ := alpacaSource(f)
+		for range 20 { // 200 seconds
+			for _, ticker := range append([]string{"AAPL"}, alpacaTickers...) {
+				quote(t, s, ticker, "key_refused")
+				wantState(t, s, "fault", "key_refused")
+			}
+			time.Sleep(10 * time.Second)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		f := &alpacaFake{}
+		s, _ := alpacaSource(f)
+		quote(t, s, "AAPL", "timeout")
+		for _, ticker := range alpacaTickers {
+			quote(t, s, ticker, "timeout")
+		}
+		wantState(t, s, "fault", "timeout")
+		if f.count() != 1 {
+			t.Errorf("%d requests, want 1", f.count())
+		}
 	})
 }
 

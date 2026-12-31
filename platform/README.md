@@ -241,6 +241,8 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | An Alpaca key is stored only after the test system accepted it and the operator confirmed its account | `api/alpaca_test.go` |
 | Without a connected Alpaca account, the watch loop sends no request and stores nothing | `alpaca/loop_test.go` `TestWithoutAnAccountTheLoopReadsOnlyTheSettings` |
 | Without a key, no request asks Alpaca for prices, and health shows no new fault | `api/sources_test.go` `TestAnInstallationWithoutAKeySendsNothing` |
+| Only an active US stock or fund that Alpaca confirmed is stored, and at most 16 beside the first funds, which keeps the request limit | `api/tickers_test.go` `TestOnlyAnActiveStockOrFundIsStored`, `TestTheLimitOfAddedMarketsHoldsForTwoRequestsAtOnce`, `TestTwentyAlpacaMarketsKeepTheRequestLimit` |
+| A symbol that is used again after a removal shows no bar and no price of the old market | `api/tickers_test.go` `TestASymbolThatIsUsedAgainShowsNothingOfTheOldMarket` |
 | No bot, prediction, agent run, flip message or filter call starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot` |
 | A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
 | A stored Alpaca order is placed once, also after a crash at any point, a late arrival or a restore | `alpaca/send_test.go` `TestACrashNeverDoublesOrLosesTheOrder`, `TestAnOrderThatArrivesLateIsNotDoubled`, `TestOneAccountGetsOneTestOrder` |
@@ -1271,18 +1273,65 @@ bar of a fund.
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/sources` | `sources`, a list with the source `alpaca`: `id`, `name`, `state` (`ok`, `fault`, `off`), `reason`, `since`, `delay` in seconds, and its `instruments` with `symbol` and `name`. `reason` is null for `ok`, else one of the reasons above. `since` is null when the start of the state is not known. |
+| `GET /api/v1/sources` | `sources`, a list with the source `alpaca`: `id`, `name`, `state` (`ok`, `fault`, `off`), `reason`, `since`, `delay` in seconds, and its `instruments` with `symbol`, `name` and `ticker`. The ticker is the name at Alpaca, for example `BRK.B` of `ALP/BRKB`. `reason` is null for `ok`, else one of the reasons above. `since` is null when the start of the state is not known. |
 | `POST /api/v1/sources/alpaca/first-instruments` | Adds the four funds in one transaction and answers `instruments`. While the source does not work, it answers 409 with `source_not_working`, stores nothing and names the recovery: connect a key, or try again later. |
 
 - The state is the result of the newest request with the stored key. When none exists, the route asks for
   the price of SPY and waits up to 10 s. It asks again one minute after a fault, and after the reset time when the request
-  limit is reached. No answer holds a key or a text of Alpaca.
+  limit is reached. No answer holds a key or a text of Alpaca, except the checked name and exchange of a
+  [stock or fund](#add-a-stock-or-fund-by-its-ticker).
+- A refused, unknown or unusable answer for another ticker than SPY is a fault of that market only. It ends no fault of the
+  source, and after a good state the next read of the state asks for SPY.
 - The card reads the state again after each change of the key, and every 30 seconds during a fault or after a
   failed read.
 - The whole program shares one data client, which sends one request at a time and keeps the request limit of Alpaca. After a
-  timeout, a broken connection or a server error, it sends nothing for one minute. A chart or a price that gives up after its
-  own limit does not end the request, so a service that hangs also causes this pause.
+  timeout or a broken connection, it sends nothing for one minute. A server error or a refused request pauses only the same
+  request for one minute. A chart or a price that gives up after its own limit does not end the request, so a service that
+  hangs also causes the pause of all requests.
 - Two installations with the same key share its request limit.
+
+#### Add a stock or fund by its ticker
+
+While the source works, the card "Alpaca prices" has the field "Ticker". Enter for example AAPL and press "Find". A dialog
+shows the ticker, the name and the exchange. "Add" stores the market, and nothing is stored before. The new market
+has the same charts and the same price as the first funds, and it has no signals, bots, agents, predictions or alert rules.
+The card also writes it into the favourites of the Desk in this browser, so the Desk shows it with each filter. An open Desk
+in another tab can overwrite this entry. The market then shows after "Show all instruments".
+
+"Remove" beside a market deletes it after a dialog, also a first fund, also without a key and during a fault. Its page and
+its price then answer 404. The program stores no bars, signals or agents of such a market, so nothing else is deleted. A
+chat of the market stays in the store. "Add first funds" brings a removed first fund back.
+
+The routes need the login when one is configured, and no operator token. No token is needed, because they move no money.
+
+| Route | Answer |
+|---|---|
+| `POST /api/v1/sources/alpaca/instruments` with `ticker` | `asset` with `ticker`, `name` and `exchange`. Stores nothing. |
+| The same with `"confirm": true` | Asks Alpaca again, stores the market and answers `ok` and `instruments`. A market that exists gives the same answer without a request and stays as it is. |
+| `DELETE /api/v1/sources/alpaca/instruments/{ticker}` | Removes the market and answers `ok` and `instruments`. A market that does not exist gives the same answer. |
+
+A ticker has 1 to 5 letters, then optionally a dot and 1 to 3 letters. The api removes outer spaces and accepts small
+letters. A refused request changes nothing:
+
+| Refusal | Status and code | Recovery |
+|---|---|---|
+| The ticker has another form | 400 `invalid_ticker` | Write it as Alpaca does, for example AAPL or BRK.B. |
+| Alpaca does not know the ticker | 404 `unknown_ticker` | Check the spelling. Some tickers with a dot cannot be added. |
+| Not active, no US stock or fund, or traded over the counter (`OTC`) | 422 `ticker_not_supported` | Choose an active US stock or fund of an exchange. |
+| Without `confirm`: the market exists | 409 `market_exists` | Open it in the list. |
+| Another market has the symbol: `ABC.U` and `ABCU` both give `ALP/ABCU` | 409 `symbol_taken` | Remove the market that the text names. |
+| 16 markets are added | 409 `market_limit` | Remove one of them. |
+| No connected account | 409 `alpaca_not_connected` | Connect a test account. |
+| Alpaca refused the key | 422 `alpaca_key_refused` | Create a key in the test account. |
+| Too many requests, or no usable answer within 10 seconds | 502 `alpaca_unreachable` | Try again later. |
+
+At most 16 markets can be added beside SPY, QQQ, GLD and USO. A visible market needs at most 6 prices and one
+window in M1 per minute, which is 7 requests. The 20 markets together need 140 requests per minute, and 160 in the first
+minute, which has one more window for each. The free plan of Alpaca allows 200.
+
+A name with the word ETF, ETN or Fund puts the market into the group "funds" of the Desk, and each other one stands under
+"stocks". When a company changes its ticker, its market shows no price any more, or later the prices of another company
+that gets the old ticker. Remove the market and add it again with the new ticker.
 
 The owner check sends each field and value of the data client once with your key:
 
