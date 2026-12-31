@@ -221,8 +221,9 @@ the next code of the new authenticator; when this is refused, the setup is not c
 again. When you lost the next recovery code, run the command and set up again.
 
 Each time a recovery code opens the setup, the api logs the warning "the setup of an authenticator was opened". When you did
-not open the setup, run the command and set up again. Until the api restarts, an open setup keeps its key. A person who saw
-the key before you therefore keeps access when you finish that setup.
+not open the setup, run the command and set up again. Set a new password as well, which ends all sessions: a stranger
+who opened a setup knows the password. Until the api restarts, an open setup keeps its key. A person who saw the key
+before you therefore keeps access when you finish that setup.
 
 - Lost phone: log in with your recovery code and set up the new phone. Without the recovery code, run the command first.
 - Stolen phone: run the command first. Then restart the api, which ends an open voice session. Then set up a new phone.

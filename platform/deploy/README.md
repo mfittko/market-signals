@@ -226,8 +226,8 @@ model provider is set. The port forward ends with the pod, so start it again aft
 
 This repository has no ingress file. An ingress must provide:
 
-- HTTPS and an own host name for each copy, which is also in `MS_ALLOWED_ORIGINS`. It must pass this host name on in the
-  `Host` header.
+- HTTPS and an own host name for each copy, which is also in `MS_ALLOWED_ORIGINS`. It must redirect HTTP to HTTPS and
+  pass this host name on in the `Host` header.
 - request bodies of 26 MiB and answers that take 180 seconds
 - an event stream without buffering
 - a limit for the number of requests. The api limits wrong codes, but it does not limit wrong passwords.
