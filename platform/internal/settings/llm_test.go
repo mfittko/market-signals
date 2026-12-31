@@ -32,9 +32,13 @@ func TestOpenAIProviderMatchesTheEngineRule(t *testing.T) {
 		{"compatible default is empty", map[string]any{"OPENAI_API_KEY": key, "OPENAI_BASE_URL": compat}, compat, "", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			base, k, model, ok := settings.OpenAIProvider(c.vals)
-			if ok != c.ok || base != c.base || model != c.model || (ok && k != key) || (!ok && k != "") {
-				t.Fatalf("got (%q, key set %v, %q, %v), want (%q, %q, %v)", base, k != "", model, ok, c.base, c.model, c.ok)
+			// the second pass holds a model of the alert filter, which this rule ignores
+			for range 2 {
+				base, k, model, ok := settings.OpenAIProvider(c.vals)
+				if ok != c.ok || base != c.base || model != c.model || (ok && k != key) || (!ok && k != "") {
+					t.Fatalf("got (%q, key set %v, %q, %v), want (%q, %q, %v)", base, k != "", model, ok, c.base, c.model, c.ok)
+				}
+				c.vals[settings.FilterModel] = map[string]any{"provider": "openai", "model": "own"}
 			}
 		})
 	}

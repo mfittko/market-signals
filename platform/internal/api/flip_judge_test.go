@@ -320,7 +320,25 @@ func TestFlipJudgeProvidersFollowTheSettings(t *testing.T) {
 		{"openai before pi", m{"provider": "openai", "OPENAI_API_KEY": "k", "llmFallbackProvider": "pi"}, "openai gpt-5.4-mini " + official + ", pi unavailable"},
 		{"openai before anthropic", m{"provider": "openai", "OPENAI_API_KEY": "k", "ANTHROPIC_API_KEY": "a", "llmFallbackProvider": "anthropic"},
 			"openai gpt-5.4-mini " + official + ", anthropic unavailable"},
+		{"own openai model", m{"provider": "openai", "OPENAI_API_KEY": "k", "model": "flat", "models": m{"openai": "o"}, "filterModel": m{"provider": "openai", "model": "own"}},
+			"openai own " + official},
+		{"own openai model with a base URL", m{"provider": "openai-compatible", "OPENAI_API_KEY": "k", "OPENAI_BASE_URL": compat, "models": m{"openai": "o", "openai-compatible": "c"},
+			"filterModel": m{"provider": "openai", "model": "own"}}, "openai-compatible own " + compat},
+		{"own claude-code model", m{"provider": "claude-code", "models": m{"claude-code": "sonnet"}, "filterModel": m{"provider": "claude-code", "model": "own"}}, "claude-code own cli"},
+		{"own model beside another provider", m{"provider": "claude-code", "OPENAI_API_KEY": "k", "model": "flat", "filterModel": m{"provider": "openai", "model": "own"}}, "openai own " + official},
+		{"own openai model beside none", m{"provider": "none", "OPENAI_API_KEY": "k", "models": m{"openai": "o"}, "filterModel": m{"provider": "openai", "model": "own"}}, "openai own " + official},
+		{"own openai model with a base URL beside none", m{"provider": "none", "OPENAI_API_KEY": "k", "OPENAI_BASE_URL": compat, "models": m{"openai-compatible": "c"},
+			"filterModel": m{"provider": "openai", "model": "own"}}, "openai-compatible own " + compat},
+		{"own claude-code model beside none", m{"provider": "none", "models": m{"claude-code": "sonnet"}, "filterModel": m{"provider": "claude-code", "model": "own"}}, "claude-code own cli"},
+		{"fallback after the own model", m{"provider": "none", "OPENAI_API_KEY": "k", "models": m{"openai": "o"}, "filterModel": m{"provider": "claude-code", "model": "own"},
+			"llmFallbackProvider": "openai"}, "claude-code own cli, openai o " + official},
+		{"fallback equal to the provider of the own model", m{"provider": "openai", "OPENAI_API_KEY": "k", "models": m{"claude-code": "sonnet"}, "filterModel": m{"provider": "claude-code", "model": "own"},
+			"llmFallbackProvider": "claude-code"}, "claude-code own cli"},
 	} {
+		before, err := json.Marshal(tc.values)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var got []string
 		for _, p := range r.providers(tc.values) {
 			switch c := p.Chat.(type) {
@@ -337,10 +355,22 @@ func TestFlipJudgeProvidersFollowTheSettings(t *testing.T) {
 		if s := strings.Join(got, ", "); s != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, s, tc.want)
 		}
+		if after, err := json.Marshal(tc.values); err != nil || string(after) != string(before) {
+			t.Errorf("%s: the settings changed from %s to %s, %v", tc.name, before, after, err)
+		}
 	}
 	r.Claude.Bin = ""
 	if ok, err := r.providers(m{"provider": "claude-code"})[0].Chat.(*runtime.Gateway).Configured(t.Context()); ok || err == nil {
 		t.Errorf("claude-code without a binary: %v %v", ok, err)
+	}
+}
+
+func TestFlipJudgeAsksItsOwnModel(t *testing.T) {
+	r := newJudgeRig(t)
+	r.set(t, map[string]any{"provider": "none", "models": map[string]any{"openai": "chat-model"}, "filterModel": map[string]any{"provider": "openai", "model": "own-model"}})
+	if verdict, reason := r.decide(t); verdict != "alert" || reason != "ok" || strings.Join(r.model.urls, " ") != settings.OpenAIBaseURL+"/chat/completions" ||
+		!strings.Contains(r.model.bodies[0], `"model":"own-model"`) {
+		t.Fatalf("%s %q %v %v", verdict, reason, r.model.urls, r.model.bodies)
 	}
 }
 

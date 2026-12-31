@@ -137,10 +137,30 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// checkFilterProgram refuses a choice of claude-code for the alert filter without a usable program. It passes an invalid
+// patch and a stale base, because settings.Write refuses these first.
+func (s *Server) checkFilterProgram(ctx context.Context, o settings.Origin, patch map[string]any, base *int64) error {
+	own, _ := patch[settings.FilterModel].(map[string]any)
+	if own["provider"] != runtime.ClaudeCodeProvider || settings.CheckAll(o, patch) != nil {
+		return nil
+	}
+	snap, err := settings.Load(ctx, s.st.DB)
+	if err != nil || base != nil && *base != snap.Revision || claudeUsable(s.cfg.ClaudeBin, snap.Values) {
+		return err
+	}
+	return settings.FilterNeedsProgram
+}
+
 // writeSettings stores patch and answers a refusal itself. ok is false when it answered.
 // A nil base skips the revision check; sent tells whether the caller named the base.
 func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request, o settings.Origin, patch map[string]any, base *int64, sent bool) (settings.Snapshot, []string, bool) {
-	snap, changed, err := settings.Write(r.Context(), s.st.DB, o, patch, base)
+	var snap settings.Snapshot
+	var changed []string
+	err := s.checkFilterProgram(r.Context(), o, patch, base)
+	if err == nil {
+		snap, changed, err = settings.Write(r.Context(), s.st.DB, o, patch, base)
+	}
+	var unusable settings.FilterModelError
 	var pe settings.PairError
 	var held settings.PositionError
 	var stale settings.StaleError
@@ -155,6 +175,8 @@ func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request, o setting
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "invalid_setting"})
 	case errors.Is(err, settings.ErrNoSignals):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "market_without_signals"})
+	case errors.As(err, &unusable):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "filter_model_unusable"})
 	case errors.As(err, &pe):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "bot_needs_pair", "pairs": pe.Pairs})
 	case errors.As(err, &held):

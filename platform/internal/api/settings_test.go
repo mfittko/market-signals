@@ -1,11 +1,15 @@
 package api
 
 import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,6 +92,140 @@ func TestSettingsRouteRefusesAnInvalidFieldAndStoresNothing(t *testing.T) {
 		}
 		if _, after := call(t, "GET", api+"/settings", "", "", nil); !reflect.DeepEqual(after, before) {
 			t.Fatalf("%s changed the settings: %v, want %v", field, after, before)
+		}
+	}
+}
+
+// filterStore returns the settings route of a store, for each program that an api start can find.
+func filterStore(t *testing.T) (*sql.DB, func(claude string) string) {
+	t.Helper()
+	d := testutil.DB(t)
+	return d, func(claude string) string {
+		hs := httptest.NewServer(New(Config{ClaudeBin: claude}, queue.NewDB(d), slog.New(slog.DiscardHandler)).Handler())
+		t.Cleanup(hs.Close)
+		return hs.URL + "/api/v1/settings"
+	}
+}
+
+func TestSettingsRouteStoresAndRemovesTheModelOfTheAlertFilter(t *testing.T) {
+	_, start := filterStore(t)
+	url := start("/opt/claude")
+	if code, out := call(t, "PATCH", url, "", `{"OPENAI_API_KEY":"sk-marked"}`, nil); code != http.StatusOK {
+		t.Fatal(code, out)
+	}
+	for i, own := range []any{map[string]any{"provider": "openai", "model": "own"}, map[string]any{"provider": "claude-code", "model": "sonnet"}, nil} {
+		body, err := json.Marshal(map[string]any{"baseRevision": i + 1, "filterModel": own})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, out := call(t, "PATCH", url, "", string(body), nil); code != http.StatusOK || strings.Contains(fmt.Sprint(out), "sk-marked") {
+			t.Fatal(own, code, out)
+		}
+		_, out := call(t, "GET", url, "", "", nil)
+		if s := out["settings"].(map[string]any); !reflect.DeepEqual(s["filterModel"], own) || s["OPENAI_API_KEY"] != settings.Mask {
+			t.Fatalf("stored %v, want %v", s, own)
+		}
+	}
+}
+
+func TestSettingsRouteRefusesAnInvalidModelOfTheAlertFilter(t *testing.T) {
+	_, start := filterStore(t)
+	url := start("/opt/claude")
+	call(t, "PATCH", url, "", `{"OPENAI_API_KEY":"sk-marked"}`, nil)
+	_, before := call(t, "GET", url, "", "", nil)
+	for _, own := range []string{`{}`, `{"provider":"openai"}`, `{"model":"m"}`, `{"provider":"openai","model":null}`, `{"provider":null,"model":"m"}`,
+		`{"provider":"openai","model":""}`, `{"provider":"openai","model":"  "}`, `{"provider":"","model":"m"}`, `{"provider":"openai-compatible","model":"m"}`,
+		`{"provider":"none","model":"m"}`, `{"provider":"anthropic","model":"m"}`, `{"provider":"openai","model":"m","OPENAI_BASE_URL":"https://x.example"}`,
+		`{"provider":"openai","model":7}`, `"m"`, `[]`} {
+		code, out := call(t, "PATCH", url, "", `{"baseRevision":1,"port":9000,"filterModel":`+own+`}`, nil)
+		if code != http.StatusBadRequest || out["code"] != "invalid_setting" {
+			t.Error(own, code, out)
+		}
+	}
+	if _, after := call(t, "GET", url, "", "", nil); !reflect.DeepEqual(after, before) {
+		t.Fatalf("a refused choice changed the settings: %v, want %v", after, before)
+	}
+}
+
+func TestSettingsRouteRefusesAnUnusableModelOfTheAlertFilterUntilItsRecovery(t *testing.T) {
+	const openai, claude = `"filterModel":{"provider":"openai","model":"own"}`, `"filterModel":{"provider":"claude-code","model":"own"}`
+	for _, tc := range []struct {
+		name, stored, program, patch string
+		want                         settings.FilterModelError
+		recovery, restarted          string // a patch, and the program that the next start finds
+	}{
+		{"openai without a key", `"port":1`, "", openai, settings.FilterNeedsKey, `"provider":"openai","OPENAI_API_KEY":"sk-marked"`, ""},
+		{"openai with a write that removes the key", `"OPENAI_API_KEY":"sk-old"`, "", openai + `,"OPENAI_API_KEY":null`, settings.FilterNeedsKey, "", ""},
+		{"the key of the choice removed", `"OPENAI_API_KEY":"sk-marked",` + openai, "", `"OPENAI_API_KEY":null`, settings.FilterUsesKey, `"filterModel":null`, ""},
+		{"the key of the choice blank", `"OPENAI_API_KEY":"sk-marked",` + openai, "", `"OPENAI_API_KEY":" "`, settings.FilterUsesKey, `"filterModel":null`, ""},
+		{"claude-code without a program", `"port":1`, "", claude, settings.FilterNeedsProgram, "", "/opt/claude"},
+		{"claude-code with another program", `"claudeBin":"/other/claude"`, "/opt/claude", claude, settings.FilterNeedsProgram, "", "/other/claude"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, start := filterStore(t)
+			var stored map[string]any
+			if err := json.Unmarshal([]byte("{"+tc.stored+"}"), &stored); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := settings.Write(t.Context(), d, settings.FromImport, stored, nil); err != nil {
+				t.Fatal(err)
+			}
+			url := start(tc.program)
+			_, before := call(t, "GET", url, "", "", nil)
+			code, out := call(t, "PATCH", url, "", `{"baseRevision":1,"model":"m",`+tc.patch+`}`, nil)
+			if code != http.StatusConflict || out["code"] != "filter_model_unusable" || out["error"] != string(tc.want) || strings.Contains(fmt.Sprint(out), "sk-marked") {
+				t.Fatalf("got %d %v, want %q", code, out, tc.want)
+			}
+			if _, after := call(t, "GET", url, "", "", nil); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the refused write changed the settings: %v, was %v", after, before)
+			}
+			base := 1
+			switch {
+			case tc.recovery != "":
+				if code, out := call(t, "PATCH", url, "", `{"baseRevision":1,`+tc.recovery+`}`, nil); code != http.StatusOK {
+					t.Fatal("recovery", code, out)
+				}
+				base = 2
+			case tc.restarted != "":
+				url = start(tc.restarted)
+			default:
+				return // the same write can never work; the first row has the recovery of this text
+			}
+			if code, out := call(t, "PATCH", url, "", fmt.Sprintf(`{"baseRevision":%d,"model":"m",%s}`, base, tc.patch), nil); code != http.StatusOK {
+				t.Fatal("repeated write", code, out)
+			}
+		})
+	}
+}
+
+func TestSettingsRouteChecksTheValueAndTheBaseBeforeTheProgramOfTheFilter(t *testing.T) {
+	_, start := filterStore(t)
+	url := start("")
+	call(t, "PATCH", url, "", `{"port":1}`, nil)
+	const claude = `"filterModel":{"provider":"claude-code","model":"own"}`
+	for _, tc := range []struct{ body, code string }{
+		{`{"baseRevision":1,` + claude + `}`, "filter_model_unusable"},
+		{`{"baseRevision":0,` + claude + `}`, "stale_base_revision"},
+		{`{` + claude + `}`, "base_revision_required"},
+		{`{"baseRevision":1,"port":"x",` + claude + `}`, "invalid_setting"},
+		{`{"baseRevision":0,"port":"x",` + claude + `}`, "invalid_setting"},
+	} {
+		if code, out := call(t, "PATCH", url, "", tc.body, nil); out["code"] != tc.code {
+			t.Errorf("%s: got %d %v, want %s", tc.body, code, out, tc.code)
+		}
+	}
+}
+
+// The card "Chat and model" moves the connection that the filter shares, and is never refused for it.
+func TestSettingsRouteChangesTheConnectionBesideTheModelOfTheAlertFilter(t *testing.T) {
+	_, start := filterStore(t)
+	url := start("")
+	if code, out := call(t, "PATCH", url, "", `{"OPENAI_API_KEY":"sk-marked","filterModel":{"provider":"openai","model":"own"}}`, nil); code != http.StatusOK {
+		t.Fatal(code, out)
+	}
+	for i, patch := range []string{`"provider":"openai-compatible"`, `"OPENAI_BASE_URL":"https://compat.example"`, `"OPENAI_BASE_URL":""`, `"provider":"none"`, `"provider":"claude-code"`} {
+		if code, out := call(t, "PATCH", url, "", fmt.Sprintf(`{"baseRevision":%d,%s}`, i+1, patch), nil); code != http.StatusOK {
+			t.Fatal(patch, code, out)
 		}
 	}
 }
