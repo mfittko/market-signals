@@ -1471,7 +1471,7 @@ bar of a fund.
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/sources` | `sources`, a list with the source `alpaca`: `id`, `name`, `state` (`ok`, `fault`, `off`), `reason`, `since`, `delay` in seconds, and its `instruments` with `symbol`, `name` and `ticker`. The ticker is the name at Alpaca, for example `BRK.B` of `ALP/BRKB`. `reason` is null for `ok`, else one of the reasons above. `since` is null when the start of the state is not known. |
+| `GET /api/v1/sources` | `sources`, a list with the source `alpaca`: `id`, `name`, `state` (`ok`, `fault`, `off`), `reason`, `since`, `delay` in seconds, and its `instruments` with `symbol`, `name`, `ticker` and, while a paper position is open, `closing`. The ticker is the name at Alpaca, for example `BRK.B` of `ALP/BRKB`. `reason` is null for `ok`, else one of the reasons above. `since` is null when the start of the state is not known. |
 | `POST /api/v1/sources/alpaca/first-instruments` | Adds the four funds in one transaction and answers `instruments`. While the source does not work, it answers 409 with `source_not_working`, stores nothing and names the recovery: connect a key, or try again later. |
 
 - The state is the result of the newest request with the stored key. When none exists, the route asks for
@@ -1532,7 +1532,8 @@ dialog then names no position.
 Decisions, trades and chats of the instrument stay. When the program stops between the steps 2 and 3, the position is closed
 and the instrument is still there. Press "Remove" again to finish the work. No position is closed twice.
 
-The routes need the login when one is configured, and no operator token. No token is needed, because they move no money.
+The routes need the login when one is configured, and no operator token. No token is needed, because they send no order to
+Alpaca. A removal can close paper positions, which changes the paper balance.
 
 | Route | Answer |
 |---|---|

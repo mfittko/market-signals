@@ -263,7 +263,22 @@ func TestAChangeAfterTheClosingRefusesTheRemoval(t *testing.T) {
 	}
 }
 
-// Each trigger stops the work after the closing: before the first write of the deletion, and inside its transaction.
+// The trigger closes the second position at its stop while the removal closes the first one.
+func TestARemovalContinuesWhenAStopClosesAPositionFirst(t *testing.T) {
+	d, m30 := removalStore(t, removalSettings()), "M30"
+	openPaper(t, d, "second", aapl, &m30)
+	execAll(t, d, `CREATE TRIGGER stop AFTER INSERT ON ledger_trades WHEN NEW.close_reason='removed' BEGIN
+		INSERT INTO ledger_trades (position_id, instrument, side, notional, units, entry_price, entry_time, close_price, close_time, leverage, realized, close_reason, granularity)
+			SELECT id, instrument, side, notional, units, entry_price, entry_time, stop, NEW.close_time, leverage, 0, 'stop', granularity
+			FROM ledger_positions WHERE instrument=NEW.instrument AND id<>NEW.position_id;
+		UPDATE ledger_positions SET closed_at=NEW.close_time WHERE instrument=NEW.instrument AND id<>NEW.position_id; END`)
+	want(t, stockServer(d, newStocks(), io.Discard), "DELETE", addRoute+"/AAPL", "", "200")
+	if got, left := closedAt(t, d), pricesIn(instrumentRows(t, d, aapl)); got != "removed 187.2, stop 90.0" || len(left) != 0 {
+		t.Errorf("trades %q, left %v", got, left)
+	}
+}
+
+// Each trigger stops the work after the closing:before the first write of the deletion, and inside its transaction.
 func TestASecondRemovalFinishesTheWorkAfterAStop(t *testing.T) {
 	for name, at := range map[string]string{"before the deletion": "INSERT ON settings_revisions", "inside the deletion": "DELETE ON signals"} {
 		t.Run(name, func(t *testing.T) {
