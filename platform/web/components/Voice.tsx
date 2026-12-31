@@ -14,6 +14,8 @@ const MAX_RATE = 48_000; // the api refuses more samples in each second of the m
 const AGAIN = ', then start voice again.';
 const LOST = `The connection to the platform ended. Check the network${AGAIN}`;
 const LEFT = 'Voice ended because you left the console. Start voice again.';
+const MUTE = `The browser stopped the sound of voice. Check the speaker or the headset${AGAIN}`;
+const ECHO = 500; // ms after the last sound of an answer in which the microphone can still hear it
 
 // Gives the sound of the microphone in pieces of 100 ms, 16-bit mono. It has no file, so it loads from a blob address.
 const CAPTURE = `registerProcessor('capture', class extends AudioWorkletProcessor {
@@ -41,14 +43,22 @@ function call(place: Place, threadId: string | null, show: (state: State) => voi
   let context = new AudioContext();
   if (context.sampleRate > MAX_RATE) { void context.close(); context = new AudioContext({ sampleRate: MAX_RATE }); }
   const playing = new Set<AudioBufferSourceNode>();
+  // The answer plays through an element, because the echo cancellation of a browser can miss the direct output of the context.
+  const output = context.createMediaStreamDestination(), speaker = new Audio();
+  speaker.srcObject = output.stream;
   let microphone: MediaStream | undefined, input: MediaStreamAudioSourceNode | undefined, socket: WebSocket | undefined;
-  let asking = false, paused = false, ready = false, answering = false, silent = false;
+  let asking = false, paused = false, ready = false, answering = false, silent = false, interrupts = true, busy = false;
   let playsTo = 0; // the end of the sound that is planned, on the clock of the audio context
+  let deafTo = 0; // the end of a possible echo, on the clock of the page
 
   const send = (message: object) => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message)); };
   const here = () => ({ ...place, tz: Intl.DateTimeFormat().resolvedOptions().timeZone });
   const changed = () => {
-    if (!signal.aborted) show(paused ? 'Paused' : !ready ? 'Starting' : playing.size ? 'Speaking' : answering && !silent ? 'Thinking' : 'Listening');
+    if (signal.aborted) return;
+    const state = playing.size ? 'Speaking' : answering && !silent ? 'Thinking' : 'Listening';
+    if (busy && state === 'Listening') deafTo = performance.now() + ECHO;
+    busy = state !== 'Listening';
+    show(paused ? 'Paused' : ready ? state : 'Starting');
   };
   const release = () => {
     microphone?.getTracks().forEach((track) => track.stop());
@@ -67,11 +77,17 @@ function call(place: Place, threadId: string | null, show: (state: State) => voi
     over.abort();
     release();
     silence();
+    speaker.pause();
+    speaker.srcObject = null;
     dialogs.disconnect();
     socket?.close();
     void context.close();
     ended(reason);
   };
+
+  // A pause that comes before the sound has started aborts `play`, and its event then plays again.
+  const speak = () => { speaker.play().catch((e: unknown) => { if ((e as Error).name !== 'AbortError') end(MUTE); }); };
+  speaker.addEventListener('pause', speak, { signal }); // a headset key, the media controls or a changed audio route
 
   const play = (sound: ArrayBuffer) => {
     const samples = new Int16Array(sound, 0, sound.byteLength >> 1);
@@ -79,7 +95,7 @@ function call(place: Place, threadId: string | null, show: (state: State) => voi
     const buffer = context.createBuffer(1, samples.length, ANSWER_RATE), source = context.createBufferSource();
     buffer.getChannelData(0).set(Float32Array.from(samples, (s) => s / 32768));
     source.buffer = buffer;
-    source.connect(context.destination);
+    source.connect(output);
     source.onended = () => { playing.delete(source); changed(); };
     playing.add(source);
     playsTo = Math.max(playsTo, context.currentTime);
@@ -105,7 +121,7 @@ function call(place: Place, threadId: string | null, show: (state: State) => voi
       if (event.type === 'ready') ready = true;
       else if (event.type === 'speech') silence();
       else {
-        if (event.type === 'question') { answering = true; silent = false; }
+        if (event.type === 'question') { answering = true; silent = false; interrupts = event.speechInterrupts; }
         if (event.type === 'done') answering = false;
         heard(event);
       }
@@ -122,6 +138,7 @@ function call(place: Place, threadId: string | null, show: (state: State) => voi
     node.port.onmessage = ({ data }) => {
       if (!ready || !microphone || socket?.readyState !== WebSocket.OPEN) return;
       if (socket.bufferedAmount > 20 * context.sampleRate) return end(LOST); // 10 seconds of sound wait: a dead connection can stay open without a close event
+      if (!interrupts && (busy || performance.now() < deafTo)) data.fill(0); // the api and the provider still get their steady stream
       socket.send(data);
     };
     node.connect(context.destination); // it gives no sound, but a browser can skip a node without a destination
@@ -132,7 +149,7 @@ function call(place: Place, threadId: string | null, show: (state: State) => voi
   const listen = async () => {
     asking = true;
     let stream: MediaStream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } }); }
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
     catch (e) { return end(refusal(e)); }
     finally { asking = false; }
     microphone = stream;
@@ -166,6 +183,7 @@ function call(place: Place, threadId: string | null, show: (state: State) => voi
   document.addEventListener('visibilitychange', () => { if (document.hidden) end(LEFT); }, { signal });
   window.addEventListener('blur', () => { if (!asking) end(LEFT); }, { signal });
   void context.resume().catch(() => {}); // inside the tap, because an iPhone allows the sound only there
+  speak();
   void listen();
   changed();
   return {

@@ -49,6 +49,8 @@ type voiceRig struct {
 	speaking sync.WaitGroup // the microphones
 	stopAPI  chan struct{}
 	log      bytes.Buffer
+	stored   map[string]any // the settings
+	dials    int            // of the provider
 	limited  bool
 	noPong   bool
 	asked    []chatQuestion
@@ -68,9 +70,12 @@ func newVoiceRig(t *testing.T, d *testutil.VoiceDouble, s *Server) *voiceRig {
 	} else {
 		r.tools = &chat.ToolGateway{Pages: chat.Pages}
 		record := func(_ context.Context, c runtime.SpendCall) error { r.calls = append(r.calls, c); return nil }
+		counted := roundTrip(func(req *http.Request) (*http.Response, error) { r.dials++; return provider.RoundTrip(req) })
 		r.voiceRoute = &voiceRoute{log: slog.New(slog.NewTextHandler(&r.log, nil)), stop: r.stopAPI, answer: r.answerWithoutDatabase,
+			detection: func(context.Context) (runtime.VoiceDetection, error) { return voiceDetection(r.stored), nil },
 			prepare: func(context.Context) (runtime.VoiceConfig, error) {
-				return runtime.VoiceConfig{Key: testutil.VoiceKey, Transport: provider, Record: record, CapReached: func(context.Context) (bool, error) { return r.limited, nil }}, nil
+				return runtime.VoiceConfig{Key: testutil.VoiceKey, Transport: counted, Record: record, Detection: voiceDetection(r.stored),
+					CapReached: func(context.Context) (bool, error) { return r.limited, nil }}, nil
 			}}
 	}
 	var stopConsole func()
@@ -226,7 +231,7 @@ func TestVoiceConversation(t *testing.T) {
 		synctest.Wait()
 		time.Sleep(700 * time.Millisecond)
 		r.double.Out <- transcript("Wie weit ist es, marked?")
-		if got, want := c.until("done"), []event{{"type": "speech"}, {"type": "question", "text": "Wie weit ist es, marked?", "page": "desk", "id": ""},
+		if got, want := c.until("done"), []event{{"type": "speech"}, {"type": "question", "text": "Wie weit ist es, marked?", "page": "desk", "id": "", "speechInterrupts": true},
 			{"type": "tool", "name": "price_distance", "state": "running"}, {"type": "tool", "name": "price_distance", "state": "done"},
 			{"type": "sound", "sound": "marked sound"}, {"type": "done", "reply": "Es ist 1."}}; !reflect.DeepEqual(got, want) {
 			t.Errorf("messages %v, want %v", got, want)
@@ -300,7 +305,7 @@ func TestVoiceQuestionKeepsItsPage(t *testing.T) {
 		synctest.Wait()
 		close(tool)
 		got := c.until("question")
-		if want := (event{"type": "question", "text": "Rewrite the text.", "page": "strategies", "id": "Trend A"}); !reflect.DeepEqual(got[len(got)-1], want) {
+		if want := (event{"type": "question", "text": "Rewrite the text.", "page": "strategies", "id": "Trend A", "speechInterrupts": true}); !reflect.DeepEqual(got[len(got)-1], want) {
 			t.Errorf("event %v, want %v", got[len(got)-1], want)
 		}
 		c.reply()
@@ -488,6 +493,11 @@ func TestVoiceLimits(t *testing.T) {
 				}
 			})
 		}, answers: [][]event{{created, played(strings.Repeat("s", 240_000))}}, want: errVoiceQuiet, after: 50 * time.Second, creates: 1},
+		"no speech after two long answers that speech cannot interrupt": {run: func(r *voiceRig, c *voiceConsole) {
+			r.stored = map[string]any{settings.VoiceInterrupt: false}
+			speaks("WTI?", "Gold?")(r, c)
+			time.AfterFunc(5*time.Second, func() { r.speak(" ") }) // while the first of two times 11 seconds of sound plays
+		}, answers: slices.Repeat([][]event{{created, played(strings.Repeat("s", 528_000)), said("Long."), completed}}, 2), want: errVoiceQuiet, after: 42 * time.Second, creates: 2},
 		"10 minutes without an end of the speech": {run: func(r *voiceRig, c *voiceConsole) {
 			speaks()(r, c)
 			r.double.Out <- speechStarted
@@ -550,6 +560,12 @@ func TestVoiceLimits(t *testing.T) {
 			}
 			speaks("WTI?")(r, c)
 		}, want: errVoiceFailed, cause: "marked cause"},
+		"settings that cannot be read before an answer": {run: func(r *voiceRig, c *voiceConsole) {
+			r.detection = func(context.Context) (runtime.VoiceDetection, error) {
+				return runtime.VoiceDetection{}, errors.New("marked cause")
+			}
+			speaks("WTI?")(r, c)
+		}, want: errVoiceFailed, cause: "marked cause"},
 		"failed tool call": {run: speaks("WTI?"), answers: [][]event{{created, called("1", "unknown", `{}`), completed}}, want: errVoiceFailed, creates: 1, cause: "invalid chat tool call"},
 		"stop of the api": {run: func(r *voiceRig, c *voiceConsole) {
 			speaks("WTI?")(r, c)
@@ -593,6 +609,247 @@ func TestVoiceLimits(t *testing.T) {
 				time.Sleep(time.Minute) // a double that reads nothing ends
 			})
 		})
+	}
+}
+
+// tunings lists for each session message the part that sets the detection of speech: providerData.stt, or nil without it.
+func (r *voiceRig) tunings() (got []any) {
+	for _, m := range r.double.Messages() {
+		if m["type"] == "session.update" {
+			got = append(got, testutil.Tuning(m))
+		}
+	}
+	return got
+}
+
+// interruptResponses lists the field interrupt_response of each session message.
+func (r *voiceRig) interruptResponses() (got []any) {
+	for _, m := range r.double.Messages() {
+		if session, ok := m["session"].(event); ok {
+			got = append(got, session["audio"].(event)["input"].(event)["turn_detection"].(event)["interrupt_response"])
+		}
+	}
+	return got
+}
+
+func TestVoiceDetectionOfTheStoredSettings(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stored                      map[string]any
+		threshold, silence, longest float64
+		interrupts                  bool
+	}{
+		"nothing stored":       {nil, 0.75, 192, 800, true},
+		"shortest silence":     {map[string]any{settings.VoiceSilence: 96.0}, 0.75, 96, 800, true},
+		"silence of 800 ms":    {map[string]any{settings.VoiceSilence: 800.0}, 0.75, 800, 800, true},
+		"longest silence":      {map[string]any{settings.VoiceSilence: 2880.0}, 0.75, 2880, 2880, true},
+		"lowest sensitivity":   {map[string]any{settings.VoiceSensitivity: 10.0}, 0.9, 192, 800, true},
+		"highest sensitivity":  {map[string]any{settings.VoiceSensitivity: 90.0}, 0.1, 192, 800, true},
+		"no interruption":      {map[string]any{settings.VoiceInterrupt: false}, 0.75, 192, 800, false},
+		"interruption, stored": {map[string]any{settings.VoiceInterrupt: true}, 0.75, 192, 800, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newVoiceRig(t, &testutil.VoiceDouble{}, nil)
+				r.stored = tc.stored
+				c := r.dial(voiceStart)
+				c.until("ready")
+				c.conn.CloseNow()
+				want := event{"vad_threshold": tc.threshold, "min_end_of_turn_silence": tc.silence, "max_turn_silence": tc.longest}
+				if got := r.tunings(); !reflect.DeepEqual(got, []any{want}) || !slices.Equal(r.interruptResponses(), []any{tc.interrupts}) {
+					t.Errorf("values %v, want %v; interrupt_response %v, want %v", got, want, r.interruptResponses(), tc.interrupts)
+				}
+				turn := r.double.Messages()[0]["session"].(event)["audio"].(event)["input"].(event)["turn_detection"].(event)
+				if turn["eagerness"] != "high" {
+					t.Errorf("turn detection %v", turn)
+				}
+			})
+		})
+	}
+}
+
+// The values restart the recognition of speech, so a session message holds them only at the start and after a change.
+func TestVoiceSendsAChangedDetectionBeforeTheNextAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newVoiceRig(t, &testutil.VoiceDouble{Answers: slices.Repeat([][]event{{created, said("Yes."), completed}}, 5)}, nil)
+		c := r.dial(voiceStart)
+		c.until("ready")
+		ask := func(interrupts bool) {
+			t.Helper()
+			r.speak("WTI?")
+			got := c.until("question")
+			if e := got[len(got)-1]; e["speechInterrupts"] != interrupts {
+				t.Errorf("event %v", e)
+			}
+			if reply := c.reply(); reply != "Yes." {
+				t.Errorf("reply %q", reply)
+			}
+		}
+		ask(true)
+		ask(true)
+		r.stored = map[string]any{settings.VoiceSensitivity: 40.0}
+		ask(true)
+		ask(true) // the message without the values differs from no other, so none is sent
+		r.stored = map[string]any{settings.VoiceSensitivity: 40.0, settings.VoiceInterrupt: false}
+		ask(false)
+		c.conn.CloseNow()
+		r.open.Wait()
+		values := func(threshold float64) event {
+			return event{"vad_threshold": threshold, "min_end_of_turn_silence": 192.0, "max_turn_silence": 800.0}
+		}
+		if got, want := r.tunings(), []any{values(0.75), nil, values(0.6), nil}; !reflect.DeepEqual(got, want) {
+			t.Errorf("values %v, want %v", got, want)
+		}
+		if got, want := r.interruptResponses(), []any{true, true, true, false}; !slices.Equal(got, want) {
+			t.Errorf("interrupt_response %v, want %v", got, want)
+		}
+		if r.dials != 1 {
+			t.Errorf("%d connections", r.dials)
+		}
+	})
+}
+
+func TestVoiceStartsWithoutARefusedDetection(t *testing.T) {
+	for _, refusal := range []string{"error", "close", "hang up"} {
+		t.Run(refusal, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newVoiceRig(t, &testutil.VoiceDouble{Tuned: refusal, Answers: slices.Repeat([][]event{{created, said("Yes."), completed}}, 2)}, nil)
+				c := r.dial(voiceStart)
+				if got, want := c.until("ready"), []event{{"type": "notice", "text": "The voice provider refused the sensitivity and the silence from Settings. Voice goes on without them."}, {"type": "ready"}}; !reflect.DeepEqual(got, want) {
+					t.Errorf("messages %v, want %v", got, want)
+				}
+				for _, sensitivity := range []float64{25, 40} { // also a changed value is not sent
+					r.stored = map[string]any{settings.VoiceSensitivity: sensitivity}
+					r.speak("WTI?")
+					if reply := c.reply(); reply != "Yes." {
+						t.Errorf("reply %q", reply)
+					}
+				}
+				c.conn.CloseNow()
+				r.open.Wait()
+				if got := r.tunings(); len(got) != 3 || got[0] == nil || got[1] != nil || got[2] != nil || r.dials != 2 {
+					t.Errorf("values %v on %d connections", got, r.dials)
+				}
+			})
+		})
+	}
+}
+
+func TestVoiceStartFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		double *testutil.VoiceDouble
+		dials  int
+		after  time.Duration
+	}{
+		"the second try is refused too": {&testutil.VoiceDouble{Opening: "error"}, 2, 0},
+		"the second try is closed too":  {&testutil.VoiceDouble{Opening: "close"}, 2, 0},
+		"failed login":                  {&testutil.VoiceDouble{Status: http.StatusUnauthorized}, 1, 0},
+		"no reply to the session":       {&testutil.VoiceDouble{Opening: "ping"}, 1, 10 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newVoiceRig(t, tc.double, nil)
+				start := time.Now()
+				got := r.dial(voiceStart).until("error")
+				if want := []event{{"type": "error", "error": string(runtime.ErrVoiceConnect)}}; !reflect.DeepEqual(got, want) || r.dials != tc.dials || time.Since(start) != tc.after {
+					t.Errorf("messages %v on %d connections after %v", got, r.dials, time.Since(start))
+				}
+			})
+		})
+	}
+}
+
+func TestVoiceThatSpeechCannotInterrupt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newVoiceRig(t, &testutil.VoiceDouble{Answers: [][]event{{created, played("one")}, {created, said("Second."), completed}}}, nil)
+		r.stored = map[string]any{settings.VoiceInterrupt: false}
+		c := r.dial(voiceStart)
+		c.until("ready")
+		// the second speech begins before the question of the first one
+		for _, e := range []event{speechStarted, speechStopped, speechStarted, transcript("One?")} {
+			r.double.Out <- e
+		}
+		got := c.until("sound")
+		for _, e := range []event{speechStopped, transcript("Two?"), speechStarted, speechStopped, transcript(" ")} {
+			r.double.Out <- e
+		}
+		synctest.Wait()
+		for _, e := range []event{played("more"), said("The first answer."), completed} {
+			r.double.Out <- e
+		}
+		got = append(append(got, c.until("done")...), c.until("done")...)
+		question := func(text string) event {
+			return event{"type": "question", "text": text, "page": "desk", "id": "", "speechInterrupts": false}
+		}
+		if want := []event{question("One?"), {"type": "sound", "sound": "one"}, {"type": "sound", "sound": "more"}, {"type": "done", "reply": "The first answer."},
+			question("Two?"), {"type": "done", "reply": "Second."}}; !reflect.DeepEqual(got, want) {
+			t.Errorf("messages %v, want %v", got, want)
+		}
+		if n := r.double.Count("response.cancel"); n != 0 || len(r.asked) != 2 || slices.Contains(r.interruptResponses(), any(true)) {
+			t.Errorf("%d cancels, %d questions, interrupt_response %v", n, len(r.asked), r.interruptResponses())
+		}
+		c.conn.CloseNow()
+	})
+}
+
+func TestVoiceLogsEachDetectionDuringAnAnswer(t *testing.T) {
+	type step struct {
+		wait time.Duration
+		e    event
+	}
+	const ms = time.Millisecond
+	for name, tc := range map[string]struct {
+		steps []step
+		ended bool // the session ends directly after the steps
+		want  string
+	}{
+		"text":                       {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {200 * ms, transcript("Marked?")}}, false, "speechMs=300 result=words"},
+		"empty transcript":           {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {200 * ms, transcript(" ")}}, false, `speechMs=300 result="no words"`},
+		"no transcript":              {[]step{{0, speechStarted}, {300 * ms, speechStopped}}, false, `speechMs=300 result="no words"`},
+		"a late transcript":          {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {5001 * ms, transcript("Marked?")}}, false, `speechMs=300 result="no words"`},
+		"a second start":             {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {100 * ms, speechStarted}, {200 * ms, speechStopped}, {0, transcript("Marked?")}}, false, "speechMs=600 result=words"},
+		"a second start, then noise": {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {100 * ms, speechStarted}, {0, transcript("")}, {200 * ms, speechStopped}, {0, transcript("Marked?")}}, false, "speechMs=600 result=words"},
+		"the end of the session":     {[]step{{0, speechStarted}, {300 * ms, speechStopped}, {200 * ms, nil}}, true, "speechMs=300 result=open"},
+		"the end during the speech":  {[]step{{0, speechStarted}, {300 * ms, nil}}, true, "speechMs=300 result=open"},
+		"after the answer":           {[]step{{21 * time.Second, nil}}, false, ""},
+	} {
+		for _, interrupts := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, interrupts %v", name, interrupts), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					// the answer is complete at once, and its sound plays for 11 seconds
+					r := newVoiceRig(t, &testutil.VoiceDouble{Answers: [][]event{{created, played(strings.Repeat("s", 528_000)), said("Long."), completed}, {created, said("Next."), completed}}}, nil)
+					r.stored = map[string]any{settings.VoiceInterrupt: interrupts}
+					c := r.dial(voiceStart)
+					r.speaking.Go(func() { c.until("error") })
+					r.speaking.Go(c.microphone)
+					synctest.Wait()
+					r.speak("WTI?") // it begins outside an answer
+					time.Sleep(time.Second)
+					for _, s := range tc.steps {
+						time.Sleep(s.wait)
+						if s.e != nil {
+							r.double.Out <- s.e
+						}
+						synctest.Wait()
+					}
+					if !tc.ended && tc.want != "" {
+						time.Sleep(6 * time.Second)
+					} else if tc.want == "" { // the sound is over
+						r.double.Out <- speechStarted
+						r.double.Out <- speechStopped
+						time.Sleep(6 * time.Second)
+					}
+					close(r.stopAPI)
+					r.open.Wait()
+					log, want := r.log.String(), 1
+					if tc.want == "" {
+						want = 0
+					}
+					if strings.Count(log, `msg="voice detection"`) != want || !strings.Contains(log, tc.want) || strings.Contains(log, "Marked") {
+						t.Errorf("log %s, want %s", log, tc.want)
+					}
+				})
+			})
+		}
 	}
 }
 

@@ -30,6 +30,7 @@ const (
 	voiceTokens   = 1024
 	voiceSilence  = 10 * time.Second // the longest wait for a message of the provider
 	voiceMessage  = 1 << 20          // bytes
+	voicePause    = 800              // the silence in ms that always ends a question, unless the operator set a longer one
 	interrupted   = "(interrupted)"
 
 	VoiceSoundRate = 24_000 // samples in a second of the sound of an answer
@@ -68,14 +69,24 @@ type VoiceConfig struct {
 	Record     func(context.Context, SpendCall) error // stores one row of the spend
 	CapReached func(context.Context) (bool, error)    // reads the spend of today
 	Transport  http.RoundTripper                      // nil is the default transport
+	Detection  VoiceDetection                         // of the start; each answer has its own
+}
+
+// VoiceDetection is how the provider finds the speech of the operator. Without a Threshold, the provider uses its own
+// Threshold and Silence.
+type VoiceDetection struct {
+	Threshold  float64 // from 0 to 1; sound above it is speech
+	Silence    int     // the shortest silence that ends a question, in ms
+	Interrupts bool    // speech ends the present response
 }
 
 // VoiceSession is one connection to the voice provider. It runs one answer at a time.
 type VoiceSession struct {
 	VoiceConfig
 	conn   *websocket.Conn
-	ended  chan struct{} // closed when the connection has ended
-	config []byte        // the last session message
+	ended  chan struct{}  // closed when the connection has ended
+	config []byte         // the last session message, without the Threshold and the Silence
+	tuned  VoiceDetection // the Threshold and the Silence that the provider has
 
 	mu       sync.Mutex
 	items    []string // the conversation at the provider, with the sound of each question
@@ -108,8 +119,23 @@ type voiceUsage struct {
 	TTS    *struct{ Characters float64 }
 }
 
-// Open connects to the provider and returns when it is ready. The end of ctx ends the session.
+// Open connects to the provider and returns when it is ready. The end of ctx ends the session. When the provider refuses the
+// session, Open tries once more without the Threshold and the Silence, and the Detection of the session then has none.
 func (c VoiceConfig) Open(ctx context.Context) (*VoiceSession, error) {
+	s, refused := c.open(ctx)
+	if refused && c.Detection.Threshold != 0 {
+		c.Detection.Threshold, c.Detection.Silence = 0, 0
+		s, _ = c.open(ctx)
+	}
+	if s == nil {
+		return nil, ErrVoiceConnect
+	}
+	return s, nil
+}
+
+// open returns no session when it fails. refused means that the provider accepted the connection and then answered the session
+// with an error or closed.
+func (c VoiceConfig) open(ctx context.Context) (_ *VoiceSession, refused bool) {
 	opening, cancel := context.WithTimeout(ctx, voiceSilence)
 	defer cancel()
 	var id [16]byte
@@ -122,25 +148,24 @@ func (c VoiceConfig) Open(ctx context.Context) (*VoiceSession, error) {
 			HTTPHeader: http.Header{"Authorization": {"Basic " + c.Key}},
 		})
 	if err != nil {
-		return nil, ErrVoiceConnect
+		return nil, false
 	}
 	conn.SetReadLimit(voiceMessage)
 	s := &VoiceSession{VoiceConfig: c, conn: conn, ended: make(chan struct{})}
-	if _, err := s.configure(opening, "", nil); err != nil {
-		conn.CloseNow()
-		return nil, ErrVoiceConnect
-	}
-	for {
-		m, err := s.receive(opening)
-		if err != nil || m.Type == "error" {
-			conn.CloseNow()
-			return nil, ErrVoiceConnect
+	_, err = s.configure(opening, "", nil, c.Detection)
+	for err == nil {
+		var m providerMessage
+		m, err = s.receive(opening)
+		if m.Type == "error" {
+			break
 		}
 		if m.Type == "session.updated" {
 			go s.read(ctx)
-			return s, nil
+			return s, false
 		}
 	}
+	conn.CloseNow()
+	return nil, opening.Err() == nil // a provider that says nothing refuses nothing
 }
 
 // Close ends the connection and waits for its reader.
@@ -227,31 +252,42 @@ func (s *VoiceSession) send(ctx context.Context, message any) (int, error) {
 }
 
 // configure sends the complete session, because the trials confirmed no partial change. An unchanged one is not sent again.
+// The Threshold and the Silence go out only when the provider does not have them, because they restart its recognition of speech.
 // It returns whether it sent the session.
-func (s *VoiceSession) configure(ctx context.Context, instructions string, tools []map[string]any) (bool, error) {
+func (s *VoiceSession) configure(ctx context.Context, instructions string, tools []map[string]any, d VoiceDetection) (bool, error) {
 	pcm := func(rate int) map[string]any { return map[string]any{"type": "audio/pcm", "rate": rate} }
 	transcription := map[string]any{"model": spend.VoiceListening}
 	if len(s.Words) > 0 {
 		transcription["prompts"] = s.Words
 	}
+	extensions := map[string]any{"auto_tool_response": false}
 	session := map[string]any{
 		"type": "realtime", "model": "openai/" + voiceModel, "instructions": instructions, "output_modalities": []string{"audio", "text"},
-		"providerData": map[string]any{"auto_tool_response": false},
+		"providerData": extensions,
 		"audio": map[string]any{
 			"input": map[string]any{"format": pcm(s.SampleRate), "transcription": transcription,
-				"turn_detection": map[string]any{"type": "semantic_vad", "eagerness": "high", "create_response": false, "interrupt_response": true}},
+				"turn_detection": map[string]any{"type": "semantic_vad", "eagerness": "high", "create_response": false, "interrupt_response": d.Interrupts}},
 			"output": map[string]any{"format": pcm(VoiceSoundRate), "voice": s.Voice, "model": spend.VoiceSpeaking},
 		},
 	}
 	if len(tools) > 0 {
 		session["tools"], session["tool_choice"] = tools, "auto"
 	}
-	config, err := json.Marshal(map[string]any{"type": "session.update", "session": session})
-	if err != nil || bytes.Equal(config, s.config) {
+	message := map[string]any{"type": "session.update", "session": session}
+	config, err := json.Marshal(message)
+	tuning := VoiceDetection{Threshold: d.Threshold, Silence: d.Silence}
+	if s.Detection.Threshold == 0 { // the provider refused these values at the start
+		tuning = VoiceDetection{}
+	}
+	if err != nil || tuning == s.tuned && bytes.Equal(config, s.config) {
 		return false, err
 	}
 	s.config = config
-	_, err = s.send(ctx, json.RawMessage(config))
+	if tuning != s.tuned {
+		s.tuned = tuning
+		extensions["stt"] = map[string]any{"vad_threshold": d.Threshold, "min_end_of_turn_silence": d.Silence, "max_turn_silence": max(d.Silence, voicePause)}
+	}
+	_, err = s.send(ctx, message)
 	return true, err
 }
 
@@ -279,10 +315,11 @@ func (s *VoiceSession) confirmed(ctx context.Context, r *voiceResponse) error {
 // interrupts is a complete reply with the text so far. If the response of an interrupted answer ends without a status
 // and without text, Chat returns ErrVoiceAnswer.
 type VoiceAnswer struct {
-	Session  *VoiceSession
-	Voice    string           // the name of the voice, as Dennis
-	Language string           // the English name of the language, as German
-	Sound    func(pcm []byte) // gets the sound in order, 16-bit mono with VoiceSoundRate samples in each second; it must not block
+	Session   *VoiceSession
+	Voice     string           // the name of the voice, as Dennis
+	Language  string           // the English name of the language, as German
+	Detection VoiceDetection   // from the start of this answer on
+	Sound     func(pcm []byte) // gets the sound in order, 16-bit mono with VoiceSoundRate samples in each second; it must not block
 
 	sent   int    // the messages of the request that the provider has
 	size   int    // the bytes of the input at the provider
@@ -399,12 +436,16 @@ func (a *VoiceAnswer) ask(ctx context.Context, req map[string]any, r *voiceRespo
 			maps.Copy(tool, fn)
 			tools = append(tools, tool)
 		}
-		sent, err := s.configure(ctx, contentOf(messages[0]), tools)
+		tuned := s.tuned
+		sent, err := s.configure(ctx, contentOf(messages[0]), tools, a.Detection)
 		if sent && err == nil {
 			err = s.confirmed(ctx, r)
 		}
 		if err != nil {
-			s.config = nil // the next question sends the session again
+			s.config = nil        // the next question sends the session again
+			if s.tuned != tuned { // this session held the values
+				s.tuned = VoiceDetection{}
+			}
 			return err
 		}
 		a.sent, a.size = 1, len(s.config)
