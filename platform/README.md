@@ -330,6 +330,36 @@ bot table in the block for wide screens in the same file (only the height), `lan
 height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in `web/app/globals.css`, and in the
 query for `.copilot-button` in `web/app/designs.css`.
 
+## The Desk "Split"
+
+"Desk" in Settings, tab "Theme", chooses between the Desk with tiles, "Standard", and a Desk with categories and one list,
+"Split (in test)". The browser keeps the choice as `ms-desk` with the value `split`. Without this value, or with blocked
+storage, the Desk with tiles shows. `web/components/DeskSplit.tsx` draws the list from the reads of `web/app/page.tsx`, and
+`web/lib/desk-order.ts` holds its order, groups, short names and search.
+
+"All instruments" shows each instrument once, in the first section that fits:
+
+1. "Needs you": an open paper position, an agent position that needs attention, "Price data stopped", a paused bot.
+2. "New signals, last hour", the newest first. A signal is new for one hour after the start of its bar, whatever its verdict.
+3. "Your instruments": the favourites in their order, then the others with a bot or an active agent.
+4. One section for each category. Its heading also counts the instruments of the category that stand above it.
+
+- When more than three instruments have only "Price data stopped" as a reason, they stay in their other sections, and one line in
+  "Needs you" stands for all of them.
+- A position whose instrument is not in the list stands in "Needs you" with a link of its own.
+- "Nothing needs you." shows only when the last reads of the instruments, the health, both kinds of positions and the bots
+  were good, the connection is there and the system status has no fault. After a failed read of the health, the last known
+  price faults stay.
+- The box "Mine" limits each category to the favourites and to instruments with a bot, an active agent, an open paper
+  position or an agent position that needs attention. For the copilot it is the filter "Only with a bot or agent".
+- A search covers all instruments, also by category and group, and Enter opens the first match.
+- An OANDA price that is more than 15 minutes old is grey and shows its time.
+- From 1180 px of page width, without the copilot, the categories stand beside the list. A narrower page has a select. Below
+  700 px each row has two lines.
+
+A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
+`config/candle-symbols.json`.
+
 ## Import the legacy history
 
 `go run ./cmd/import` copies legacy history and the bot map into the platform SQLite store in one transaction. It

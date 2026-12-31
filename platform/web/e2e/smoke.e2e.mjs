@@ -22,6 +22,7 @@
 // six markets and read the header, the status line, the marks, the order and the height of the tiles, the controls and
 // the market filter on a phone, the colours of the results, the messages, the next step without a bot or agent, the search and the list.
 // Two more Desk checks open 64 instruments and count the requests of those near the screen, away from it and after a return. The
+// checks of the Desk "Split" open 64 instruments with prepared answers and read its sections, categories, texts, parts, prices, search and requests. The
 // landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
 // check measures each tab of the Settings page, one follows the links to a tab, and one
@@ -3222,6 +3223,268 @@ Object.assign(PAGE_CHECKS, {
     await Promise.all(prices.map((p) => p.route.fulfill(price(93.02))));
     await seen(page.locator(`a[href^="/instruments/${slug}"]`).getByTitle('Live mid price'));
     expect(await page.evaluate(() => document.activeElement === window.kept), `${slug} loses the focus with its answer`);
+  },
+});
+
+// The Desk "Split" with the 18 instruments of OANDA, the four funds and 42 stocks. Without more data, nothing needs the operator.
+const quiet = (symbol, name, market) => ({ ...deskRow(symbol, name, market), lastSignal: undefined, lastSignalAt: undefined, trades: 0, wins: 0, realized: 0 });
+const alpaca = (ticker, name, market) => quiet(`ALP/${ticker}`, `${name} (${ticker}, Alpaca, one exchange)`, market);
+const SPLIT_ROWS = [
+  ...Object.entries(JSON.parse(readFileSync(join(here, '../../../config/candle-symbols.json'), 'utf8')).markets).flatMap(([market, list]) => list.map((r) => quiet(r.symbol, r.name, market))),
+  ...[['SPY', 'S&P 500'], ['QQQ', 'Nasdaq 100'], ['GLD', 'Gold'], ['USO', 'Oil']].map(([ticker, name]) => alpaca(ticker, `${name} fund`, 'funds')),
+  alpaca('AAPL', 'Apple Inc. Common Stock', 'stocks'), ...Array.from({ length: 41 }, (_, i) => alpaca(`S${10 + i}`, `Company ${10 + i} Inc.`, 'stocks')),
+];
+const minutesAgo = (n) => new Date(Date.now() - n * 60_000).toISOString();
+const splitState = (more = {}) => ({
+  ...deskState(), '/desk': { instruments: SPLIT_ROWS.map((r) => ({ ...r, ...more[r.symbol] })) }, '/settings': { revision: 1, settings: { bot: { bots: {} } } },
+  '/health': { ok: true, mode: 'shadow', degraded: [], halted: false, bots: [] }, '/positions': { positions: [] }, '/portfolio': { portfolio: { equity: 10020.5, positions: [] } },
+});
+// opens it and returns the list of the requests for a price, which grows; `price` changes the answer for a slug
+const openSplit = async (page, state, { viewport = VIEWPORTS.desktop, favs = [], price = () => ({}) } = {}) => {
+  const asked = [];
+  await stubDesk(page, state);
+  await page.route(/\/instruments\/[^/]+\/price$/, (route) => {
+    const slug = route.request().url().split('/').at(-2);
+    asked.push(slug);
+    return route.fulfill({ json: { mid: 93.02, prevMid: 93, time: new Date().toISOString() }, ...price(slug) });
+  });
+  await page.addInitScript((list) => { localStorage.setItem('ms-desk', 'split'); if (!localStorage.getItem('ms-desk-favs')) localStorage.setItem('ms-desk-favs', list); }, JSON.stringify(favs));
+  await page.setViewportSize(viewport);
+  await page.goto(BASE + '/', { waitUntil: 'load' });
+  await page.locator('.split-desk').waitFor({ timeout: SETTLE_CAP_MS });
+  return asked;
+};
+const splitNames = (page) => page.locator('.split-name').allInnerTexts();
+const splitRow = (page, name) => page.locator('.split-row').filter({ has: page.getByText(name, { exact: true }) });
+const splitHeads = (page) => page.locator('.split-list h3').allInnerTexts();
+const seesText = (scope, text) => scope.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: SETTLE_CAP_MS });
+const mineBox = (page) => page.getByRole('checkbox', { name: 'Mine', exact: true });
+const CALM = 'Nothing needs you.', CHECKING = 'Checking positions, faults and bots.';
+const paper = (instrument) => ({ id: 1, instrument, side: 'long', unrealized: 5 });
+const SPLIT_SIZES = [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], { width: 1024, height: 768 }, VIEWPORTS.desktop, { width: 1728, height: 1000 }];
+
+Object.assign(PAGE_CHECKS, {
+  'the Desk "Split" shows each of 64 instruments once by importance, and each category and "Mine" show their number and exactly their instruments': async (page) => {
+    const state = splitState({ 'EUR/USD': { lastSignal: 'buy', lastSignalAt: minutesAgo(59) }, 'GBP/USD': { lastSignal: 'sell', lastSignalAt: minutesAgo(61) }, 'ALP/AAPL': { agents: [deskAgent('a', 'Agent', 'M5')] } });
+    state['/portfolio'].portfolio.positions = [paper('XAU/USD')];
+    state['/positions'].positions = [agentPosition(7, 'XAG/USD', 'open', true)];
+    state['/health'].bots = [{ combo: 'BTC/USD|M15', pause: { id: 1, reason: 'loss' } }];
+    state['/settings'].settings.bot.bots = { 'BTC/USD|M15': { enabled: true }, 'NAS100/USD|M5': { enabled: true } };
+    await openSplit(page, state, { favs: ['DE30/EUR'] });
+    await seesText(page, 'Bot paused · M15');
+    await seesText(page, 'Agent position needs attention: open it');
+    await seesText(page, 'Paper long +5.00');
+    const heads = (await splitHeads(page)).join('|');
+    expect(heads === 'Needs you 3|New signals, last hour 1|Your other instruments 3|Commodities 4, 2 above|Indices 6, 2 above|Currencies 2, 1 above|Funds 4|US stocks 41, 1 above', `the headings are ${heads}`);
+    const names = await splitNames(page), links = await page.locator('.split-row > a').evaluateAll((els) => els.map((el) => el.pathname));
+    expect(names.length === 64 && new Set(names).size === 64 && new Set(links).size === 64, `${names.length} rows with ${new Set(names).size} names and ${new Set(links).size} addresses`);
+    const top = ['Gold, XAU/USD', 'Silver, XAG/USD', 'Bitcoin, BTC/USD', 'Euro, EUR/USD', 'DAX 40, DE30/EUR', 'Nasdaq 100, NAS100/USD', 'AAPL, Apple'];
+    expect(names.slice(0, 7).join('|') === top.join('|'), `the first rows are ${names.slice(0, 7)}`);
+    expect(await page.getByTitle('Apple Inc. Common Stock (AAPL, Alpaca, one exchange)', { exact: true }).count() === 1, 'the full name is missing');
+
+    const has = { 'All instruments': 64, Commodities: 6, Oil: 2, Gas: 1, Metals: 3, Indices: 8, US: 3, Europe: 3, Asia: 2, Currencies: 3, Crypto: 1, Funds: 4, 'US stocks': 42 };
+    const own = { 'All instruments': 6, Commodities: 2, Metals: 2, Indices: 2, US: 1, Europe: 1, Crypto: 1, 'US stocks': 1 };
+    const title = page.locator('.split-title h2'), entries = page.getByRole('group', { name: 'Market', exact: true }).getByRole('button'), select = page.getByRole('combobox', { name: 'Category', exact: true });
+    for (const mine of [false, true]) {
+      await page.setViewportSize(VIEWPORTS.desktop);
+      await mineBox(page).setChecked(mine);
+      const want = Object.keys(has).map((name) => `${name} ${(mine ? own : has)[name] ?? 0}`);
+      const got = await entries.evaluateAll((els) => els.map((el) => `${el.firstChild.firstChild.textContent} ${el.lastChild.textContent}`));
+      expect(got.join() === want.join(), `the categories are ${got}`);
+      const options = (await page.locator('.split-tools option').allTextContents()).map((t) => t.trim().replace(/[()]/g, ''));
+      expect(options.join() === want.join(), `the select has ${options}`);
+      for (const [i, name] of Object.keys(has).entries()) {
+        if (i % 2) await page.setViewportSize(VIEWPORTS.phone); else await page.setViewportSize(VIEWPORTS.desktop);
+        if (i % 2) await select.selectOption({ index: i }); else await entries.nth(i).click();
+        const shown = await splitNames(page), count = (mine ? own : has)[name] ?? 0;
+        expect(shown.length === count && new Set(shown).size === count, `${name}, mine ${mine}: ${shown.length} rows`);
+        expect(await title.textContent() === `${name}${mine ? ', only mine' : ''}` && await mineBox(page).isChecked() === mine, `the title is ${await title.textContent()}`);
+        if (i && !mine) expect(shown.every((n) => names.includes(n)) && !(await splitHeads(page)).length, `${name} shows a heading`);
+        if (name === 'Metals') expect(shown.slice(0, 2).join('|') === top.slice(0, 2).join('|'), `the metals are ${shown}`);
+      }
+    }
+    await page.setViewportSize(VIEWPORTS.phone);
+    await select.selectOption('crypto');
+    await page.getByRole('button', { name: '3 need you', exact: true }).click();
+    expect(await title.textContent() === 'All instruments' && !await mineBox(page).isChecked() && (await splitNames(page)).length === 64, 'the counter does not open all instruments');
+  },
+  'the Desk "Split" says that nothing needs the operator only after five good reads, and keeps the known price faults after a failed read of the health': async (page) => {
+    const state = splitState(), notice = page.locator('.split-notice');
+    const says = async (want, when) => {
+      await page.waitForFunction((text) => document.querySelector('.split-notice')?.textContent === text, want, { timeout: SETTLE_CAP_MS }).catch(async () => { throw new Error(`${when}: the text is "${await notice.textContent()}"`); });
+    };
+    const PARTS = { '/desk': 'Instruments', '/health': 'System status, bots', '/portfolio': 'Positions', '/positions': 'Positions', '/settings': 'Bots' };
+    await page.clock.install();
+    await page.addInitScript(() => { window.EventSource = class extends EventTarget { constructor() { super(); window.stream = this; setTimeout(() => this.onopen?.(), 0); } close() {} }; });
+    await openSplit(page, state);
+    await says(CALM, 'five good reads');
+    for (const [path, part] of Object.entries(PARTS)) {
+      state.hang = path;
+      await page.reload({ waitUntil: 'load' });
+      await says(CHECKING, `${path} does not answer`);
+      await page.waitForTimeout(500);
+      await says(CHECKING, `${path} still does not answer`);
+      state.hang = false;
+      const good = state[path];
+      delete state[path];
+      await page.reload({ waitUntil: 'load' });
+      await says(`${part} could not be read. This list can be incomplete.`, `${path} fails at first`);
+      state[path] = good;
+      await page.clock.fastForward(60_000);
+      await says(CALM, `${path} answers again`);
+      delete state[path];
+      await page.clock.fastForward(60_000);
+      await says(`${part} could not be read. This list can be incomplete.`, `${path} fails later`);
+      state[path] = good;
+    }
+    state['/health'].degraded = [DESK_FAULT('feed_age', 'stored candles are more than 3 bars behind for XAU/USD|M5')];
+    await page.clock.fastForward(60_000);
+    const gold = splitRow(page, 'Gold').getByText('Price data stopped', { exact: true });
+    await gold.waitFor({ timeout: SETTLE_CAP_MS });
+    await says('', 'a fault');
+    delete state['/health'];
+    await page.clock.fastForward(60_000);
+    await says('System status, bots could not be read. This list can be incomplete.', 'the health fails with a known fault');
+    expect(await gold.count() === 1 && (await splitHeads(page))[0] === 'Needs you 1', 'a failed read removes the fault');
+
+    state['/health'] = splitState()['/health'];
+    await page.clock.fastForward(60_000);
+    await says(CALM, 'the fault is over');
+    state.down = true;
+    await page.evaluate(() => window.stream.onerror());
+    await page.clock.fastForward(6000);
+    await page.locator('.split-top').getByText('No connection to the server.').waitFor({ timeout: SETTLE_CAP_MS });
+    await says('', 'the connection is lost');
+  },
+  'the Desk "Split" shows a position without its instrument, and more than three stopped prices as one line': async (page) => {
+    const state = splitState(), stocks = SPLIT_ROWS.slice(-18);
+    state['/portfolio'].portfolio.positions = [paper('XPD/USD')];
+    state['/positions'].positions = [agentPosition(12, 'XCU/USD', 'open', true)];
+    await openSplit(page, state);
+    await page.getByText('Needs you 2', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const links = await page.locator('.split-row > a:first-child').evaluateAll((els) => els.map((el) => `${el.textContent} ${el.pathname}`));
+    expect(links.join('|') === 'XPD/USDPaper long +5.00 /portfolio|XCU/USDAgent position needs attention: open it /positions/12', `the lines are ${links}`);
+    await page.unrouteAll();
+
+    state['/portfolio'].portfolio.positions = [paper('XAU/USD')];
+    state['/positions'].positions = [];
+    state['/health'].bots = [{ combo: 'BTC/USD|M15', pause: { id: 1, reason: 'loss' } }];
+    state['/health'].degraded = [DESK_FAULT('feed_age', `stored candles are more than 3 bars behind for ${stocks.map((r) => `${r.symbol}|M5`).join(', ')}`)];
+    await openSplit(page, state);
+    await page.getByText('Needs you 3', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const needs = await page.getByRole('region', { name: 'Needs you', exact: true }).getByRole('listitem').allInnerTexts();
+    expect(needs.length === 3 && needs[0].includes('Gold') && needs[1] === 'Price data stopped for 18 instruments' && needs[2].includes('Bitcoin'), `the entries are ${JSON.stringify(needs)}`);
+    await seesText(page, '3 need you');
+    expect(await page.getByRole('region', { name: 'US stocks', exact: true }).getByText('Price data stopped', { exact: true }).count() === 18, 'a stopped stock has no mark');
+  },
+  'the Desk "Split" has each part of the Desk at three sizes, no layout fault, and a form that follows the width of the page': async (page) => {
+    await page.clock.install();
+    const state = splitState({ 'NAS100/USD': { agents: [...THREE_AGENTS, deskAgent('off', 'Old', 'H1', false)], lastSignal: 'sell', lastSignalAt: minutesAgo(180), trades: 4, wins: 1, realized: -10 } });
+    state['/portfolio'].portfolio.positions = [paper('XAU/USD')];
+    state['/positions'].positions = [agentPosition(7, 'BTC/USD', 'open', true)];
+    state['/health'].bots = [{ combo: 'BTC/USD|M15', pause: { id: 1, reason: 'loss' } }];
+    state['/settings'].settings.bot.bots = { 'BTC/USD|M15': { enabled: true }, 'NAS100/USD|M5': { enabled: true }, 'NAS100/USD|H1': { enabled: true } };
+    state['/swing-trades'].trades = [{ instrument: 'SPX500/USD', entryTime: '2026-12-29T21:00:00Z', entryPrice: 100, price: 101 }];
+    await openSplit(page, state, { favs: ['DE30/EUR'] });
+    const bitcoin = splitRow(page, 'Bitcoin');
+    const parts = async (bots) => {
+      for (const text of ['Paper trading only', 'Equity 10,020.50', 'Paper long +5.00', ...bots, '▼ Sell', '3 agents', 'Swing trades', '+1.0%', 'Agent position needs attention: open it']) {
+        const found = page.locator('main').getByText(text, { exact: true }).filter({ visible: true });
+        await found.first().waitFor({ timeout: SETTLE_CAP_MS });
+      }
+      expect(await page.locator('.realized').isVisible() && /^Updated \d\d:\d\d/.test(await page.locator('.split-account').getByText('Updated').innerText()), 'the result or the time of the last read is missing');
+      expect(await bitcoin.locator('a').first().getAttribute('href') === '/instruments/btc-usd?granularity=M15', 'the link of the paused bot loses its timeframe');
+      expect(await page.locator('.split-row .fav').count() === 64 && await page.getByRole('button', { name: 'Remove DAX 40 from favourites', exact: true }).isVisible(), 'a star is missing');
+    };
+    for (const viewport of [VIEWPORTS.desktop, LANDSCAPE['a landscape phone'], VIEWPORTS.phone]) {
+      await page.setViewportSize(viewport);
+      await seesText(page.locator('.split-account'), HEALTHY);
+      await parts(['Bot on · M5 H1', 'Bot paused · M15']);
+      const [account, last] = [await page.locator('.split-account').boundingBox(), await page.locator('.split-row').last().boundingBox()];
+      expect((account.y > last.y) === (viewport.height === 340), `${viewport.width} px: the account is at ${account.y} px, the last row at ${last.y} px`);
+    }
+    delete state['/health'];
+    await page.clock.fastForward(60_000);
+    await parts(['Bot state unknown · M5 H1', 'Bot state unknown · M15']);
+    const fault = await page.locator('.split-top .msg').boundingBox();
+    expect(fault.y + fault.height <= (await page.locator('.split-account').boundingBox()).y, 'the fault stands below the account');
+    const faults = await measureLayout(page, SPLIT_SIZES);
+    expect(!faults.length, faults.join('; '));
+
+    // the form without and with the copilot beside the page
+    const form = async () => `${await page.locator('.split-views').isVisible() ? 'categories' : 'select'}, ${await bitcoin.evaluate((el) => (el.querySelector('.split-facts').getBoundingClientRect().top >= el.querySelector('.split-name').getBoundingClientRect().bottom ? 'two lines' : 'one line'))}`;
+    for (const [open, want] of [[false, ['select, two lines', 'select, one line', 'select, one line', 'categories, one line', 'categories, one line']], [true, [, , 'select, two lines', 'select, one line', 'categories, one line']]]) {
+      if (open) await openCopilot(page);
+      for (const [i, viewport] of SPLIT_SIZES.entries()) {
+        if (!want[i]) continue; // there the copilot covers the page
+        await page.setViewportSize(viewport);
+        expect(await form() === want[i], `${viewport.width} px, copilot ${open}: ${await form()}`);
+        const low = await page.evaluate(lowControls), rows = await page.locator('.split-row').evaluateAll((els) => Math.min(...els.map((el) => el.getBoundingClientRect().height)));
+        expect(!low.length && rows >= 44, `${viewport.width} px: low controls ${low}, the lowest row has ${rows} px`);
+      }
+    }
+  },
+  'the Desk "Split" shows an old OANDA price in grey with its time, and a closed fund as closed': async (page) => {
+    const times = { 'xau-usd': minutesAgo(14), 'xag-usd': minutesAgo(16), 'xpt-usd': null, 'alp-gld': minutesAgo(16) };
+    await openSplit(page, splitState(), { viewport: { width: 1440, height: 5000 }, price: (slug) => (slug === 'alp-spy' ? { status: 409, json: { error: 'closed', code: 'market_closed' } } : slug === 'alp-uso' ? { status: 502, json: { error: 'down' } }
+      : slug in times ? { json: { mid: 93.02, prevMid: 93, time: times[slug] } } : {}) });
+    const shown = await page.evaluate((t) => new Date(t).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), times['xag-usd']);
+    for (const [name, text, grey] of [['Gold', '93.02', false], ['Silver', `93.02 ${shown}`, true], ['Platinum', '93.02', false], ['GLD', '93.02', false], ['SPY', 'Market closed', true], ['USO', '–', true]]) {
+      const price = splitRow(page, name).locator('.split-price');
+      await price.getByText(text.split(' ')[0]).first().waitFor({ timeout: SETTLE_CAP_MS });
+      const got = (await price.innerText()).replace(/\s+/g, ' ');
+      expect(got === text && (await colorOf(price) === (await colorVars(page)).muted) === grey, `${name} shows "${got}" in ${await colorOf(price)}`);
+    }
+  },
+  'the search of the Desk "Split" covers categories and groups, and Enter opens the first match at once': async (page) => {
+    const box = searchBox(page), nowhere = 'No instrument matches.';
+    await openSplit(page, splitState());
+    await seesText(page, CALM);
+    const finds = async (text, line, first) => {
+      await box.fill(text);
+      await searchLine(page).getByText(line, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      const names = await splitNames(page);
+      expect(names.slice(0, first.length).join('|') === first.join('|') && !(await splitHeads(page)).length, `"${text}" finds ${names}`);
+    };
+    await page.getByRole('group', { name: 'Market', exact: true }).getByRole('button', { name: /^Crypto/ }).click();
+    await finds('oil', '3 matches', ['Brent Crude, BCO/USD', 'WTI Crude, WTICO/USD', 'USO, Oil fund']);
+    await finds('US stocks', '42 matches', ['AAPL, Apple']);
+    await finds('s1', '11 matches', ['S10, Company 10']); // NAS100 also holds the text
+    await finds('usd sp', '1 match', ['S&P 500, SPX500/USD']);
+    await page.getByRole('group', { name: 'Market', exact: true }).getByRole('button', { name: /^Metals/ }).click();
+    expect(await box.inputValue() === '' && (await splitNames(page)).length === 3, 'a category keeps the text');
+    await finds('silver', '1 match', ['Silver, XAG/USD']);
+    await mineBox(page).check();
+    expect(await box.inputValue() === '' && await page.getByText('You have no favourites and no bots yet.').isVisible(), '"Mine" keeps the text, or the empty list has another text');
+    await box.press('Enter');
+    await box.fill('nothing');
+    await box.press('Enter');
+    expect(await searchLine(page).textContent() === nowhere, 'Enter does not apply the text at once');
+    await page.waitForTimeout(500);
+    expect(page.url() === `${BASE}/`, `Enter without a match opens ${page.url()}`);
+    await box.fill('gold');
+    await box.press('Enter');
+    await page.waitForURL(`${BASE}/instruments/xau-usd`, { timeout: SETTLE_CAP_MS });
+  },
+  'on the Desk "Split" only rows at most 200 px away from the screen ask for the price': async (page) => {
+    for (const viewport of [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], VIEWPORTS.desktop, { width: 1728, height: 1000 }]) {
+      const asked = await openSplit(page, splitState(), { viewport }), when = `${viewport.width} by ${viewport.height}`;
+      await seesText(page, CALM);
+      const near = () => page.locator('.split-price').evaluateAll((els) => els.flatMap((el) => {
+        const { top, bottom } = el.getBoundingClientRect();
+        return Math.max(-bottom, top - innerHeight, 0) <= 200 ? el.closest('a').pathname.split('/').pop() : [];
+      }));
+      for (const part of [0, 1]) {
+        await page.evaluate((share) => scrollTo(0, share * document.documentElement.scrollHeight), part);
+        await still(page);
+        const from = asked.length, want = await near();
+        await page.waitForTimeout(2500);
+        const got = [...new Set(asked.slice(from))];
+        expect(want.length < 40 && got.length === want.length && got.every((slug) => want.includes(slug)), `${when}, part ${part}: ${got} ask, near are ${want}`);
+      }
+      await page.goto('about:blank');
+      await page.unrouteAll();
+    }
   },
 });
 
