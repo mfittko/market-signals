@@ -105,7 +105,7 @@ func TestReadAccountAcceptsNoOtherAnswer(t *testing.T) {
 		body   string
 		want   error
 	}{
-		"401": {401, full, ErrKeyRefused}, "403": {403, full, ErrKeyRefused}, "429": {429, full, ErrUnreachable}, "500": {500, full, ErrUnreachable}, "201": {201, full, ErrUnreachable},
+		"401": {401, full, ErrKeyRefused}, "403": {403, full, ErrKeyRefused}, "429": {429, full, ErrTooManyRequests}, "500": {500, full, ErrUnreachable}, "201": {201, full, ErrUnreachable},
 		"empty object":         {200, `{}`, ErrUnreachable},
 		"empty id":             {200, with(accountID, ""), ErrUnreachable},
 		"id in another form":   {200, with(accountID, "account-1"), ErrUnreachable},

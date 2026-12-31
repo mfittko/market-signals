@@ -195,6 +195,33 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func pastMessages(rows []chat.Message) []pastMsg {
+	var past []pastMsg
+	for _, m := range rows {
+		past = append(past, pastMsg{chatMsg{Role: m.Role, Content: m.Content}, storedPage(m.Context)})
+	}
+	return past
+}
+
+// chatInput reads what the model gets about a page, beside the history and without a question.
+func (s *Server) chatInput(ctx context.Context, p chatPlace, zone *time.Location, history []pastMsg) (map[string]any, error) {
+	input, err := s.chatMarket(ctx, p.Instrument, p.Granularity, zone)
+	if err != nil {
+		return nil, err
+	}
+	if input["instruments"], err = chat.Symbols(ctx, s.st.DB); err != nil {
+		return nil, err
+	}
+	view := map[string]string{"page": p.Page, "traderTimezone": p.TZ}
+	if p.Instrument != "" {
+		view["instrument"], view["granularity"] = p.Instrument, p.Granularity
+	} else if input["pageData"], err = s.pageData(ctx, p.chatPage); err != nil {
+		return nil, err
+	}
+	input["view"], input["history"] = view, history
+	return input, nil
+}
+
 // answerQuestion stores the question, answers it and stores the answer. It returns the conversation. send gets the events, and
 // the first one only after the question is stored. An error of send ends the answer.
 func (s *Server) answerQuestion(ctx context.Context, b chatQuestion, send func(any) error) (key string, err error) {
@@ -226,9 +253,7 @@ func (s *Server) answerQuestion(ctx context.Context, b chatQuestion, send func(a
 			if err != nil {
 				return err
 			}
-			for _, m := range rows {
-				history = append(history, pastMsg{chatMsg{Role: m.Role, Content: m.Content}, storedPage(m.Context)})
-			}
+			history = pastMessages(rows)
 		}
 		page, err := json.Marshal(b.chatPage)
 		if err != nil {
@@ -250,25 +275,18 @@ func (s *Server) answerQuestion(ctx context.Context, b chatQuestion, send func(a
 		return key, err
 	}
 
-	market, err := s.chatMarket(ctx, b.Instrument, b.Granularity, zone)
+	market, err := s.chatInput(ctx, b.chatPlace, zone, history)
 	if err != nil {
 		return key, err
 	}
-	if market["instruments"], err = chat.Symbols(ctx, d); err != nil {
-		return key, err
-	}
-	view, scope := map[string]string{"page": b.Page, "traderTimezone": b.TZ}, chat.Thread{}
-	if b.Instrument != "" {
-		view["instrument"], view["granularity"] = b.Instrument, b.Granularity
-		scope = chat.Thread{Instrument: &b.Instrument, Granularity: &b.Granularity}
-	} else if market["pageData"], err = s.pageData(ctx, b.chatPage); err != nil {
-		return key, err
-	}
-	market["view"] = view
-	market["history"], market["question"] = history, b.text
+	market["question"] = b.text
 	input, err := json.Marshal(market)
 	if err != nil {
 		return key, err
+	}
+	scope := chat.Thread{}
+	if b.Instrument != "" {
+		scope = chat.Thread{Instrument: &b.Instrument, Granularity: &b.Granularity}
 	}
 	tools := *s.cfg.ChatTools
 	tools.Stopped = b.stopped

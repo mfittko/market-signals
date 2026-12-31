@@ -17,6 +17,7 @@ keys also pay for these calls:
 - News triage and news summaries, when the news of an instrument is read.
 - Runs of enabled `llm` agents, while a worker runs.
 - The strategy coach, autogrill, the console chat, speech input and price predictions, when they are used.
+- The suggested questions of the copilot, while its panel is open.
 
 To prevent this, run this command on the store file before the api and the worker start:
 
@@ -29,11 +30,13 @@ sqlite3 <store file> "UPDATE settings SET value = 'false' WHERE key IN ('PUSHOVE
     ON CONFLICT (key) DO UPDATE SET value = excluded.value"
 ```
 
-The command switches off new Pushover messages and the paid bot decisions. The provider `none` stops the alert filter and
-the console chat, also when they used `claude-code`, which needs no key. The other callers also run with the provider
-`none`. They stop because their keys are deleted. `PUSHOVER_ENABLED` is read only when a message is queued, so a message
-that was already queued stops only because the Pushover keys are deleted. The command also disconnects the copy from the
-[Alpaca test account](../platform/README.md#alpaca-test-account), which otherwise both copies would use.
+The command switches off new Pushover messages and the paid bot decisions. The provider `none` stops the alert filter
+and the console chat, also when they used `claude-code`, which needs no key. It also stops the suggested questions. The
+other callers also run with the provider `none`. They stop because their keys are deleted. `PUSHOVER_ENABLED` is read
+only when a message is queued, so a message that was already queued stops only because the Pushover keys are deleted.
+The command also disconnects the copy from the [Alpaca test account](../platform/README.md#alpaca-test-account), which
+otherwise both copies would use. An order of one copy would then stop the other one, as
+[Watch of the Alpaca account](../platform/README.md#watch-of-the-alpaca-account) describes.
 
 To use these services in that copy later, enter the keys again, select the provider and switch Pushover and the paid
 decisions on. The command does not stop agents with the runtime `claude-code`. They use the `claude` login of the

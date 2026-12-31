@@ -225,7 +225,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | A worker that lost its lease cannot complete, heartbeat or overwrite | `queue_test.go`, `runtime_test.go` reassigned worker |
 | Duplicate completion is a no-op | `queue_test.go` duplicate completion |
 | An agent's `leaseSeconds` budget sets the lease at claim and heartbeat; without it the lease is 30 s | `queue_test.go` agent lease, `runtime_test.go` short lease |
-| A taken port fails before any reaper, alert dispatcher, candle keeper, monitor, pullback or strategy review pass; shutdown ends open streams, lets in-flight requests finish and stops the loops before the pool closes | `cmd/api/main_test.go`, `api_test.go` stop streams |
+| A taken port fails before any reaper, alert dispatcher, candle keeper, monitor, pullback, strategy review or Alpaca pass; shutdown ends open streams, lets in-flight requests finish and stops the loops before the pool closes | `cmd/api/main_test.go`, `api_test.go` stop streams |
 | Cancel discards a racing completion and leaves no proposal | `queue_test.go`, `runtime_test.go` cancel |
 | Tool allowlist and budget are enforced at execution, every denial audited | `queue_test.go`, `api_test.go` |
 | Instrument scope comes from the snapshot and ignores model arguments | `api_test.go` |
@@ -239,6 +239,8 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | An enabled `bot.bots` entry without its watcher pair, and the removal of a watched pair of an enabled flat bot, are refused in the write transaction; `botModelCalls` changes only through its operator route | `settings/store_test.go`, `api/settings_test.go` |
 | No request of the Alpaca client leaves for another address than the test system, also after a redirect, and no tracked file holds the address of real orders | `alpaca/client_test.go` |
 | An Alpaca key is stored only after the test system accepted it and the operator confirmed its account | `api/alpaca_test.go` |
+| Without a connected Alpaca account, the watch loop sends no request and stores nothing | `alpaca/loop_test.go` `TestWithoutAnAccountTheLoopReadsOnlyTheSettings` |
+| A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
 | A failed ledger operation writes nothing | `ledger/ledger_test.go` `TestInjectedErrorLeavesLedgerUnchanged` |
 | A repeated ledger idempotency key books nothing twice; a key reused for another position is refused | `ledger/ledger_test.go` `TestSameKeyBooksOnce`, `TestKeyBoundToTarget` |
 | A second close of a position is refused by the UNIQUE key and leaves one trade | `ledger/ledger_test.go` `TestSecondCloseRefusedByUniqueKey` |
@@ -376,7 +378,7 @@ has no effect. The command that copied `data/settings.json` into the store exist
   each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
   button "Add bot" stores a new bot that is off. A stored key without a schema entry, such as a `jobOwner.*` flag of an
   older store, is not returned and changes nothing.
-- Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
+- Model calls: every Go model call of the `llm` runtime, grill, autogrill, news triage and the suggested questions goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, from the keys `OPENAI_*`, `provider`, `models` and
   `model`), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but
   the filter selects its own primary and fallback from `provider` and `llmFallbackProvider`
@@ -429,13 +431,14 @@ has no effect. The command that copied `data/settings.json` into the store exist
 
 ## Alpaca test account
 
-The console can connect one test account of Alpaca, which holds test money only. At present the program reads this account
-only when you check or connect a key. It sends no order. Without a stored key, the program works as before.
+The console can connect one test account of Alpaca, which holds test money only. While an account is connected, the api
+[watches it](#watch-of-the-alpaca-account). At present the program only reads this account and sends no order. Without a
+connected account, the watch loop sends no request to Alpaca.
 
 To connect the account:
 
 1. Set `MS_OPERATOR_TOKEN` in the env file and restart the api, if the variable is missing.
-2. Create a key in the test account. Use an account without orders and positions.
+2. Create a key in the test account. Use a new or never used account. An account with an old order or a position stops.
 3. Open **Settings → Providers**, enter the key ID, the secret and the operator token in the card "Alpaca", and press
    "Check key". The api reads the account and stores nothing.
 4. If the dialog gives a number, compare it with the Alpaca dashboard. Press "Connect". The api reads the account again
@@ -453,14 +456,15 @@ Limits of the test account:
 
 - A key of a real account does not work at the test address, and the api refuses it.
 - One account can be connected at a time. To change it, press "Disconnect" and connect the other one. "Disconnect" removes
-  the key and the account from this program. Orders and positions stay at Alpaca.
+  the key and the account from this program. Orders and positions stay at Alpaca. Our record and an open stop stay in the
+  database, and they apply again when you connect the same account.
 - When you delete the test account at Alpaca and open a new one, the new one needs new keys. Disconnect the old one first.
 - The key is stored as plain text in the database and its backups. For a copied database, see
   [A restored or copied store](../docs/job-owners.md#a-restored-or-copied-store).
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/alpaca` | `connected`, and in `numberEnd` the last four characters of the account number. `numberEnd` is empty when the number has fewer than five characters. The route sends no request to Alpaca. |
+| `GET /api/v1/alpaca` | `connected`, and in `numberEnd` the last four characters of the account number. `numberEnd` is empty when the number has fewer than five characters. While an account is connected, also the fields of the [watch](#watch-of-the-alpaca-account). The route itself sends no request to Alpaca. |
 | `PUT /api/v1/operator/alpaca/key` with `keyId` and `secret` | The `account` with `id`, `number`, `status`, `currency` and `value`. A value that Alpaca did not give is empty. |
 | The same route with `accountId` | Stores the connection and answers `revision` and `changed` |
 | `DELETE /api/v1/operator/alpaca/key` | Removes the connection and answers `revision` and `changed`. Without a connection, `changed` is empty. |
@@ -475,6 +479,54 @@ The operator routes need the operator token. A refused request stores nothing:
 | Alpaca gave no usable answer within 10 seconds | 502 `alpaca_unreachable` | Try again later. |
 | The key now belongs to another account | 409 `alpaca_account_changed` | Check the key again. |
 | An account is connected already | 409 `alpaca_connected` | Disconnect first. |
+
+### Watch of the Alpaca account
+
+A loop in the api (`internal/alpaca/loop.go`) looks every 5 seconds. Without a connected account, it reads only the
+settings. With one, a round reads the account, the newest 500 orders and then the positions, and compares them with our
+record in `alpaca_orders`. A round runs in these cases:
+
+- An order of our record is waiting or open. An order is final with the status `filled`, `canceled`, `expired`, `rejected`
+  or `replaced`. Every other status counts as open.
+- The last complete round saw a difference for the first time.
+- The last round is 60 seconds old.
+
+After the answer 429, the loop pauses for 60 seconds.
+
+The account must hold exactly our order, and one long position with its filled quantity. Before our first order, it must
+hold no order and no position. Everything else is a difference. Cash is shown and not compared.
+
+A difference counts when two complete rounds in a row show the same one, at least 5 seconds apart. The api then stores one
+stop in `alpaca_stops` and queues one message in the same transaction. The program never trades because of a difference.
+A stop belongs to its account and has no end. It stays after a restart, a disconnect and a new connection of the same
+account. To continue, look at both sides, disconnect, and connect a new test account.
+
+These cases also cause a stop:
+
+- You restore a backup that is older than an order. The restored record does not hold this order.
+- Two installations use the same account. Each one knows only its own orders, so an order of one is a difference for the
+  other. Use one test account per installation.
+
+While an account is connected, `GET /api/v1/alpaca` also answers these fields. The first five come from memory. They are
+empty after a start of the api until the next round.
+
+| Field | Content |
+|---|---|
+| `value`, `cash` | The text of Alpaca, empty when it was not given |
+| `positions` | A list of `symbol`, `side` and `qty` |
+| `lastRound` | The time of the last complete round, or null |
+| `failure` | The reason when the last round failed, else empty. The values above then stay those of the last complete round. The next complete round removes the reason. |
+| `order` | Our order, or null: `symbol`, `side`, `qty`, `type`, `timeInForce`, `state`, `sentAt`, `status` as Alpaca sent it, `filledQty`, `averagePrice`, `filledAt` and `reason` |
+| `stop` | The open stop, or null: `startedAt`, `difference` with both sides, and `recovery` |
+
+| `failure` | Recovery |
+|---|---|
+| Alpaca refused the key | Disconnect, and connect the account with a new key. |
+| Too many requests | None is needed. The program tries again after one minute. |
+| No usable answer | None is needed. The program tries again. A value in another form than a plain decimal is also no usable answer. |
+| The key belongs to another account | Disconnect, and connect the account again. |
+
+A stop and a failed round do not appear in health.
 
 ## Completed-bar market rules
 
@@ -636,8 +688,28 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
   reason, because the operator reads the same text on the page. A fail-safe hold holds a raw error, so its text stays out.
 - A question stores its page in `chat_messages.context`. The history for the model names the page or the chart of each
   earlier question. A message without a valid page there, such as an imported one, has no name.
-- `web/lib/copilot-pages.ts` maps a path of the console to the page name, the line "Sees ..." and the three questions above
-  the message field. The line promises only what the table above lists, so change both together.
+- `web/lib/copilot-pages.ts` maps a path of the console to the page name, the line "Sees ..." and the three fixed questions
+  above the message field. The line promises only what the table above lists, so change both together.
+
+### Suggested questions
+
+`POST /api/v1/chat/suggestions` takes the fields of `POST /api/v1/chat` without `message`, with the same checks. It answers
+`{"suggestions":[...]}` with three different questions of at most 40 characters each (`internal/api/chat_suggestions.go`). The
+model gets the data that a question on this page gets and the last 4 messages of the conversation, all as untrusted data. The
+route stores no message. Its model call has the call site `suggestions` in the spend ledger and counts toward the daily cap.
+
+- The route uses the provider of news triage and strategy coaching (`settings.LLM`): the stored `OPENAI_API_KEY` with OpenAI
+  or with the OpenAI-compatible endpoint, also when the copilot runs on the Claude Code login. Without such a key the fixed
+  questions stay.
+- Without a configured model and at the daily cap it answers 503. It also answers 503, without a model call, when the
+  selected provider cannot run the copilot (`none`, `anthropic` or `pi`), also with a stored `OPENAI_API_KEY`. A failed call
+  and a reply of another form answer 502. The answer and the log line of the route hold no text of the provider. The gateway
+  logs a clipped error text, as for each model call.
+- The console asks 1 second after the panel opens, the page changes, an answer is complete or another conversation opens. It
+  asks once for the same page and the same last answer, also after an error. A closed panel, a running answer, a loading
+  chart and voice stop the request. A model call that was already sent still ends, so the spend ledger gets its real usage.
+- The fixed questions show until the first reply. An error is not shown, and the present questions stay. A reply that arrives
+  while the keyboard focus is on a question is dropped.
 
 ### Map of the pages
 
@@ -933,7 +1005,8 @@ Known limits:
 `internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice, the notice of the
 stop at equity 0 or lower and the bot pause notice. The pullback recorder, when it is on, enqueues its
 [setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages).
-The [weekly strategy review](#weekly-strategy-review) enqueues its message. The `rules` hook enqueues the new fires of
+The [weekly strategy review](#weekly-strategy-review) enqueues its message, and the
+[watch of the Alpaca account](#watch-of-the-alpaca-account) the notice of a stop. The `rules` hook enqueues the new fires of
 the [alert rules](#alert-rules) without a model call. The `watch` hook does the same for the updates and conclusions of
 the [follow-through watches](#follow-through-watches).
 The flip hook enqueues flip and impulse alerts in the transaction that records them, after the LLM filter judges the
@@ -964,7 +1037,8 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
 - Links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. A Pushover message
   leaves out a loopback link. The bot pause notice links to `/settings#bots`. The drawdown halt notice
   and the notice of the stop at equity 0 or lower link to `/portfolio`. When `consoleUrl` cannot be read, all three use
-  the default address, so the pause and each halt still take effect.
+  the default address, so the pause and each halt still take effect. The notice of an Alpaca stop links to
+  `/portfolio/alpaca`. The console does not have this page yet.
 - `/api/v1/health` lists `filter_failing` in `degraded` when the LLM filter failed for
   every judged flip at the newest three bar close times of all pairs. Flips that close together count once, so one
   short outage does not raise it. Failed flips from an import of a Node database count too, so the condition can

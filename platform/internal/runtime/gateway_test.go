@@ -111,6 +111,21 @@ func TestGatewayReadsTheConfigOnEveryCall(t *testing.T) {
 	}
 }
 
+func TestGatewayRefusesARedirectToAnotherServer(t *testing.T) {
+	other := newStub(t, 200)
+	var hits atomic.Int32
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer first.Close()
+	g, _ := gateway(fixed(first.URL), nil)
+	_, err := complete(g, context.Background())
+	if reason(t, err) != runtime.ReasonProvider || hits.Load() != 1 || other.hits.Load() != 0 {
+		t.Fatalf("a redirect must fail with no second request: %v, first %d, other %d", err, hits.Load(), other.hits.Load())
+	}
+}
+
 func TestGatewayNotConfigured(t *testing.T) {
 	for name, src := range map[string]runtime.ConfigSource{
 		"configured false": func(context.Context) (runtime.ProviderConfig, error) { return runtime.ProviderConfig{}, nil },
