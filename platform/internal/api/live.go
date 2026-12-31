@@ -77,14 +77,21 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// failRead answers a candle read error: 503 with a hint for a stale store, else 500.
+// failRead answers a candle read error: 503 with a hint for a stale store, 503 for prices that are off, else 500.
 func (s *Server) failRead(w http.ResponseWriter, err error) {
+	if marketdata.IsPricesOff(err) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": pricesOffCode})
+		return
+	}
 	if errors.Is(err, marketdata.ErrStale) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "hint": staleHint})
 		return
 	}
 	s.fail500(w, err)
 }
+
+// pricesOffCode marks an answer without prices, because the operator hides the instrument or switched OANDA off.
+const pricesOffCode = "prices_off"
 
 // staleHint points the operator at the keeper's health conditions.
 const staleHint = "check the keeper in health"
@@ -113,7 +120,11 @@ func (s *Server) price(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		body := map[string]any{"error": err.Error()}
+		if marketdata.IsPricesOff(err) {
+			body["code"] = pricesOffCode
+		}
+		writeJSON(w, http.StatusBadGateway, body)
 		return
 	}
 	writeJSON(w, http.StatusOK, p)

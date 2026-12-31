@@ -5,7 +5,8 @@ import { api, money, type DeskRow, type Health, type ShadowPosition } from '@/li
 import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
 import { priceStopped, systemStatus } from '@/lib/health-text';
 import { useLive, useNow } from '@/lib/live';
-import { useLivePrice } from '@/lib/live-price';
+import { liveTitle, useLivePrice, type Tick } from '@/lib/live-price';
+import { oldTrade } from '@/lib/time';
 import { BotBadge, useActiveBots } from '@/lib/bots';
 import { shownLook } from '@/lib/theme';
 import { DeskSplit, type PaperPosition } from '@/components/DeskSplit';
@@ -25,9 +26,19 @@ const save = (k: string, v: string) => { try { localStorage.setItem(k, v); } cat
 
 const tone = (dir: number) => (dir > 0 ? 'good-t' : dir < 0 ? 'bad-t' : '');
 
-function ListPrice({ slug }: { slug: string }) {
-  const { ref, p, closed } = useLivePrice(slug);
-  return <span ref={ref} className={p ? `num mid ${tone(p.dir)}` : 'mid muted'} title={p ? 'Live mid price' : undefined}>{p ? p.mid : closed ? 'Market closed' : '–'}</span>;
+// An old last trade is grey and shows its time, a newer price has the time in its tooltip.
+function priceLook(symbol: string, p: Tick) {
+  const old = oldTrade(symbol, p.time, Date.now());
+  return {
+    look: old ? 'muted old' : tone(p.dir), title: old ? undefined : liveTitle(p),
+    text: old ? <>{p.mid} <span className="small">{old}</span></> : p.mid,
+  };
+}
+
+function ListPrice({ r }: { r: DeskRow }) {
+  const { ref, p, closed } = useLivePrice(r.slug);
+  const shown = p && priceLook(r.symbol, p);
+  return <span ref={ref} className={shown ? `num mid ${shown.look}` : 'mid muted'} title={shown?.title}>{shown ? shown.text : closed ? 'Market closed' : '–'}</span>;
 }
 
 const lastSignal = (r: DeskRow) => (r.lastSignal ? <>Last signal <strong>{r.lastSignal}</strong> <Ago iso={r.lastSignalAt} /></> : 'No signals');
@@ -35,10 +46,11 @@ const lastSignal = (r: DeskRow) => (r.lastSignal ? <>Last signal <strong>{r.last
 // Symbol, latest tick and candle strip of one card. The same tick moves the strip's forming candle, so price and strip agree.
 function LiveRow({ r, gran, height }: { r: DeskRow; gran: string; height: number }) {
   const { ref, near, p, closed } = useLivePrice(r.slug);
+  const shown = p && priceLook(r.symbol, p);
   return <>
     <div ref={ref} className="row small live"><span className="muted">{r.symbol}</span>
       {closed && <span className="muted">Market closed</span>}
-      {p && <span className={`num price ${tone(p.dir)}`} title="Live mid price">{p.mid}</span>}</div>
+      {shown && <span className={`num price ${shown.look}`} title={shown.title}>{shown.text}</span>}</div>
     <MiniCandles slug={r.slug} gran={gran} near={near} height={height} price={p} />
   </>;
 }
@@ -196,7 +208,7 @@ export default function Desk() {
       <Link href={href(r)} className="line">
         <strong>{r.name}</strong>
         <span className="symbol small muted">{r.symbol}</span>
-        <ListPrice slug={r.slug} />
+        <ListPrice r={r} />
         <span className="signal small muted">{lastSignal(r)}</span>
         <span className="marks"><BotBadge grans={bots?.get(r.symbol)} />{agents > 0 && <span className="small muted">{agents} {agents === 1 ? 'agent' : 'agents'}</span>}{stopped(r)}</span>
       </Link>
@@ -257,7 +269,7 @@ export default function Desk() {
   const finder = (onEnter?: () => void) => rows && <input ref={box} type="text" className="find" placeholder="Find an instrument" aria-label="Find an instrument" autoComplete="off" autoCorrect="off" value={text}
     onInput={(e) => e.stopPropagation()} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setText(''); else if (e.key === 'Enter') onEnter?.(); }} />;
   const statusText = status && (status.ok ? <Link href="/runs" className="good-t"><span className="dot" aria-hidden="true" />{status.lines[0]}</Link>
-    : <div className="msg err"><div>{status.lines.map((line) => <div key={line}>{line}</div>)}</div><Link href="/runs">Open Runs</Link></div>);
+    : <div className="msg err"><div>{status.lines.map((line) => <div key={line}>{line}</div>)}</div>{health?.oandaOff && <Link href="/settings#providers">Open Settings</Link>}<Link href="/runs">Open Runs</Link></div>);
   const errors = <>
     {error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{error}</div>}
     {swing?.error && !error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{swing.error}</div>}

@@ -52,6 +52,12 @@ test('the faults keep the order of the api, halted trading is last and no senten
   ]);
 });
 
+test('a switched off OANDA is named and is not healthy', () => {
+  const state = (oandaOff) => systemStatus(false, { ...health(), oandaOff }, rows, NOW);
+  assert.deepEqual(state(true), { ok: false, lines: ['OANDA is switched off, so its instruments get no new prices. Switch it on in Settings, tab Providers.'] });
+  assert.equal(state(false).ok, true);
+});
+
 test('the first state that applies wins: lost, unknown, faults, healthy', () => {
   const faulty = health([fault('worker_missing')], true);
   for (const h of [undefined, null, faulty, health()]) {

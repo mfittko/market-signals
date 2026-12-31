@@ -7,6 +7,12 @@ import { watcherEntries } from '@/lib/watcher-merge';
 // The health route names a bot by this form of its key in bot.bots.
 export const pairOf = (combo: string) => watcherEntries(combo)[0] ?? combo;
 
+// The address of the decisions of one pair on the Evaluation page.
+export function decisionsLink(pair: string) {
+  const [instrument, granularity] = pair.split('|');
+  return `/evaluation?${new URLSearchParams({ instrument, granularity })}#bot-decisions`;
+}
+
 // The active pauses of the paper bots by pair.
 export const pausesOf = (health: Health) => new Map(health.bots?.flatMap((b) => (b.pause ? [[b.combo, b.pause] as [string, BotPause]] : [])));
 const readPauses = async () => pausesOf(await api<Health>('/health'));

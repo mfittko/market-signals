@@ -1,4 +1,4 @@
-// Operator workflow checks of the built console, run after the route smoke against the same
+// Operator workflow checks of the built console, run after the swing and evaluation checks against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
 // cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, suggestions of the model, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, a voice conversation with its interruptions, its ends, its strip and its pause, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
@@ -8,7 +8,7 @@
 // The scenarios of the filters and forms that the copilot fills in read the names and values in internal/chat/pages.json.
 //   E2E_BASE_URL         console origin (default http://127.0.0.1:13000)
 //   E2E_OUT              failure artifacts: one screenshot per failing scenario and lines appended
-//                        to failures.jsonl; nothing there is deleted, so the smoke's artifacts stay
+//                        to failures.jsonl; nothing there is deleted, so the artifacts of the swing test stay
 //   E2E_WORKER_PID_FILE  pid of the worker; the last scenario stops it
 //   PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH  another WebKit build (default: the one Playwright pins)
 // Exits non-zero on any failure. A missing browser is a failure, never a skip.
@@ -1034,9 +1034,12 @@ scenario('the operator asks two spoken questions after one tap, hears the answer
     new MutationObserver((all) => all.forEach(({ target }) => { const text = target.parentElement?.closest('[role=status]')?.textContent ?? target.textContent; if (/^Voice|card/.test(text)) window.said.push(text); }))
       .observe(document.body, { subtree: true, childList: true, characterData: true });
   });
+  await page.evaluate(() => { window.voice.permission = Promise.withResolvers(); });
   await voiceButton(page).click();
   await voiceIs(page, 'Starting');
   await expect(inVoice(page, 'Stop voice')).toBeFocused();
+  expect(await page.evaluate(() => [window.voice.speakers.map((s) => s.plays), window.voice.tracks.length]), 'the sound starts inside the tap, before the permission').toEqual([[['click']], 0]);
+  await page.evaluate(() => window.voice.permission.resolve());
   await page.waitForFunction(() => window.voice.socket);
   await speak();
   await page.evaluate(() => window.voice.open());
@@ -1044,7 +1047,7 @@ scenario('the operator asks two spoken questions after one tap, hears the answer
   await voiceIs(page, 'Starting');
   const tz = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   expect(await voice.sent(), 'sound left before "ready"').toEqual([{ type: 'start', sampleRate: 48000, threadId: null, page: 'runs', loading: false, tz }]);
-  expect(await page.evaluate(() => window.voice.asked)).toEqual([{ audio: { echoCancellation: true } }]);
+  expect(await page.evaluate(() => window.voice.asked)).toEqual([{ audio: { echoCancellation: true, noiseSuppression: true } }]);
   await voice.get({ type: 'ready' });
   await voiceIs(page, 'Listening');
   await speak();
@@ -1075,6 +1078,12 @@ scenario('the operator asks two spoken questions after one tap, hears the answer
   await voiceIs(page, 'Speaking'); // the sound still plays after the end of the answer
   await see(conversation(page).getByText('Here it is.', { exact: true }), 'the first answer', 'console.log');
   expect(await page.evaluate(() => { const [a, b] = window.voice.played; return Math.abs(b.at - a.at - 2) < 0.001; }), 'the second piece follows the first').toBe(true);
+  expect(await page.evaluate(() => {
+    const { played, speakers: [speaker], contexts: [context] } = window.voice;
+    speaker.pause(); // by a headset key
+    return [played.every(({ to }) => to !== context.destination && to.stream === speaker.srcObject), speaker.plays.length, speaker.paused];
+  }), 'each piece plays through the element, which goes on after a pause').toEqual([true, 2, false]);
+  await voiceIs(page, 'Speaking');
   await page.clock.fastForward(31_000); // also over the limit for "ready", which arrived
   await voiceIs(page, 'Listening');
 
@@ -1134,6 +1143,68 @@ scenario('the operator asks two spoken questions after one tap, hears the answer
   expect(await page.evaluate(() => [window.voice.on(), window.voice.socket.readyState, window.voice.contexts.some((c) => c.open)])).toEqual([0, 3, false]);
 });
 
+scenario('without an interruption by speech, the microphone sends silence until 500 ms after an answer, and a notice ends nothing', async (page) => {
+  await page.clock.install();
+  const voice = await replaceVoice(page);
+  const off = (text) => ({ ...question(text), speechInterrupts: false }), done = { type: 'done', reply: 'Yes.' };
+  const hears = (what, wanted) => page.evaluate(() => { window.voice.speak(new Float32Array(4800).fill(0.5)); return [window.voice.heard.at(-1), window.voice.sent.at(-1)]; })
+    .then((got) => expect(got, what).toEqual([wanted, 9600]));
+  await openCopilotOn(page, '/runs');
+  await voice.start();
+  const REFUSED = 'The voice provider refused the sensitivity and the silence from Settings. Voice goes on without them.', alert = copilot(page).getByRole('alert');
+  await voice.get({ type: 'notice', text: REFUSED });
+  await expect(alert).toHaveText(REFUSED);
+  await voiceIs(page, 'Listening');
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 5000));
+
+  await hears('before the question', true);
+  await voice.get(off('One?'));
+  await voiceIs(page, 'Thinking');
+  await hears('while the copilot thinks', false);
+  await voice.get(2, done, off('Two?'), 1, done); // the second question waited for the first answer
+  await voiceIs(page, 'Speaking');
+  expect(await page.evaluate(() => { const [a, b] = window.voice.played; return [window.voice.sounds(), Math.abs(b.at - a.at - 2) < 0.001]; }), 'the second answer follows the first').toEqual([2, true]);
+  await page.clock.runFor(2900);
+  await hears('at the end of the second answer', false);
+  await page.clock.runFor(200);
+  await voiceIs(page, 'Listening');
+  await page.clock.runFor(300);
+  await hears('400 ms after the sound', false);
+  await page.clock.runFor(200);
+  await hears('600 ms after the sound', true);
+
+  await voice.get(off('Three?'), 60);
+  await hears('during the third answer', false);
+  await inVoice(page, 'Stop').click();
+  expect((await voice.sent()).at(-1)).toEqual({ type: 'stop' });
+  await voiceIs(page, 'Listening');
+  await page.clock.runFor(200);
+  await voice.get(done, { ...off('Four?'), stopped: true }); // this question waited, and "Stop" ended its answer too
+  await voiceIs(page, 'Listening');
+  await page.clock.runFor(290);
+  await hears('490 ms after Stop', false);
+  await page.clock.runFor(20);
+  await hears('510 ms after Stop', true);
+  await voiceIs(page, 'Listening');
+  await voice.get(done);
+  await hears('directly after the end of the stopped question', true);
+  await voice.get({ ...off('Five?'), stopped: true });
+  await voiceIs(page, 'Listening');
+  await hears('during a stopped question that comes later', true);
+  await voice.get(done);
+  await hears('directly after the end of the later one', true);
+  await voice.get(off('Six?'));
+  await voiceIs(page, 'Thinking');
+  await hears('during a new question', false);
+
+  // the next answer uses the changed setting
+  await voice.get(done, question('Seven?'), 60);
+  await hears('during an answer that speech interrupts', true);
+  await expect(alert).toHaveText(REFUSED);
+  await inVoice(page, 'Stop voice').click();
+  await expect(alert).toHaveCount(0);
+});
+
 scenario('each end of voice turns the microphone and the sound off, and a typed question then works', async (page) => {
   const chats = await holdChats(page), voice = await replaceVoice(page);
   const thread = (id, title) => ({ id, title, instrument: null, granularity: null, created_at: '2026-12-20T12:00:00Z', deletable: true });
@@ -1147,6 +1218,7 @@ scenario('each end of voice turns the microphone and the sound off, and a typed 
   const hide = run(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
   const loseFocus = run(() => dispatchEvent(new Event('blur')));
   const LEFT = 'Voice ended because you left the console. Start voice again.';
+  const MUTE = 'The browser stopped the sound of voice. Check the speaker or the headset, then start voice again.';
   // `from` is the state of the start: "talk" plays an answer, "ask" waits for the permission, "dial" for the connection
   const ends = [
     ['Stop voice', 'talk', () => click('Stop voice')],
@@ -1168,6 +1240,8 @@ scenario('each end of voice turns the microphone and the sound off, and a typed 
     ['a dead connection without a close event', 'talk', run(() => { window.voice.socket.bufferedAmount = 960_001; window.voice.speak(); }), 'The connection to the platform ended. Check the network, then start voice again.'],
     ['an unknown message', 'talk', () => voice.get({ type: 'other' }), 'The platform sent no valid voice message. Reload the console, then start voice again.'],
     ['a microphone that ends by itself', 'talk', run(() => window.voice.tracks[0].dispatchEvent(new Event('ended'))), 'The microphone stopped. Check it, then start voice again.'],
+    ['a paused sound that does not play again', 'talk', run(() => { window.voice.mute = true; window.voice.speakers[0].pause(); }), MUTE],
+    ['a refused sound at the start', 'off', async () => { await page.evaluate(() => { window.voice.mute = true; }); await click('Voice'); }, MUTE],
     ['a refused connection', 'dial', run(() => window.voice.drop()), 'The platform refused the voice connection. Check the network and the login, then start voice again.'],
     ['a refused permission', 'ask', refuse('NotAllowedError'), 'The browser refused the microphone. Allow it for this page in the browser settings, then start voice again.'],
     ['a missing microphone', 'ask', refuse('NotFoundError'), 'No microphone was found. Connect one, then start voice again.'],
@@ -1195,8 +1269,8 @@ scenario('each end of voice turns the microphone and the sound off, and a typed 
     await end();
     await expect(page.locator('.voice-bar'), what).toHaveCount(0, { timeout: WAIT_MS });
     await page.waitForTimeout(100); // a late permission would turn something on within this time
-    expect(await page.evaluate(() => { const { on, sounds, socket, contexts, tracks } = window.voice; return [on(), sounds(), socket?.readyState ?? 3, contexts.some((c) => c.open), tracks.length]; }), what)
-      .toEqual([0, 0, 3, false, /refused permission|missing|in use|address/.test(what) ? 0 : 1]);
+    expect(await page.evaluate(() => { const { on, sounds, socket, contexts, speakers, tracks } = window.voice; return [on(), sounds(), socket?.readyState ?? 3, contexts.some((c) => c.open), speakers.some((s) => !s.paused || s.srcObject), tracks.length]; }), what)
+      .toEqual([0, 0, 3, false, false, /refused permission|missing|in use|address/.test(what) ? 0 : 1]);
     if (what.startsWith('the end of the login')) continue;
     // the reason stands in the closed panel, so a status says where to find it
     const ended = page.getByRole('status').filter({ hasText: 'Voice ended. Open the copilot for the reason.' });
@@ -1357,7 +1431,8 @@ scenario('an open dialog stops the microphone, and a question can wait for the c
   await page.evaluate(() => window.voice.speak());
   expect(await last()).toEqual({ type: 'pause' });
   // words that were spoken before the dialog do not answer it
-  await voice.get(question('Yes'), { type: 'done', reply: 'The question needs your click.' });
+  await voice.get(question('Yes'), 5, { type: 'done', reply: 'The question needs your click.' });
+  expect(await page.evaluate(() => [window.voice.sounds(), window.voice.speakers[0].paused]), 'the answer plays during the dialog').toEqual([1, false]);
   await expect(leaves(page)).toBeVisible();
   // the dialog closes, and another one opens before the new permission arrives
   await page.evaluate(() => { window.voice.permission = Promise.withResolvers(); });
@@ -4071,11 +4146,39 @@ scenario('the Evaluation page shows the bot decisions of the selected pair', asy
   requested('?instrument=XAU%2FUSD&granularity=H1');
   for (const none of [{}, null]) {
     bots = none;
-    await page.reload({ waitUntil: 'load' });
+    await page.goto(BASE + '/evaluation?instrument=XAU%2FUSD&granularity=H1', { waitUntil: 'load' });
+    await see(reason('XAU/USD'), 'Reason for XAU/USD without a bot', 'console.log');
+    await holds(select, 'XAU/USD|H1', 'console.log');
+    requested('?instrument=XAU%2FUSD&granularity=H1');
+    await page.goto(BASE + '/evaluation', { waitUntil: 'load' });
     await see(reason('DEFAULT/PAIR'), 'Reason for DEFAULT/PAIR', 'console.log');
     want(await select.count() === 0, 'the page shows a select without configured bots');
     requested('');
   }
+
+  // the address of the card: it is in view after the report, and stays there when a card above it loads later
+  await page.setViewportSize({ width: 390, height: 844 });
+  const later = Promise.withResolvers();
+  await page.route('**/api/v1/evaluation/shadow', async (route) => {
+    await later.promise;
+    const checks = Array.from({ length: 12 }, (_, i) => ({ name: `Check ${i}`, value: '1', minimum: true, limit: '2', passed: false }));
+    const agent = { id: 'a', name: 'Late agent', instrument: 'XAU/USD', granularity: 'H1', from: '2026-01-02T03:00:00Z', missing: 0, late: 0, pending: 0, invalid: 0, recovered: 0, recoveredOk: 0,
+      freshness: null, latency: null, costUsd: 0, otherViolations: 0, otherDuplicates: 0, checks };
+    return route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: { ok: true, start: '2026-01-01T00:00:00Z', events: 1, agents: [agent] } });
+  });
+  const inView = () => page.waitForFunction(() => {
+    const top = document.querySelector('#bot-decisions h2')?.getBoundingClientRect().top;
+    return top >= document.querySelector('.nav').getBoundingClientRect().bottom && top < innerHeight / 2;
+  }, null, { timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: the card Bot decisions is not in view`); });
+  await page.goto(BASE + '/evaluation?instrument=XAU%2FUSD&granularity=H1#bot-decisions', { waitUntil: 'load' });
+  await see(reason('XAU/USD'), 'Reason for XAU/USD below the late card', 'console.log');
+  await inView();
+  await see(decisions.getByText('Bars without a decision are not listed.', { exact: true }), 'Bars without a decision are not listed.', 'console.log');
+  const before = await page.evaluate(() => scrollY);
+  later.resolve();
+  await see(card('Agents against the paper bots').getByText('Late agent', { exact: true }), 'Late agent', 'console.log');
+  await page.waitForFunction((y) => scrollY > y + 200, before, { timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: the late card did not move the page`); });
+  await inView();
 });
 
 const TEXT_FORM = 'Strategy text', SETTINGS_FORM = 'Signal filter and news';

@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { api, type ApiError } from '@/lib/api';
+import { when } from '@/lib/time';
 
 // True while the element with this ref is on the screen or at most 200 px above or below it.
 function useNear() {
@@ -14,12 +15,13 @@ function useNear() {
   return { ref, near };
 }
 
-// Latest tick (near-live mid) for one Desk card or row, polled every 2 s while it is near and the tab is visible, like the instrument page.
+// Latest live price for one Desk card or row, polled every 2 s while it is near and the tab is visible, like the instrument page.
 // The ref belongs to the element that holds the price, which stays in the page without a price too.
 // Green or red shows the direction of the last change; the first colour compares with the api's previous different mid. A failed poll hides the price.
 // shortcut: one poll per near card, and the others ask nothing; the api caches 1 s per instrument, add a batch endpoint if many are near at once.
 const PRICE_POLL_MS = 2000;
-type Tick = { mid: number; dir: number; time: string | null };
+export type Tick = { mid: number; dir: number; time: string | null };
+export const liveTitle = ({ time }: Tick) => (time ? `Live price, ${when(time)}` : 'Live price');
 export function useLivePrice(slug: string) {
   const { ref, near } = useNear();
   const [p, setP] = useState<Tick | null>(null);

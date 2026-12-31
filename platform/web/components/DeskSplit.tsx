@@ -6,20 +6,20 @@ import { money, noSignals, type DeskRow, type Health, type ShadowPosition } from
 import { BotBadge, type Grans } from '@/lib/bots';
 import { ATTENTION, findItems, isMine, needCount, PAPER, rankItems, readText, sectionsOf, shortName, viewsOf, type Ranked, type View } from '@/lib/desk-order';
 import { priceStopped } from '@/lib/health-text';
-import { useLivePrice } from '@/lib/live-price';
-import { timeMs, when } from '@/lib/time';
+import { liveTitle, useLivePrice } from '@/lib/live-price';
+import { oldPrice, oldTrade, timeMs, when } from '@/lib/time';
 import { Ago } from '@/components/ui';
 
 export type PaperPosition = { id: number; instrument: string; side: string; unrealized: number };
-const HOUR_MS = 3600_000, OLD_PRICE_MS = 15 * 60_000;
+const HOUR_MS = 3600_000;
 const TIME = { month: undefined, day: undefined };
 
-// An OANDA price has the time of the provider, because the api gives the last one at any time. Only a fund or a stock says that its market is closed.
+// An old OANDA price also shows its time, because the api gives the last one at any time. Only a fund or a stock says that its market is closed.
 function RowPrice({ row }: { row: DeskRow }) {
-  const { ref, p, closed } = useLivePrice(row.slug);
-  const old = p?.time && !noSignals(row.symbol) && Date.now() - timeMs(p.time) > OLD_PRICE_MS;
-  return <span ref={ref} className={`num split-price${p && !old ? '' : ' muted'}`} title={p && !old ? 'Live mid price' : undefined}>
-    {p ? p.mid : closed ? 'Market closed' : '–'}{old && <span className="small">{when(p.time!, { ...TIME, weekday: 'short' })}</span>}</span>;
+  const { ref, p, closed } = useLivePrice(row.slug), now = Date.now();
+  const old = p && (noSignals(row.symbol) ? oldTrade(row.symbol, p.time, now) : oldPrice(p.time, now));
+  return <span ref={ref} className={`num split-price${p && !old ? '' : ' muted'}`} title={p && !old ? liveTitle(p) : undefined}>
+    {p ? p.mid : closed ? 'Market closed' : '–'}{old && <span className="small">{old}</span>}</span>;
 }
 
 const paperText = (p: PaperPosition) => <span key={p.id}>Paper {p.side} <strong className={`num ${p.unrealized >= 0 ? 'good-t' : 'bad-t'}`}>{money(p.unrealized)}</strong></span>;

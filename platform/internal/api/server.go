@@ -129,7 +129,7 @@ func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
 	s.gw.Predictions.LoadCandles = s.predictionCandles
 	bi, _ := debug.ReadBuildInfo()
 	s.bld = buildFields(bi, executableTime())
-	s.voice = &voiceRoute{log: log, origins: cfg.AllowedOrigins, stop: s.streamsDone, prepare: s.voiceConfig, answer: s.answerQuestion}
+	s.voice = &voiceRoute{log: log, origins: cfg.AllowedOrigins, stop: s.streamsDone, prepare: s.voiceConfig, detection: s.storedDetection, answer: s.answerQuestion}
 	s.routes()
 	return s
 }
@@ -892,7 +892,7 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 	default:
 		payload, err = s.operatorSnapshot(r.Context(), agent)
 	}
-	if errors.Is(err, marketdata.ErrStale) {
+	if errors.Is(err, marketdata.ErrStale) || marketdata.IsPricesOff(err) {
 		s.failRead(w, err)
 		return
 	}

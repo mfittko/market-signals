@@ -32,6 +32,7 @@ const (
 	voiceWait     = 10 * time.Second // for the first message, and for one write to the browser or to the provider
 	voicePing     = 15 * time.Second
 	voiceChart    = 5 * time.Second // the longest wait of a question for the chart of its page
+	voiceNoWords  = 5 * time.Second // the longest wait for the transcript of a speech, only for its line in the log
 	voiceGoodbye  = time.Second     // for the browser to read the reason and to close
 	voiceMaxSize  = 64 << 10        // bytes in a message of the browser
 	voiceMaxInput = 128             // messages of the browser that wait, more than voiceWait has with pieces of 100 ms
@@ -67,14 +68,18 @@ const (
 	errVoiceFailed   runtime.VoiceError = "Voice failed in the platform. Start voice again."
 )
 
+// The console shows it while voice goes on.
+const voiceRefused = "The voice provider refused the sensitivity and the silence from Settings. Voice goes on without them."
+
 // voiceRoute holds the one voice session of this process. It reads no database itself, so the tests of its limits need none.
 type voiceRoute struct {
-	log     *slog.Logger
-	origins []string
-	stop    <-chan struct{}                                                                     // closed when the api stops
-	prepare func(context.Context) (runtime.VoiceConfig, error)                                  // checks that voice can start
-	answer  func(context.Context, chatQuestion, func(any) error) (conversation string, _ error) // as answerQuestion
-	open    sync.WaitGroup
+	log       *slog.Logger
+	origins   []string
+	stop      <-chan struct{}                                                                     // closed when the api stops
+	prepare   func(context.Context) (runtime.VoiceConfig, error)                                  // checks that voice can start
+	detection func(context.Context) (runtime.VoiceDetection, error)                               // reads it for the next answer
+	answer    func(context.Context, chatQuestion, func(any) error) (conversation string, _ error) // as answerQuestion
+	open      sync.WaitGroup
 
 	mu     sync.Mutex
 	newest *voiceCall
@@ -98,12 +103,15 @@ type voiceCall struct {
 	turns            []*voiceTurn // the first one is answered when busy is true
 	busy             bool
 	answered         chan error
+	interrupts       bool // speech ends the present answer
 	paused, speaking bool
 	ready            time.Time
 	received         int         // bytes of the microphone
 	soundAt          time.Time   // the last sound of the microphone
-	quietFrom        time.Time   // the last speech or sound of an answer
+	quietFrom        time.Time   // the last speech, or the end of the sound of the last answer, which can still play
 	spokenAt         time.Time   // the last end of speech
+	detectedAt       time.Time   // the start of the speech during an answer that has no line in the log yet
+	untranscribed    int         // the starts of speech of that line that still have no transcript
 	limit            *time.Timer // ends the session at its next limit
 }
 
@@ -150,6 +158,7 @@ func (s *Server) voiceConfig(ctx context.Context) (runtime.VoiceConfig, error) {
 		}
 		return cfg, errVoiceFailed
 	}
+	cfg.Detection = voiceDetection(snap.Values)
 	key, _ := snap.Values[settings.InworldKey].(string)
 	if cfg.Key = strings.TrimSpace(key); cfg.Key == "" {
 		return cfg, errVoiceKey
@@ -165,6 +174,23 @@ func (s *Server) voiceConfig(ctx context.Context) (runtime.VoiceConfig, error) {
 		return cfg, runtime.ErrVoiceSpend
 	}
 	return cfg, nil
+}
+
+func (s *Server) storedDetection(ctx context.Context) (runtime.VoiceDetection, error) {
+	snap, err := settings.Load(ctx, s.st.DB)
+	return voiceDetection(snap.Values), err
+}
+
+// voiceDetection reads the stored settings. The card "Voice" of the console shows the same defaults.
+func voiceDetection(stored map[string]any) runtime.VoiceDetection {
+	number := func(key string, unset float64) float64 {
+		if n, ok := stored[key].(float64); ok {
+			return n
+		}
+		return unset
+	}
+	return runtime.VoiceDetection{Threshold: (100 - number(settings.VoiceSensitivity, 25)) / 100, Silence: int(number(settings.VoiceSilence, 192)),
+		Interrupts: stored[settings.VoiceInterrupt] != false}
 }
 
 // WaitVoice returns when no voice session runs, or when ctx ends. http.Server.Shutdown does not wait for a WebSocket, so the
@@ -265,6 +291,10 @@ func (c *voiceCall) run(ctx context.Context) error {
 		return err
 	}
 	defer c.provider.Close()
+	if c.provider.Detection != cfg.Detection {
+		c.push(map[string]string{"type": "notice", "text": voiceRefused})
+	}
+	c.interrupts = cfg.Detection.Interrupts
 	return c.talk(ctx)
 }
 
@@ -275,6 +305,7 @@ func (c *voiceCall) talk(ctx context.Context) (err error) {
 	c.push(map[string]string{"type": "ready"})
 	defer func() {
 		c.limit.Stop()
+		c.detected("open")
 		c.end(err) // ends the present answer
 		if c.busy {
 			<-c.answered
@@ -289,13 +320,19 @@ func (c *voiceCall) talk(ctx context.Context) (err error) {
 		if !c.busy && len(c.turns) > 0 {
 			if t := c.turns[0]; time.Now().Before(t.chartTo) && !t.answer.Stopped() {
 				chart = time.After(time.Until(t.chartTo))
-			} else {
-				c.begin(ctx, t)
+			} else if err := c.begin(ctx, t); err != nil {
+				return err
 			}
+		}
+		var noWords <-chan time.Time
+		if !c.detectedAt.IsZero() && !c.speaking {
+			noWords = time.After(time.Until(c.spokenAt.Add(voiceNoWords)))
 		}
 		select {
 		case <-ctx.Done():
 		case <-chart:
+		case <-noWords:
+			c.detected("no words")
 		case <-c.provider.Ended():
 			err = runtime.ErrVoiceAnswer
 		case m := <-c.in:
@@ -340,11 +377,35 @@ func (c *voiceCall) toProvider(send func() error) error {
 	return err
 }
 
-func (c *voiceCall) begin(ctx context.Context, t *voiceTurn) {
+// detect reads the settings for the answer of t. Speech that goes on ends the answer only when these settings say so.
+func (c *voiceCall) detect(ctx context.Context, t *voiceTurn) error {
+	detection, err := c.detection(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.log.Error("voice answer failed", "err", err)
+		}
+		return errVoiceFailed
+	}
+	t.answer.Detection, c.interrupts = detection, detection.Interrupts
+	if c.speaking && c.interrupts {
+		return t.answer.Stop(ctx)
+	}
+	return nil
+}
+
+func (c *voiceCall) begin(ctx context.Context, t *voiceTurn) error {
+	if err := c.detect(ctx, t); err != nil {
+		return err
+	}
 	c.busy = true
 	t.chartTo = time.Time{}       // a later page changes only the questions that still wait
 	t.ThreadID = c.place.ThreadID // the first question starts the conversation of the later ones
-	c.push(map[string]string{"type": "question", "text": t.text, "page": t.Page, "id": t.ID})
+	t.playsTo = c.quietFrom       // the sound of the answer before can still play
+	question := map[string]any{"type": "question", "text": t.text, "page": t.Page, "id": t.ID, "speechInterrupts": c.interrupts}
+	if !c.interrupts && t.answer.Stopped() {
+		question["stopped"] = true // the browser then keeps the microphone on
+	}
+	c.push(question)
 	go func() {
 		conversation, err := c.answer(ctx, t.chatQuestion, c.push)
 		t.ThreadID = &conversation // finish reads it
@@ -360,6 +421,7 @@ func (c *voiceCall) begin(ctx context.Context, t *voiceTurn) {
 		}
 		c.answered <- err
 	}()
+	return nil
 }
 
 func (c *voiceCall) finish() {
@@ -445,20 +507,35 @@ func (c *voiceCall) interrupt(ctx context.Context) error {
 // hear handles a message of the provider about the speech of the operator. After a failed transcription no transcript arrives,
 // so nothing here waits for one.
 func (c *voiceCall) hear(ctx context.Context, kind, transcript string) error {
+	now := time.Now()
 	switch kind {
 	case runtime.SpeechStarted:
 		c.speaking = true
+		if c.detectedAt.IsZero() && (len(c.turns) > 0 || c.quietFrom.After(now)) {
+			c.detectedAt, c.untranscribed = now, 0
+		}
+		c.untranscribed++
+		if !c.interrupts {
+			return nil
+		}
 		err := c.interrupt(ctx)
 		c.push(map[string]string{"type": "speech"})
 		return err
 	case runtime.SpeechStopped:
-		c.speaking, c.spokenAt, c.quietFrom = false, time.Now(), time.Now()
+		c.speaking, c.spokenAt, c.quietFrom = false, now, later(c.quietFrom, now)
 		return nil
 	}
 	text, ok := chat.Question(transcript)
 	if text == "" { // a noise
+		if c.speaking && c.untranscribed == 1 { // it belongs to speech before this line, and the present speech can still have words
+			return nil
+		}
+		if c.untranscribed--; c.untranscribed == 0 {
+			c.detected("no words")
+		}
 		return nil
 	}
+	c.detected("words")
 	if !ok || len(c.turns) == voiceMaxTurns {
 		return errVoiceQuestion
 	}
@@ -468,9 +545,11 @@ func (c *voiceCall) hear(ctx context.Context, kind, transcript string) error {
 	if c.loading {
 		t.chartTo = time.Now().Add(voiceChart)
 	}
+	silent := true
 	answer.Sound = func(pcm []byte) {
 		now := time.Now()
-		if t.playsTo.IsZero() {
+		if silent {
+			silent = false
 			c.log.Info("voice answer", "firstSoundMs", now.Sub(t.spokenAt).Milliseconds())
 		}
 		// a tool can make a gap in the sound
@@ -478,10 +557,27 @@ func (c *voiceCall) hear(ctx context.Context, kind, transcript string) error {
 		c.push(pcm)
 	}
 	c.turns = append(c.turns, t)
-	if c.speaking { // the operator speaks again already
+	if len(c.turns) == 1 { // no answer runs, so the settings of its own answer count, also while it waits for a chart
+		return c.detect(ctx, t)
+	}
+	if c.speaking && c.interrupts { // the operator speaks again already
 		return answer.Stop(ctx)
 	}
 	return nil
+}
+
+// detected logs the speech that began during an answer, with its length and its result and without its text. It does nothing
+// when no such speech waits for its line.
+func (c *voiceCall) detected(result string) {
+	if c.detectedAt.IsZero() {
+		return
+	}
+	end := c.spokenAt
+	if end.Before(c.detectedAt) { // no end of it arrived
+		end = time.Now()
+	}
+	c.log.Info("voice detection", "speechMs", end.Sub(c.detectedAt).Milliseconds(), "result", result)
+	c.detectedAt = time.Time{}
 }
 
 // push gives the browser the sound of an answer or an event. It never blocks.

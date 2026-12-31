@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -281,6 +284,7 @@ func TestARefusedSwitchOfAPairGivesNoCard(t *testing.T) {
 		call, want string
 	}{
 		"without its watched pair":      {func(b *botChat) { b.write(settings.FromAPI, map[string]any{"watchers": "EUR/USD|M5"}) }, bot("WTICO/USD M5", true), "an enabled bot needs its pair in the watcher list: WTICO/USD|M5"},
+		"while OANDA is off":            {func(b *botChat) { b.write(settings.FromAPI, map[string]any{"oandaOff": true}) }, bot("WTICO/USD M5", true), "WTICO/USD, Paper bot M5: Switch OANDA on first."},
 		"another timeframe":             {nil, bot("WTICO/USD H1", true), "pair: no bot has it, expected one of: " + known},
 		"no timeframe":                  {nil, bot("WTICO/USD", true), "pair: no bot has it, expected one of: " + known},
 		"no pair":                       {nil, toolCalls("run_action", `{"action":"switch_bot","on":true}`), "pair: no bot has it, expected one of: " + known},
@@ -314,19 +318,58 @@ func TestARefusedSwitchOfAPairGivesNoCard(t *testing.T) {
 	}
 }
 
-// The pair is no longer watched at the click. The refusal stores nothing, and the card works after the correction.
-func TestABotCardWorksAgainWhenItsPairIsWatchedAgain(t *testing.T) {
-	b := newBotChat(t)
-	b.entry(map[string]any{"enabled": false, "strategyName": "trend"})
-	_, click := b.chat.card(switchPair("switch_bot", "WTICO/USD M5", true))
-	b.write(settings.FromAPI, map[string]any{"watchers": "EUR/USD|M5"})
-	before := b.chat.tables()
-	if code, body := confirm(b.chat.Server, click); code != 409 || !strings.Contains(body, "an enabled bot needs its pair in the watcher list: WTICO/USD|M5") {
-		t.Errorf("got %d %s", code, body)
+// The pair is no longer watched at the click, or OANDA is off. The refusal stores nothing, and the card works after the correction.
+func TestABotCardWorksAgainAfterTheCorrection(t *testing.T) {
+	for _, c := range []struct {
+		change, back map[string]any
+		want         string
+	}{
+		{map[string]any{"watchers": "EUR/USD|M5"}, map[string]any{"watchers": "WTICO/USD|M5"}, "an enabled bot needs its pair in the watcher list: WTICO/USD|M5"},
+		{map[string]any{"oandaOff": true}, map[string]any{"oandaOff": false}, "OANDA is switched off, so the bot would get no prices. WTICO/USD, Paper bot M5: Switch OANDA on first."},
+	} {
+		b := newBotChat(t)
+		b.entry(map[string]any{"enabled": false, "strategyName": "trend"})
+		_, click := b.chat.card(switchPair("switch_bot", "WTICO/USD M5", true))
+		b.write(settings.FromAPI, c.change)
+		before := b.chat.tables()
+		if code, body := confirm(b.chat.Server, click); code != 409 || !strings.Contains(body, c.want) {
+			t.Errorf("got %d %s", code, body)
+		}
+		b.chat.unchanged("a refused click", before)
+		b.write(settings.FromAPI, c.back)
+		b.clicked(click)
 	}
-	b.chat.unchanged("a refused click", before)
-	b.write(settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5"})
-	b.clicked(click)
+}
+
+// An older or changed store can hold any choice together with an open position.
+func TestAPaperPositionGetsItsPricesAndItsStopWhateverIsStored(t *testing.T) {
+	b := newBotRig(t, botOpen)
+	b.openPosition(513, 105.02)
+	bars, err := marketdata.Recent(t.Context(), b.st.DB, "WTICO/USD", "M5", 521)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.exec(`DELETE FROM candles WHERE time >= ?`, db.TS(eventBar(518))) // the bar that reaches the stop is not loaded yet
+	b.entry(map[string]any{"enabled": false, "strategyName": "trend"})
+	testutil.StoreSettings(t, b.st.DB, map[string]any{"oandaOff": true, "oandaHidden": []any{"WTICO/USD"}})
+	var rows []string
+	for _, c := range bars[515:519] {
+		rows = append(rows, fmt.Sprintf(`{"time":%q,"complete":true,"volume":%v,"mid":{"o":"%v","h":"%v","l":"%v","c":"%v"}}`,
+			c.Time.Format(marketdata.EngineTime), c.Volume, c.Open, c.High, c.Low, c.Close))
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"candles":[%s]}`, strings.Join(rows, ","))
+	}))
+	defer up.Close()
+	k := &marketdata.Keeper{Store: marketdata.PGStore{DB: b.st.DB}, Feeds: oandaAt(b.st.DB, up.URL), Log: slog.New(slog.DiscardHandler),
+		Now: func() time.Time { return eventBar(519).Add(5 * time.Second) }, Pause: time.Nanosecond}
+	if err := k.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	b.runDisabled(518, "disabled")
+	if n := b.count("SELECT count(*) FROM ledger_trades WHERE close_reason='stop' AND close_price=105.02"); n != 1 {
+		t.Errorf("%d positions closed at the stop, want 1: %s", n, b.book())
+	}
 }
 
 func TestTheMessagesOfAPairChangeOnlyTheMutedPairs(t *testing.T) {

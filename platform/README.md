@@ -363,7 +363,7 @@ storage, the Desk with tiles shows. `web/components/DeskSplit.tsx` draws the lis
 - The box "Mine" limits each category to the favourites and to instruments with a bot, an active agent, an open paper
   position or an agent position that needs attention. For the copilot it is the filter "Only with a bot or agent".
 - A search covers all instruments, also by category and group, and Enter opens the first match.
-- An OANDA price that is more than 15 minutes old is grey and shows its time.
+- An OANDA price or an Alpaca trade that is more than 15 minutes old is grey and shows its weekday and time.
 - From 1180 px of page width, without the copilot, the categories stand beside the list. A narrower page has a select. Below
   700 px each row has two lines.
 
@@ -427,8 +427,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   [Balance reset](../docs/job-owners.md#balance-reset).
 - `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the Settings page always switches
   each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
-  button "Add bot" stores a new bot that is off. A stored key without a schema entry, such as a `jobOwner.*` flag of an
-  older store, is not returned and changes nothing.
+  button "Add bot" stores a new bot that is off, and offers no instrument without signals, such as an Alpaca fund. Each
+  bot links to its decisions on the Evaluation page and to its strategy. A stored key without a schema entry, such as a
+  `jobOwner.*` flag of an older store, is not returned and changes nothing.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill, news triage and the suggested questions goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, from the keys `OPENAI_*`, `provider`, `models` and
   `model`), so a store change applies on the next call. The OpenAI calls of the alert filter also use this kind of
@@ -1073,6 +1074,22 @@ the same input, tools, cards and events. The system text for voice has one more 
   WebSocket opens. After these two checks each failure is an event `error`, because browser code cannot read a refused WebSocket.
 - The key is `INWORLD_API_KEY` in the settings. `PATCH /api/v1/settings` stores it, and reads show only a mask.
 - One session runs in each api process. A new start ends the older one.
+- Three settings tune the detection of speech. The card "Voice" under **Settings → Models** stores them, "Reset" there or `null`
+  brings a default back, and `PATCH /api/v1/settings` refuses a value outside its limits:
+
+  | Key | Limits | Default | What the provider gets |
+  |---|---|---|---|
+  | `voiceSensitivity` | whole number from 10 to 90, in percent | 25 | `vad_threshold` = (100 - value) / 100. A lower value ignores more noise and echo |
+  | `voiceSilenceMs` | whole number from 96 to 2,880 | 192 | `min_end_of_turn_silence` = value, and `max_turn_silence` = the larger one of value and 800. The card has steps of 96 ms, because the documentation of the provider counts silence in these steps |
+  | `voiceInterrupt` | `true` or `false` | `true` | `interrupt_response` |
+
+  The api reads them at the start and before each answer, so a change counts from the next answer. When they cannot be read,
+  voice ends. The first two go out in `providerData.stt`, which restarts the recognition of speech at the provider. So the api
+  sends this branch only at the start, after a change, and when the provider did not confirm the session that held it.
+- When the provider answers the start with an error or closes the connection, the api opens the session once more without
+  `providerData.stt`. Voice then goes on with the values of the provider, the browser gets the event `notice`, and the api does
+  not send the branch again in this session. A refused connection, for example after a wrong key, and a provider that says
+  nothing cause no second try.
 
 Messages of the browser. A message has at most 64 KiB, and one with an unknown field or type ends the session:
 
@@ -1091,17 +1108,24 @@ Messages of the api:
 | Message | Meaning |
 |---|---|
 | `{"type":"ready"}` | the provider is ready for sound |
-| `{"type":"speech"}` | the operator began to speak. The browser drops the sound that it has not played |
-| `{"type":"question","text":...,"page":...,"id":...}` | the transcript of a question and the page that its answer uses. The operator can see another page by now. `id` is empty when the page has none. The answer starts now |
+| `{"type":"notice","text":...}` | the provider refused the sensitivity and the silence. The browser shows the text, and voice goes on |
+| `{"type":"speech"}` | the operator began to speak. The browser drops the sound that it has not played. It does not come when `voiceInterrupt` is off |
+| `{"type":"question","text":...,"page":...,"id":...,"speechInterrupts":...}` | the transcript of a question and the page that its answer uses. The operator can see another page by now. `id` is empty when the page has none. `speechInterrupts` is `voiceInterrupt` for this answer. The answer starts now. `stopped` is `true` when `voiceInterrupt` is off and `stop` already ended this answer, and it is missing in each other case. The browser then stays silent and keeps the microphone on |
 | binary | sound of the answer, 16-bit mono with 24,000 samples in each second |
 | `thread`, `turn`, `tool`, `open`, `fill`, `change`, `delta`, `card`, `done` | the events of `POST /api/v1/chat` |
 | `{"type":"error","error":...}` | the last message: the reason for the end and the recovery. The api closes the connection within 1 second |
 
-- After `speech` and after its own `stop`, the browser drops each sound until the next `question`. One piece can still be on its way.
-- Speech or `stop` during an answer ends it and the questions that wait. The text so far is stored with `(interrupted)` at its end,
-  and a card that was already made appears. Each waiting question still gets its event `question`, and its stored answer is only
-  `(interrupted)`. A tool that runs ends first, and the later tool calls of that round do nothing. The next question waits for this
-  end.
+- After `speech` and after its own `stop`, the browser drops each sound until the next `question` without `stopped`. One piece can still be on its way.
+- The browser plays the answer through an `<audio>` element, so that its echo cancellation knows the sound. When something else
+  pauses the element, the browser plays it again. If that fails, voice ends.
+- With `voiceInterrupt` off, speech ends no answer. The browser sends silence in place of the sound of the microphone while the
+  copilot thinks and speaks, and for 500 ms after the last sound. Speech that began before the question becomes the next question,
+  and its answer follows the sound of the answer before. The 20 seconds without speech start after the end of all sound. Only
+  `stop` ends an answer.
+- With `voiceInterrupt` on, speech ends an answer as `stop` does. Both end the present answer and the questions that wait.
+  The text so far is stored with `(interrupted)` at its end, and a card that was already made appears. Each waiting question still
+  gets its event `question`, and its stored answer is only `(interrupted)`. A tool that runs ends first, and the later tool calls
+  of that round do nothing. The next question waits for this end.
 - The api finds the language of a question by umlauts and two short lists of words, and it uses the voice Johanna for German and
   Dennis for English. A question without a clear language keeps the language of the answer before. The first one is English.
 - The session ends after 20 seconds without speech while it listens, after 10 seconds without sound of the microphone, after 10
@@ -1116,8 +1140,12 @@ Messages of the api:
 - When the api stops, it ends the session and waits until the rows of the open response are stored, within its 5 seconds.
 - The log has the time from the end of speech to the first sound of each answer (`firstSoundMs`), the cause of an answer that failed
   in the platform, the code of each error message of the provider, the close code when the provider closes the connection, and the
-  reason for each end. An error code of an unexpected form is logged as `unknown`. The log holds no sound, no transcript, no key and
-  no message text of the provider.
+  reason for each end. Speech that begins while an answer runs, waits or still sounds gives one line `voice detection` with its
+  length (`speechMs`) and its `result`: `words`, `no words` for an empty transcript or none within 5 seconds, or `open` when the
+  session ended before. Speech that begins again before the result belongs to the same line. The result is then
+  `no words` as soon as each start of speech in the line has an empty transcript. A transcript is matched to its speech by the
+  order of the messages only. An error code of an unexpected form is logged as `unknown`. The log holds no sound, no transcript,
+  no key and no message text of the provider.
 
 ## Follow-through watches
 
@@ -1342,12 +1370,12 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - A source can deliver a bar late. When the newest bar that has ended is missing in a good answer, the page and the tile
   show the other bars and ask once more after 2 minutes, or when the next bar is due if that is earlier. An interval
   without a trade therefore costs at most one extra read.
-- In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and `mid` is then the last trade. The
-  page then shows no spread. A quote without a time is refused. A price, also a failed one, is asked again only after
-  `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. On the Desk, only
-  an instrument whose price is on the screen or at most 200 px above or below it asks for its price. While the market
-  is closed, no request leaves, and the price route answers 502 with the code `market_closed`. The page then shows "market
-  closed" with the time of the last candle, and the Desk tile shows "Market closed" in the place of the price.
+- In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and the page then shows no spread. A
+  price without a time is refused. A price, also a failed one, is asked again only after `SourceInfo.QuoteEvery`, at least
+  3 s. The console polls every 2 s, so the next poll gets a slow answer. On the Desk, only an instrument whose price is on
+  the screen or at most 200 px above or below it asks for its price. While the market is closed, no request leaves, and the
+  price route answers 502 with the code `market_closed`. The page then shows "market closed" with the time of the last
+  candle, and the Desk tile shows "Market closed" in the place of the price.
 - The live and price routes wait at most 0.9 s for a source. After this wait, the price route answers 502 with `timeout`,
   and the live route shows the last good window, if any. The read goes on, and the next poll gets its result. At most 4
   window reads of all new sources run at the same time, apart from the 4 places for the tiles of `oanda`.
@@ -1361,16 +1389,17 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 
 The box "OANDA prices" under **Settings → Providers** says how the last check of the prices ended, when it ended and how many
 instruments OANDA has. A check is one sweep of the [candle keeper](#candle-keeper). The box reads its state every 30 seconds
-while the tab of the browser is visible, and at once when you return to the tab. After a failed read it shows "State unknown".
+while the tab of the browser is visible, and at once when you return to the tab. While its dialog "Switch OANDA off?" is open,
+it reads nothing. After a failed read it shows "State unknown".
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/sources/oanda` | `id`, `name`, `state` (`ok`, `fault`, `unknown`), `checkedAt`, `failing`, `stale`, `instruments`, the number of instruments, and `instrumentUses`. `instrumentUses` lists each instrument with `symbol`, `name` and its `uses`, each with `symbol`, `use` and `recovery` (see [Hidden instruments](#hidden-instruments)). `failing` and `stale` are lists of pairs with `symbol`, `name` and `granularity`. `checkedAt` is the end of the newest sweep, or null while no sweep has ended since the start of the program. |
+| `GET /api/v1/sources/oanda` | `id`, `name`, `state` (`ok`, `fault`, `unknown`), `checkedAt`, `failing`, `stale`, `instruments`, the number of instruments, and `instrumentUses`. `instrumentUses` lists each instrument with `symbol`, `name` and its `uses`, each with `symbol`, `use` and `recovery` (see [Hidden instruments](#hidden-instruments)). `failing` and `stale` are lists of pairs with `symbol`, `name` and `granularity`. `checkedAt` is the end of the newest sweep, or null while no sweep has ended since the start of the program or the newest one started before the last [switch](#switch-oanda-off). `offSince` is the time since when OANDA is switched off, or null. `holding` lists the uses that forbid to switch it off, in the form of `uses`. `alertRules` is the number of alert rules for its instruments that have not expired. |
 
 - The route reads only the newest sweep and the store. It sends no request to a provider and does not wait for
   Alpaca. The pairs of other sources are left out.
-- `unknown` means that no sweep has ended since the start of the program, or that the newest one ended more than 5 minutes
-  ago. In the second case, `failing` and `stale` are still those of this old sweep.
+- `unknown` means that no sweep has ended since the start of the program, that the newest one started before the last switch, or
+  that it ended more than 5 minutes ago. In the last case, `failing` and `stale` are still those of this old sweep.
 - `fault` means that the newest sweep has an OANDA pair in `failing` or `stale`. Both follow the rules for a pair of
   `feed_unreachable` and `feed_age` in the [candle keeper](#candle-keeper). The keeper tries again by itself.
 
@@ -1379,7 +1408,8 @@ while the tab of the browser is visible, and at once when you return to the tab.
 "Choose instruments" in the box "OANDA prices" opens a list with one checkbox for each instrument of OANDA. Each change is
 saved at once. A hidden instrument is left out of the answer of `GET /api/v1/desk`, and so of the Desk and of the lists of
 instruments in the console. A list that is already open keeps it until the page is read again. Its page still opens by its
-address. This choice changes only what is shown: the program still requests its prices and keeps its history. The realized
+address and shows the stored history. The program requests no prices for it, see [Prices that are off](#prices-that-are-off),
+and keeps its history. The realized
 result in the head of the Desk still counts its closed trades: `realized`, `trades` and `wins` beside `instruments` in the
 answer are the sums over all instruments.
 
@@ -1405,6 +1435,46 @@ closes it together with every other open Go position.
 A write that newly hides an instrument in use is refused with `409` and `prices_in_use`.
 [Write preconditions](docs/write-preconditions.md#settings-route) holds the exact rule.
 
+### Switch OANDA off
+
+The button "Switch off" in the box "OANDA prices" stops the prices of all OANDA instruments. A dialog first names the watched
+pairs, the number of alert rules and the agents that are on, because they get no new candles. "Switch on" needs no dialog. The
+setting `oandaOff` holds the choice, `true` or `false`. No stored value, or one of another type, means that OANDA is on.
+
+- While a bot is on or a paper or agent position is open, the button is disabled and the box names what holds OANDA on. While
+  OANDA is off, no bot can be switched on. Both writes are refused with `409` and `prices_in_use`.
+- After "Switch on", the state is `unknown` until a sweep ends that started after the switch.
+- Nothing is deleted. Alert rules wait for data and can expire. Alpaca, the news and the daily index test go on.
+- `GET /api/v1/health` has the field `oandaOff`, and the Desk says that OANDA is off. While it is off, health reports no feed
+  fault for an instrument without prices. It still reports a fault for an instrument that gets its prices because a position is
+  open, and when no sweep has ended for more than 5 minutes.
+
+### Prices that are off
+
+`Feeds.find` in `internal/marketdata/source.go` lets no request to OANDA pass for a hidden instrument without a use, and
+while OANDA is off for any instrument without an open position and without a bot that is on. An open position always gets
+its prices, also one that opens after the switch. When the settings or the uses cannot be read within 1 second, the request
+leaves.
+
+- The candle keeper leaves out such a pair. The pair is neither failing nor stale, and the first sweep after the return asks at
+  once.
+- The live route, the price, a new prediction and a new run of an agent answer with `prices_off` and a fixed sentence when the
+  store has no current bar for them. The HTTP status is the one of an answer without data: 503 for the live route and a run,
+  502 for the price, 404 or 503 for a prediction. The tiles of the Desk and the page of the instrument show the sentence.
+- A signal from the time of the pause gives no message later, because the dispatcher sends nothing for a bar older than three
+  bars.
+
+After the return, the keeper loads up to 2,500 bars from the end and up to 2,500 bars from the start of the pause. The bars between
+them stay missing.
+
+| Timeframe | Longest pause without missing bars, for a market that never closes |
+|---|---|
+| M1 | 3 days 11 hours |
+| M5 | 17 days 8 hours |
+| M15 | 52 days |
+| M30 | 104 days |
+| H1 | 208 days |
+
 ### Prices of Alpaca
 
 The source `alpaca` gives the prices of the exchange IEX without delay. IEX works in every data plan of Alpaca, and it has
@@ -1426,6 +1496,13 @@ To see the first funds:
 A fund has a chart in M1, M5, M15 and M30 and a price. The page opens with M5. The buttons above the chart
 choose another timeframe, and the address keeps it, for example `/instruments/alp-spy?granularity=M15`. The program stores no
 bar of a fund.
+
+The price `mid` of an Alpaca instrument is always the last trade, and `time` is the time of this trade. `bid`, `ask` and
+`spread` come from the newest quote, so the page shows a wide spread beside the price. They are `null` when a side is missing
+or the bid is above the ask. An answer without a trade is a `bad_answer`. When the last trade is older than 15 minutes during
+the session, the Desk shows the price in grey with the weekday and time of the trade, and the page says for example
+"last trade Wed 21:58" in place of "live · updated". For each other price, the tooltip on the Desk says "Live price" with
+the time of the price.
 
 | Route | Answer |
 |---|---|
@@ -1521,6 +1598,7 @@ store read fails) gets the stale-store error
   shadow position. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
   `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers`, `instrument`, `granularity`
   and `bot.bots` from the Go settings store on each sweep, so a console change reaches it at the next sweep.
+  A pair whose prices are off gets no request, see [Prices that are off](#prices-that-are-off).
 - The rules for the seed, the tail, the gaps, the idle mark and `feed_age` below hold for the source `oanda`. A pair of
   another source follows its calendar, see [Price sources](#price-sources).
 - A combo with no stored bar seeds 500 bars. A combo whose newest bar opened more than 2 bars ago fetches the
@@ -1802,8 +1880,10 @@ The scoreboard counts recorded paper trades across the whole account, one row pe
 It counts from the newest balance reset, so a trade that closed before or in that reset is left out. A
 trade belongs to the version in the snapshot of the bot decision that opened it. A manual, imported or otherwise
 unlinked trade stays unattributed. The select `Instrument and timeframe` picks the instrument and timeframe of the
-cards below it, and the page address keeps the choice. These cards are `Baselines`, `Bot decisions`,
-`Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
+cards below it, and the page address keeps the choice. The page shows the pair of its address also when that pair has no
+bot. The link "Last decision" or "Decisions" in the header of an instrument page, and "Decisions" below the name of a
+bot on the Settings page, open the card `Bot decisions` of that pair. It lists no bar without a decision. The cards of
+a pair are `Baselines`, `Bot decisions`, `Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
 show Go proposals alongside halts and resets. When the ledger refused a decision, its entry shows the stored reason
 after `Not carried out:`, for example `max 3 concurrent positions`.
 
