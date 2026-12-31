@@ -1,1 +1,1 @@
-- Platform: the read of the newest candles stays fast, however many spreads are stored. The database compared each candle with all stored spreads of its instrument and granularity; it now finds the spread of a candle by its key (#864)
+- Platform: the read of the newest candles finds the spread of a candle by its whole key, so it stays fast when many spreads are stored. Without stored spreads, nothing changes (#864)
