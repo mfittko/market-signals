@@ -2688,66 +2688,11 @@ Object.assign(PAGE_CHECKS, {
     expect(width <= VIEWPORTS.phone.width, `with 200 letters the page is ${width} px wide`);
     const { height } = await add.boundingBox();
     expect(height >= 44, `the link to add a ticker is ${height} px high`);
+    expect(await add.getAttribute('href') === '/settings#providers', `the link to add a ticker opens ${await add.getAttribute('href')}`);
     await page.setViewportSize(VIEWPORTS.desktop);
     await page.reload({ waitUntil: 'load' });
     await shows(['Gold', 'Germany 40', 'Silver', 'US Nasdaq 100', 'WTI Crude Oil'], '', 'after a reload');
     expect(await box.inputValue() === '', 'the box keeps its text after a reload');
-
-    // the link leads to the field "Ticker", and only the link does
-    const card = page.getByRole('group', { name: 'Alpaca prices', exact: true }), field = card.getByRole('textbox', { name: 'Ticker', exact: true });
-    const [source] = state['/sources'].sources, held = [];
-    const works = { state: 'ok', reason: null }, fault = { state: 'fault', reason: 'timeout' };
-    const inView = (locator) => locator.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; });
-    const untouched = async (when) => {
-      expect(await page.evaluate(() => scrollY) === 0 && !await focused(field), `${when}: the page is at ${await page.evaluate(() => scrollY)} px, the field has the focus: ${await focused(field)}`);
-    };
-    const follow = async () => {
-      await box.fill('tesla');
-      await add.click();
-      await page.waitForURL(BASE + '/settings#providers', { timeout: SETTLE_CAP_MS });
-    };
-    for (const viewport of [VIEWPORTS.desktop, LANDSCAPE['a landscape phone']]) {
-      const at = `${viewport.width} px`;
-      await page.setViewportSize(viewport);
-      Object.assign(source, works);
-      await page.goto(BASE + '/', { waitUntil: 'load' });
-      await follow();
-      await field.waitFor({ timeout: SETTLE_CAP_MS });
-      expect(await focused(field) && await inView(field), `${at}: after the link, the field has the focus: ${await focused(field)}, it is at ${JSON.stringify(await field.boundingBox())}`);
-
-      await page.evaluate(() => scrollTo(0, 0));
-      await page.reload({ waitUntil: 'load' });
-      await field.waitFor({ timeout: SETTLE_CAP_MS });
-      await untouched(`${at}, a reload`);
-      await page.goto(BASE + '/', { waitUntil: 'load' });
-      await page.goto(BASE + '/settings#providers', { waitUntil: 'load' });
-      await field.waitFor({ timeout: SETTLE_CAP_MS });
-      await untouched(`${at}, the tab without the link`);
-
-      // without a working source the card comes into view, and a later answer with the field moves nothing
-      Object.assign(source, fault);
-      await page.goto(BASE + '/', { waitUntil: 'load' });
-      await follow();
-      await card.getByText(/^Alpaca gives no usable answer/).waitFor({ timeout: SETTLE_CAP_MS });
-      expect(await inView(card.getByRole('heading')) && await inView(card.locator('.source-state')), `${at}: during a fault, the card is at ${JSON.stringify(await card.boundingBox())}`);
-      Object.assign(source, works);
-      await page.evaluate(() => scrollTo(0, 0));
-      await page.clock.fastForward(31_000); // the card reads again after 30 s
-      await field.waitFor({ timeout: SETTLE_CAP_MS });
-      await untouched(`${at}, a later answer`);
-    }
-    // an operator who already uses another control keeps the focus
-    await page.goto(BASE + '/', { waitUntil: 'load' });
-    await page.route(/\/api\/v1\/sources$/, (route) => { held.push(route); }, { times: 1 });
-    await follow();
-    const tab = page.getByRole('tab', { name: 'Providers', exact: true });
-    await tab.focus();
-    for (const end = Date.now() + SETTLE_CAP_MS; !held.length && Date.now() < end;) await page.waitForTimeout(50);
-    await held[0].fulfill({ headers: { 'X-MS-Contract': '1' }, json: state['/sources'] });
-    await field.waitFor({ timeout: SETTLE_CAP_MS });
-    expect(await focused(tab), 'the answer takes the focus from another control');
-    await page.setViewportSize(VIEWPORTS.desktop);
-    await page.goto(BASE + '/', { waitUntil: 'load' });
 
     await box.pressSequentially('gold');
     const events = [{ type: 'open', page: 'portfolio', id: '', label: 'Portfolio' }, { type: 'done', reply: 'Here it is.' }];

@@ -2624,7 +2624,7 @@ const REFUSED = ['fault', 'key_refused', 'Alpaca refused the key. Connect a new 
 const WORKS = ['ok', null, 'Prices of one exchange (IEX), without delay. One exchange shows only a small part of the trades.'];
 const SILENT = ['fault', 'timeout', 'Alpaca gives no usable answer right now. The program tries again within one minute.'];
 const ADDED = 'Charts and prices work now. Signal alerts for these instruments are not available yet.';
-const NO_SIGNALS = 'Signals for this market are not available yet, because the program does not store its bars. The chart and the price work without them.';
+const NO_SIGNALS = 'Signals for this instrument are not available yet, because the program does not store its bars. The chart and the price work without them.';
 const stockOf = (ticker, name = 'Apple Inc. Common Stock') => ({ symbol: `ALP/${ticker.replace('.', '')}`, name: `${name} (${ticker}, Alpaca, one exchange)`, ticker });
 // The prepared answers of the card "Alpaca prices". add answers a click, and without it the click stores the funds. sent
 // holds the requests for one ticker, and each one takes the next entry of answers, or else the change is stored.
@@ -2841,7 +2841,7 @@ await scenario('the Settings page and the page of a fund show why an alert rule 
   const answer = await fetch(`${stack.url}/alert-rules`, { method: 'POST', body: JSON.stringify(rule) });
   const { error } = await answer.json();
   assert.equal(answer.status, 400);
-  assert.match(error, /Choose another market\.$/);
+  assert.match(error, /Choose another instrument\.$/);
   await prepareFund(context, { open: true });
   const frames = [{ type: 'turn', id: 'go:message:e2e' }, { type: 'card', id: 'card:e2e', action: 'draft_alert_rule', object: 'ALP/SPY M5', old: null, new: rule, notes: [], watched: false }, { type: 'done', reply: 'The card shows it.' }];
   await context.route('**/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
