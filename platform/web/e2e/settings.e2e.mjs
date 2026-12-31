@@ -936,7 +936,7 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   await botBox(page, 'XAU/USD H1').click();
   await botBox(page, 'BTC/USD M5').click();
   release();
-  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per market", then repeat your change\. A pair without a box there cannot be added on this page\. If the instrument is hidden, show it first under Providers, OANDA prices\.$/);
+  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per market", then repeat your change\. A pair without a box there cannot be added on this page\. If the instrument is hidden, show it first under Providers, OANDA prices, then reload the page\.$/);
   for (const [tab, region] of [['Alerts', gateOf(page)], ['Filter', filter], ['Models', llm]]) {
     await tabNamed(page, tab).click();
     await says(region, 'status', 'Saved.');

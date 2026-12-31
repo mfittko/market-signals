@@ -789,7 +789,7 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
 
 | Page | Data |
 |---|---|
-| `desk`, `settings` | faults, number of online workers, queued runs, model spend and cap of today, kill switch, state of each bot; on `desk` also the instruments |
+| `desk`, `settings` | faults, number of online workers, queued runs, model spend and cap of today, kill switch, state of each bot; on `desk` also the instruments that are not hidden |
 | `portfolio`, `evaluation`, `position` | figures of the paper account, its open positions and newest closed trades, open positions of the agents |
 | `strategies` | each strategy with its active version and its use, and the active text of the open one |
 | `runs`, `coverage` | newest runs with agent, status, proposal and check result |
