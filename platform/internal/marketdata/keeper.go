@@ -195,7 +195,7 @@ func (k *Keeper) keepSession(ctx context.Context, f feed, gran string, bar time.
 		return false, err
 	}
 	delay, _ := f.source.Delay(kind)
-	ended := now.Add(-delay)
+	ended := now.Add(-delay).Round(0) // Round drops the monotonic reading, so barsDue sees a wall clock that went back
 	if key := inst + "|" + gran; barsDue(kind, bar, k.asked[key], ended) {
 		var from time.Time
 		if stored {

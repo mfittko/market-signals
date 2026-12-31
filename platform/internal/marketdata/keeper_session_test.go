@@ -285,6 +285,16 @@ func TestAFundIsStaleByTradingTime(t *testing.T) {
 	})
 }
 
+func TestTheTimeOfTheLastGoodAnswerIsWallTime(t *testing.T) {
+	d := newFundDay(t, "M5", 0, "2026-12-15 16:02:00")
+	d.clock = time.Now().Add(time.Until(d.clock)) // the same time, with the monotonic reading of the real clock
+	tick(t, d.keeper)
+	// == also compares the monotonic reading, which Round(0) drops
+	if asked := d.keeper.asked["ALP/SPY|M5"]; asked.IsZero() || asked != asked.Round(0) {
+		t.Errorf("asked is %s, want a time without a monotonic reading", asked)
+	}
+}
+
 func TestAFundWithATimeframeThatItNeverHasFailsWithoutARequest(t *testing.T) {
 	d := newFundDay(t, "M5", 0, "2026-12-15 16:00:00")
 	d.store.vals["watchers"] = "ALP/SPY|H1"
