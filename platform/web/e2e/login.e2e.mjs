@@ -170,7 +170,7 @@ for (const width of [1440, 390]) {
 }
 
 await scenario('every page asks for the login and a failed connection does not', `${NAME}:${PASSWORD}`, 1440, async ({ page, context, base }) => {
-  for (const path of ['/', INSTRUMENT, '/portfolio', '/evaluation', '/strategies', '/runs', '/runs/1', '/positions/1', '/alerts', '/settings']) {
+  for (const path of ['/', INSTRUMENT, '/portfolio', '/evaluation', '/bots', '/strategies', '/runs', '/runs/1', '/positions/1', '/alerts', '/settings']) {
     await page.goto(base + path);
     await onlyLogin(page);
   }
@@ -185,11 +185,11 @@ await scenario('every page asks for the login and a failed connection does not',
   assert.equal(await form(page).count(), 0, 'a failed connection opened the form');
 });
 
-await scenario('the settings page has no page error without a session or with the short health answer', `${NAME}:${PASSWORD}`, 1440, async ({ page, base }) => {
+await scenario('the old address of the bots opens them after the login, without a page error before it or with the short health answer', `${NAME}:${PASSWORD}`, 1440, async ({ page, base }) => {
   const errors = [];
   // WebKit reports a request that a reload cancels as a page error
   page.on('pageerror', (e) => { if (!/^Fetch API cannot load .* due to access control checks/.test(String(e))) errors.push(String(e)); });
-  await page.goto(`${base}/settings`);
+  await page.goto(`${base}/settings#bots`);
   await onlyLogin(page);
   assert.deepEqual(errors, []);
 
@@ -198,6 +198,7 @@ await scenario('the settings page has no page error without a session or with th
   await logIn(page);
   const bots = page.getByRole('group', { name: 'Paper bots', exact: true });
   await bots.getByText('0 of 0 on', { exact: true }).waitFor();
+  assert.equal(page.url(), `${base}/bots`);
   assert.deepEqual(errors, []);
 });
 
@@ -317,7 +318,7 @@ await scenario('a logout ends the session of this browser', `${NAME}:${PASSWORD}
   await form(page).waitFor();
   await page.reload();
   await form(page).waitFor();
-  assert.equal(await page.getByRole('group', { name: 'Paper bots', exact: true }).count(), 0, 'the page shows settings after the logout');
+  assert.equal(await page.getByRole('group', { name: 'Chat and model', exact: true }).count(), 0, 'the page shows settings after the logout');
   assert.equal(await button.count(), 0);
 });
 
@@ -325,9 +326,7 @@ await scenario('without a login no form and no logout appears', '', 1440, async 
   const session = page.waitForResponse('**/api/v1/session');
   await page.goto(`${base}/settings`);
   assert.deepEqual(await (await session).json(), { user: 'local', login: false });
-  const bots = page.getByRole('group', { name: 'Paper bots', exact: true });
-  await bots.waitFor();
-  await bots.getByText('reading state…', { exact: true }).waitFor({ state: 'detached' });
+  await page.getByRole('group', { name: 'Chat and model', exact: true }).waitFor();
   assert.equal(await page.getByText(/Log out|Logged in/).count(), 0);
   assert.equal(await form(page).count(), 0);
 });

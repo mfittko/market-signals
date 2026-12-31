@@ -1,7 +1,8 @@
 'use client';
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { api, type ApiError } from '@/lib/api';
 import { ContractError, evaluationSchema, reviewsSchema, type Evaluation, type Reviews } from '@/lib/contract';
 import { FILLED, unmarkReplaced } from '@/lib/copilot-fill';
@@ -9,6 +10,7 @@ import { STRATEGIES_CHANGED, strategyConflict } from '@/lib/strategy-conflict';
 import { day } from '@/lib/time';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { useCopilot } from '@/components/Copilot';
+import { BotsRow } from '@/components/MainNav';
 import { Sharpen, type Scope } from '@/components/AutoGrill';
 import { StrategyWizard } from '@/components/StrategyWizard';
 
@@ -139,6 +141,7 @@ const intoView = (el: HTMLElement | null) => { el?.scrollIntoView({ block: 'star
 const onPhone = () => document.querySelector('.page')!.clientWidth <= 900 || window.matchMedia('(max-height: 500px) and (min-width: 560px)').matches;
 
 export default function StrategiesPage() {
+  const router = useRouter();
   const [list, setList] = useState<Summary[] | null>(null);
   const [sel, setSel] = useState<string | null>(null);
   const [versions, setVersions] = useState<Version[]>([]);
@@ -279,12 +282,23 @@ export default function StrategiesPage() {
 
   // Asks before an action that replaces unsaved text or closes a named wizard. Safari does not focus a clicked button, so
   // the opener focuses itself and the dialog returns the focus to it.
-  function askFirst(e: MouseEvent<HTMLButtonElement>, go: () => void) {
+  function askFirst(e: { currentTarget: HTMLElement }, go: () => void) {
     if (!unsaved && !(wizard && wizardName.current.trim())) return go();
     e.currentTarget.focus();
     afterDiscard.current = go;
     discardDialog.current?.showModal();
   }
+  // A link to the page Bots can stand anywhere in the window, also in the menu. A click that opens a new tab passes.
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      const link = (e.target as Element).closest<HTMLAnchorElement>('a[href^="/bots"]:not([target])');
+      if (!link || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault(); // before the link of the router sees the click
+      askFirst({ currentTarget: link }, () => router.push(link.pathname + link.hash));
+    };
+    addEventListener('click', onClick, true);
+    return () => removeEventListener('click', onClick, true);
+  });
   const tap = (name: string) => {
     intent.current++;
     const phone = onPhone();
@@ -333,6 +347,7 @@ export default function StrategiesPage() {
 
   return (
     <main className="wrap grid">
+      <BotsRow />
       <h1>Strategies</h1>
       <p className="muted small" style={{ margin: 0 }}>
         Agents and paper bots judge entries with the active version of their strategy. Saving adds a new version and makes it active. Older versions stay, so any change can be rolled back.
@@ -386,7 +401,7 @@ export default function StrategiesPage() {
               : <button ref={archiveToggle} className="ghost" disabled={busy || inUse(cur)} title={(cur?.agents ?? 0) > 0 ? "Assign its agents another strategy first" : inUse(cur) ? "Switch its bots off or give them another strategy first" : "Archive this strategy"}
                   onClick={(e) => { e.currentTarget.focus(); archiveDialog.current?.showModal(); }}>Archive</button>}>
               {archived && <p className="msg" style={{ marginTop: 0 }}>This strategy is archived. It is read-only and no agent can use it.</p>}
-              {!archived && cur && inUse(cur) && <p className="muted small" style={{ marginTop: 0 }}>Used by {[cur.agents > 0 && count(cur.agents, 'agent'), cur.bots > 0 && count(cur.bots, 'bot')].filter(Boolean).join(' and ')}. A saved text is active there at once. Archive unlocks when none use it.{cur.bots > 0 && <> Switch each bot off or change its strategy under <Link href="/settings#bots">Paper bots in Settings</Link>.</>}</p>}
+              {!archived && cur && inUse(cur) && <p className="muted small" style={{ marginTop: 0 }}>Used by {[cur.agents > 0 && count(cur.agents, 'agent'), cur.bots > 0 && count(cur.bots, 'bot')].filter(Boolean).join(' and ')}. A saved text is active there at once. Archive unlocks when none use it.{cur.bots > 0 && <> Switch each bot off or change its strategy under <Link href="/bots">Paper bots</Link>.</>}</p>}
               <form onSubmit={(e) => { e.preventDefault(); void run(sel, () => save(sel, draft), `${sel}: Saved as a new version. It is active now.`); }}>
                 <textarea ref={editor} value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} aria-label="Strategy prompt" data-copilot="Strategy prompt" readOnly={archived || busy}
                   style={{ width: '100%', fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5, boxSizing: 'border-box' }} />

@@ -607,6 +607,7 @@ func TestChatOpensEachPage(t *testing.T) {
 		{"coverage", "", "", "Missed decisions", `"runs":[{`},
 		{"alerts", "", "", "Alerts", `"rules":[{`},
 		{"catalogue", "", "", "Catalogue", `"note":"This page has no data."`},
+		{"bots", "", "", "Bots", `"bots":[{`},
 		{"settings", "", "", "Settings", `"bots":[{`},
 	} {
 		seen[tc.page] = true
