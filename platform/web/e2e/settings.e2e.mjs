@@ -3356,7 +3356,7 @@ await scenario('a stock is added by its ticker with the keyboard, shows on the D
 
   await tickerField(page).press('Enter');
   await addDialog(page).getByRole('button', { name: 'Add', exact: true }).press('Enter');
-  await says(card, 'status', 'AAPL is added. The Desk shows it under Favourites.');
+  await says(card, 'status', 'AAPL is added. The Desk shows it with your favourites.');
   await focusShows(tickerField(page));
   assert.equal(await tickerField(page).inputValue(), '');
   assert.deepEqual(fake.sent.slice(1), [['POST', 'aapl', false], ['POST', 'AAPL', true]]);
@@ -3398,7 +3398,7 @@ await scenario('the card names the way to a new market when the browser stores n
   const page = await open('/settings#providers');
   await findTicker(page, 'AAPL');
   await pressIn(addDialog(page), 'Add');
-  await says(pricesOf(page), 'status', 'AAPL is added. To see it on the Desk, clear the box "Only with a bot or agent" or press "Show all instruments" there.');
+  await says(pricesOf(page), 'status', 'AAPL is added. To see it on the Desk, search for its ticker there.');
 }, BOTS_OFF);
 
 await scenario('leaving the tab Providers during a ticker search opens no hidden dialog', 390, async ({ open, context }) => {
@@ -3469,7 +3469,7 @@ await scenario('a refused ticker shows its reason, and a lost answer shows what 
   await addDialog(page).waitFor();
   fake.answers = [(route) => { fake.down = true; return route.fulfill({ json: { ok: true, instruments: [stockOf('BRK.B')] } }); }];
   await pressIn(addDialog(page), 'Add');
-  await says(card, 'status', 'BRK.B is added. The Desk shows it under Favourites.');
+  await says(card, 'status', 'BRK.B is added. The Desk shows it with your favourites.');
   assert.equal(await favourites(page), '["ALP/BRKB"]');
 }, BOTS_OFF);
 
@@ -4256,8 +4256,8 @@ for (const [device, width] of [['light', 1280], ['dark', 390]]) {
     const page = await open('/settings#theme');
     const errors = pageErrors(page);
     await chosen(page, 'As the device');
-    // the text stands below each of the two groups
-    assert.equal(await page.locator('section.card').filter({ has: choices(page) }).getByText('Applies to this browser only.', { exact: true }).count(), 2);
+    // the text stands below each of the three groups
+    assert.equal(await page.locator('section.card').filter({ has: choices(page) }).getByText('Applies to this browser only.', { exact: true }).count(), 3);
     const looks = await deviceLooks(page);
     await page.emulateMedia({ colorScheme: device });
     for (const mode of [other, device]) { // the second choice replaces the first
@@ -4343,6 +4343,40 @@ await scenario('a tap on a design changes the page at once, and each design stay
   }
   assert.deepEqual(errors, []);
 }, PAUSE_SETTINGS);
+
+await scenario('Settings offers the Desk "Split", the choice stays after a reload, and without a known or readable value the present Desk shows', 1280, async ({ open, context }) => {
+  const page = await open('/settings#theme');
+  const errors = pageErrors(page), stored = () => page.evaluate(() => localStorage.getItem('ms-desk'));
+  page.on('console', (m) => { if (m.type() === 'error' && /react|hydrat/i.test(m.text())) errors.push(m.text()); });
+  const desk = async (split, when) => {
+    await page.goto(BASE + '/');
+    await page.locator(split ? '.split-title' : '.filters').waitFor();
+    assert.equal(await page.locator(split ? '.filters' : '.split-desk').count(), 0, `${when}: both layouts show`);
+    await page.goto(`${BASE}/settings#theme`);
+  };
+  await chosen(page, 'Standard', 'Desk');
+  assert.deepEqual(await choices(page, 'Desk').getByRole('button').allTextContents(), ['Standard', 'Split (in test)']);
+  assert.equal(await stored(), null);
+  await desk(false, 'without a value');
+  await choose(page, 'Split (in test)', 'Desk');
+  await page.reload();
+  await chosen(page, 'Split (in test)', 'Desk');
+  assert.equal(await stored(), 'split');
+  await desk(true, 'after the choice');
+  await choose(page, 'Standard', 'Desk');
+  assert.equal(await stored(), null);
+  await desk(false, 'after Standard');
+  for (const value of ['Split', '"split"', '', 'dark']) {
+    await page.evaluate((v) => localStorage.setItem('ms-desk', v), value);
+    await desk(false, `the stored value ${value}`);
+    await chosen(page, 'Standard', 'Desk');
+  }
+  await page.evaluate(() => localStorage.setItem('ms-desk', 'split'));
+  await context.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } }));
+  await desk(false, 'with blocked storage');
+  await chosen(page, 'Standard', 'Desk');
+  assert.deepEqual(errors, []);
+});
 
 await scenario('no frame of a page load shows the other colours', 1280, async ({ open, context }) => {
   let scripts = Promise.resolve(); // React runs only after this

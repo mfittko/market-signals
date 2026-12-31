@@ -85,6 +85,7 @@ function LookChoice({ name, look, choices }: { name: string; look: Look; choices
 export const DesignCard = () => <Card title="Theme"><div className="form">
   <LookChoice name="Design" look="design" choices={[['Standard'], ['Ledger', 'ledger'], ['Grid', 'grid'], ['Signpost', 'signpost']]} />
   <LookChoice name="Colours" look="theme" choices={[['Light', 'light'], ['Dark', 'dark'], ['As the device']]} />
+  <LookChoice name="Desk" look="desk" choices={[['Standard'], ['Split (in test)', 'split']]} />
 </div></Card>;
 
 type Reload = () => Promise<boolean>;
