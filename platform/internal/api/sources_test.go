@@ -80,6 +80,13 @@ func (s *dataService) count() (bars, prices int) {
 	return s.bars, s.prices
 }
 
+// answer sets the status of the next requests. A read can outlive the request that started it, so the lock is needed.
+func (s *dataService) answer(status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status = status
+}
+
 func dataSource(s *dataService) *marketdata.AlpacaSource {
 	return marketdata.NewAlpacaSource(func(context.Context) (string, string, error) { return dataKeyID, dataSecret, nil }, s, slog.New(slog.DiscardHandler))
 }
@@ -390,7 +397,7 @@ func TestOneClickAddsTheFourFunds(t *testing.T) {
 
 	// each route asks a new program during a fault, so no kept window or price answers
 	for i, status := range []int{401, 503} {
-		service.status = status
+		service.answer(status)
 		storeDataKey(t, d, fmt.Sprint(dataKeyID, "-fault-", i))
 		faulty := fundServer(t, d, service, log)
 		for path, want := range map[string]int{"instruments/alp-spy/price": 502, "instruments/alp-spy/live?granularity=M5": 503, "instruments/alp-uso/live?granularity=M5&tile=1": 503, "desk": 200, "health": 200} {
@@ -403,12 +410,12 @@ func TestOneClickAddsTheFourFunds(t *testing.T) {
 	}
 
 	// a refused key, then a new one, without a new start
-	service.status = 401
+	service.answer(401)
 	storeDataKey(t, d, dataKeyID+"-2")
 	if code, body := call("GET", "sources"); code != 200 || !strings.Contains(body, `"reason":"key_refused"`) || strings.Contains(body, "MARKED") {
 		t.Errorf("refused key: %d %s", code, body)
 	}
-	service.status = 200
+	service.answer(200)
 	storeDataKey(t, d, dataKeyID+"-3")
 	if code, body := call("GET", "sources"); code != 200 || !strings.Contains(body, `"state":"ok"`) || strings.Count(body, `"symbol":"ALP/`) != 4 {
 		t.Errorf("new key: %d %s", code, body)
