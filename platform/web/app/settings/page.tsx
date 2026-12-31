@@ -32,20 +32,20 @@ export default function SettingsPage() {
   const [keyChange, keyChanged] = useReducer((n: number) => n + 1, 0); // the card of the prices follows the card of the key
 
   return (
-    <SettingsFrame title="Settings" aside={<LogOut />}>{({ s, reload, epoch }) => (
+    <SettingsFrame title="Settings" aside={<LogOut />}>{({ s, reload: reloadAll, epoch }) => (
       <SettingsTabs cards={[
         // this card shows the held settings, and a new key would drop its message and focus
         ['providers', <AlpacaKey changed={keyChanged} />],
         ['providers', <AlpacaPrices keyChange={keyChange} />],
-        ['providers', <OandaPrices reload={reload} />],
-        ['alerts', <WatchersCard reload={reload} />],
+        ['providers', <OandaPrices reload={reloadAll} />],
+        ['alerts', <WatchersCard reload={reloadAll} />],
         ['theme', <DesignCard />],
-        ['models', <CardSave name="Chat and model" reload={reload}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>],
-        ['models', <FilterModelCard s={s} reload={reload} epoch={epoch} />],
-        ['alerts', <CardSave name="Alerts and notifications" reload={reload}>{(save) => <AlertsCard s={s} {...save} epoch={epoch} reload={reload} />}</CardSave>],
-        ['filter', <CardSave name="Signal filter and news" reload={reload}>{(save) => <FilterCard key={epoch} s={s} {...save} />}</CardSave>],
-        ['models', <CardSave name="Prediction model" reload={reload}>{(save) => <PredictionCard key={epoch} s={s} {...save} />}</CardSave>],
-        ['models', <CardSave name="Voice" reload={reload}>{(save) => <VoiceCard key={epoch} s={s} {...save} />}</CardSave>],
+        ['models', <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>],
+        ['models', <FilterModelCard s={s} reload={reloadAll} epoch={epoch} />],
+        ['alerts', <CardSave name="Alerts and notifications" reload={reloadAll}>{(save) => <AlertsCard s={s} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>],
+        ['filter', <CardSave name="Signal filter and news" reload={reloadAll}>{(save) => <FilterCard key={epoch} s={s} {...save} />}</CardSave>],
+        ['models', <CardSave name="Prediction model" reload={reloadAll}>{(save) => <PredictionCard key={epoch} s={s} {...save} />}</CardSave>],
+        ['models', <CardSave name="Voice" reload={reloadAll}>{(save) => <VoiceCard key={epoch} s={s} {...save} />}</CardSave>],
       ]} />
     )}</SettingsFrame>
   );

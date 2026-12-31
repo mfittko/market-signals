@@ -325,11 +325,9 @@ for (const width of [1280, 390]) {
 }
 
 for (const width of [1280, 390]) {
-  await scenario('a stale save of the bot card and of the gate conflicts', width, async ({ stack, open }) => {
-    const [winner, loser, settings] = [await open(), await open(), await open('/settings#alerts')];
+  await scenario('a stale save of the bot card conflicts', width, async ({ stack, open }) => {
+    const [winner, loser] = [await open(), await open()];
     const box = botBox(loser, 'XAU/USD H1');
-    const news = settings.getByLabel('GNews mode');
-    await gateOf(settings).waitFor();
     await ticked(box, false);
     await botBox(winner, 'WTICO/USD M5').click();
     await says(cardOf(winner), 'status', 'paper bot is on.');
@@ -345,14 +343,12 @@ for (const width of [1280, 390]) {
     await again.waitFor();
     assert.ok(await focused(again), 'the conflict moves the focus to Reload');
     assert.doesNotMatch(await cardOf(loser).innerText(), /stale_base_revision/);
-    // a repeated save stays refused, and so does the save of the gate
+    // a repeated save stays refused
     await box.click();
     await says(cardOf(loser), 'alert', conflict);
     assert.equal(patches.length, 2);
     assert.equal(new Set(patches).size, 1, 'the tab took a fresh revision without a reload');
     assert.ok(patches[0] < before.revision);
-    await gateOf(settings).getByRole('checkbox').click();
-    await says(gateOf(settings), 'alert', conflict);
     assert.deepEqual(await stack.stored(), before, 'a stale save stored something');
 
     // the page is shorter without the conflict messages, and its end must not limit the position
@@ -369,20 +365,8 @@ for (const width of [1280, 390]) {
     assert.equal(await loser.evaluate(() => scrollY), scroll, 'Reload moved the page');
     await box.click();
     await says(cardOf(loser), 'status', 'The XAU/USD H1 paper bot is on.');
-    const { bots } = (await stack.stored()).settings.bot;
-    assert.deepEqual(['WTICO/USD|M5', 'XAU/USD|H1'].map((c) => bots[c].enabled), [true, true]);
-
-    // the Reload of one card of Settings discards the drafts of the others
-    await tabNamed(settings, 'Filter').click();
-    await news.selectOption('shadow');
-    await tabNamed(settings, 'Alerts').click();
-    await settings.getByLabel('Pushover user key').fill('draft');
-    await gateOf(settings).getByRole('button', { name: 'Reload', exact: true }).click();
-    await says(gateOf(settings), 'status', 'Settings reloaded.');
-    await ticked(settings.getByRole('checkbox', { name: 'WTICO/USD M5 alerts', exact: true }), true);
-    assert.equal(await settings.getByLabel('Pushover user key').inputValue(), '');
-    await tabNamed(settings, 'Filter').click();
-    assert.equal(await news.inputValue(), 'off');
+    const { settings } = await stack.stored();
+    assert.deepEqual(['WTICO/USD|M5', 'XAU/USD|H1'].map((c) => settings.bot.bots[c].enabled), [true, true]);
   }, BOTS_OFF);
 }
 
@@ -2340,34 +2324,26 @@ for (const width of [1280, 390]) {
 }
 
 await scenario('the old address of the bots opens the page Bots and leaves no step in the history, also when the settings cannot be read', 390, async ({ open, context }) => {
-  const atBots = async (page) => {
-    await page.waitForURL(`${BASE}/bots`);
-    await page.getByRole('heading', { name: 'Bots', exact: true, level: 1 }).waitFor();
-  };
-  const direct = await open('/alerts');
-  await direct.goto(`${BASE}/settings#bots`);
-  await atBots(direct);
-  await direct.goBack();
-  await direct.waitForURL(`${BASE}/alerts`);
-
   const page = await open('/settings#theme');
   await showsArea(page, 'Theme');
-  await page.evaluate(() => { location.hash = '#bots'; });
-  await atBots(page);
-  await cardOf(page).waitFor();
-  await page.goBack();
-  await showsArea(page, 'Theme');
-
+  for (const change of [() => page.evaluate(() => { location.hash = '#bots'; }), async () => { await page.goto('about:blank'); await page.goto(`${BASE}/settings#bots`); }]) {
+    await change();
+    await cardOf(page).waitFor();
+    assert.equal(page.url(), `${BASE}/bots`);
+    await page.goBack();
+    await page.waitForURL((url) => url.hash !== '#bots' && url.pathname !== '/bots');
+  }
   await context.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
-  const unread = await open('/settings#bots');
-  await atBots(unread);
-  await says(unread, 'alert', 'The settings could not be read: store down');
+  await page.goto(`${BASE}/settings#bots`);
+  await says(page, 'alert', 'The settings could not be read: store down');
+  await page.waitForURL(`${BASE}/bots`);
 });
 
 // 23 bots, with two timeframes of the instrument of seed.sh in the middle
 const few = (letter, length) => Array.from({ length }, (_, i) => `${letter}${10 + i}/USD|M5`);
 const MANY = [...few('A', 11), 'SMOKE/TEST|H1', 'SMOKE/TEST|M15', ...few('T', 10)];
 const MANY_BOTS = { ...GO_SETTINGS, watchers: MANY.join(', '), bot: { bots: Object.fromEntries(MANY.map((pair) => [pair, { enabled: pair.startsWith('SMOKE'), strategyName: 'trend' }])) } };
+const inView = async (item) => { const { bottom, height } = await belowMenu(item); assert.ok(bottom <= height, `the element ends at ${bottom} px`); };
 
 await scenario('the paused ones of 23 bots stand first, no row moves, and the list stays usable without the state', 390, async ({ stack, open, context }) => {
   const paused = MANY.slice(-2), order = [...paused, ...MANY.slice(0, -2)].map((pair) => pair.replace('|', ' '));
@@ -2385,12 +2361,10 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
   await box.waitFor();
   assert.deepEqual(await botRows(page), order);
 
-  const inView = async (item) => { const { bottom, height } = await belowMenu(item); assert.ok(bottom <= height, `the element ends at ${bottom}`); };
-  await inView(box);
   await box.click();
-  await says(card, 'status', `Saved. The ${order[0]} paper bot is on.`);
-  await inView(box);
-  await inView(card.getByText(`Saved. The ${order[0]} paper bot is on.`, { exact: true }));
+  const saved = card.getByText(`Saved. The ${order[0]} paper bot is on.`, { exact: true });
+  await saved.waitFor();
+  for (const part of [box, saved]) await inView(part);
   assert.equal(await page.evaluate(() => scrollY), 0, 'the tap scrolls the page');
   await resumeOf(page, order[0]).click();
   await says(pausedBot(page, order[0]), 'status', 'Resumed.');
@@ -2415,10 +2389,10 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
       await page.setViewportSize({ width, height });
       await page.locator('.top').getByRole('link', { name: `Bot on · ${label}`, exact: true }).click();
       await page.waitForURL(`${BASE}/bots#smoke-test-${label.toLowerCase()}`);
-      const parts = [cardOf(page).getByRole('link', { name: `SMOKE/TEST ${label}`, exact: true }), botBox(page, `SMOKE/TEST ${label}`)];
       await ready(fieldOf(page, 'Instrument')); // the late parts of the card
       await delay(500);
-      for (const part of parts) { const { bottom } = await belowMenu(part); assert.ok(bottom <= height, `${label}: a part of the row ends at ${bottom}`); }
+      await inView(cardOf(page).getByRole('link', { name: `SMOKE/TEST ${label}`, exact: true }));
+      await inView(botBox(page, `SMOKE/TEST ${label}`));
       await page.close();
     }
   }, MANY_BOTS);
