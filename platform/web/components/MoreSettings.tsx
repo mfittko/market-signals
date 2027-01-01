@@ -55,7 +55,7 @@ export function WatchersCard({ reload }: { reload: Reload }) {
           ))}</tr>
         ))}</tbody>
       </table></div>
-      {symbols.some(noSignals) && <p className="small muted">Find an Alpaca instrument on the Desk and switch its signal alerts on on its page.</p>}
+      {symbols.some(noSignals) && <p className="small muted">To add an Alpaca instrument, open it on the Desk and tick "Signal alerts".</p>}
       <SaveNote saving={saving} reload={reload} card={card} />
     </Card></div>
   );

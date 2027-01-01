@@ -3202,7 +3202,7 @@ await scenario('after a lost answer to the click the card shows the added funds 
   }
 });
 
-const ON_ITS_PAGE = 'Find an Alpaca instrument on the Desk and switch its signal alerts on on its page.';
+const ON_ITS_PAGE = 'To add an Alpaca instrument, open it on the Desk and tick "Signal alerts".';
 await scenario('the table of the signal alerts holds a fund or a stock only while it is watched, and no bot of it can be switched on', 390, async ({ stack, open }) => {
   const page = await open('/settings#alerts');
   await ready(pairBox(page, 'SMOKE/TEST M5')); // not watched, so its row comes from the list of all instruments
