@@ -3352,8 +3352,8 @@ const splitState = (more = {}) => ({
   ...deskState(), '/desk': { instruments: SPLIT_ROWS.map((r) => ({ ...r, ...more[r.symbol] })) }, '/settings': { revision: 1, settings: { bot: { bots: {} } } },
   '/health': { ok: true, mode: 'shadow', degraded: [], halted: false, bots: [] }, '/positions': { positions: [] }, '/portfolio': { portfolio: { equity: 10020.5, positions: [] } },
 });
-// as many bars as the api sends, the last one still open
-const WINDOW = Array.from({ length: 480 }, (_, i) => ({ time: minutesAgo((479 - i) * 5), open: 93, high: 93.5, low: 92.5, close: i % 2 ? 93.2 : 92.8, volume: 1, complete: i < 479 }));
+// as many bars as the api sends, the last one still open; each answer needs new ones, because a price moves the last bar only until its end
+const openBars = () => Array.from({ length: 480 }, (_, i) => ({ time: minutesAgo((479 - i) * 5), open: 93, high: 93.5, low: 92.5, close: i % 2 ? 93.2 : 92.8, volume: 1, complete: i < 479 }));
 // opens it and returns the list of the requests for a price, which grows, and in `live` those for candles; `price` and `live` change the answer for a slug
 const openSplit = async (page, state, { viewport = VIEWPORTS.desktop, favs = [], price = () => ({}), live = () => ({}) } = {}) => {
   const asked = Object.assign([], { live: [] });
@@ -3361,7 +3361,7 @@ const openSplit = async (page, state, { viewport = VIEWPORTS.desktop, favs = [],
   await page.route(/\/instruments\/[^/]+\/(?:price$|live\?)/, (route) => {
     const [slug, what] = new URL(route.request().url()).pathname.split('/').slice(-2);
     if (what === 'price') asked.push(slug); else asked.live.push(slug);
-    return route.fulfill(what === 'price' ? { json: { mid: 93.02, prevMid: 93, time: new Date().toISOString() }, ...price(slug) } : { json: { ...fixture['GET /instruments/*/live'], candles: WINDOW }, ...live(slug) });
+    return route.fulfill(what === 'price' ? { json: { mid: 93.02, prevMid: 93, time: new Date().toISOString() }, ...price(slug) } : { json: { ...fixture['GET /instruments/*/live'], candles: openBars() }, ...live(slug) });
   });
   await page.addInitScript((list) => { localStorage.setItem('ms-desk', 'split'); if (!localStorage.getItem('ms-desk-favs')) localStorage.setItem('ms-desk-favs', list); }, JSON.stringify(favs));
   await page.setViewportSize(viewport);

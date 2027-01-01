@@ -256,6 +256,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .rows { --chart: 56px; }
 .rows .split-row > a { display: grid; grid-template: 'name chart price' auto 'facts chart price' auto / 268px minmax(0, 1fr) minmax(96px, auto); gap: 1px 16px; min-height: 66px; }
 .rows .split-name { align-self: end; line-height: 19px; } .rows .split-facts { align-self: start; } .rows .split-price { display: grid; } .rows .fav { height: 100%; min-height: 44px; }
+.rows a:first-child .split-facts { grid-column: 1 / -1; } /* a line without a star has no chart, so its text takes the free width */
 .split-chart { grid-area: chart; height: var(--chart); pointer-events: none; } .split-chart svg { height: var(--chart); } /* without the field with the values of a candle, which would cover the next row */
 .split-chart > :is(.mini-spin, .muted) { display: grid; align-content: center; height: 100% !important; min-height: 0 !important; } /* also the inline sizes of MiniCandles */
 /* Slim: lines without candles in as many columns as fit. The list draws its border over the lines, so that no column moves. */
