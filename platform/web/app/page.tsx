@@ -189,8 +189,9 @@ export default function Desk() {
   others.sort((a, b) => Number(!!pausedGran(b.symbol)) - Number(!!pausedGran(a.symbol)));
   const listed = rowsOf(mergeMatches([...rowsOf(favs).filter(found), ...others].map((r) => r.symbol), answer));
   const favRows = listed.filter((r) => favs.includes(r.symbol)), shown = listed.filter((r) => !favs.includes(r.symbol));
-  // the first favourite of a late answer must not move the instruments that already show
-  const favsLast = answer.late && others.length > 0 && !rowsOf(favs).some(found);
+  // The first favourite of a late answer must not move the instruments that already show. Only an answer decides the place,
+  // so a later change of the favourites moves no section.
+  const favsLast = useMemo(() => answer.late && favRows.length > 0 && others.length > 0 && !rowsOf(favs).some(found), [answer]);
 
   const href = (r: DeskRow, tileGran?: string) => { const g = pausedGran(r.symbol) ?? tileGran; return `/instruments/${r.slug}${g ? `?granularity=${encodeURIComponent(g)}` : ''}`; };
   // shortcut: in a tile it is a button inside the card link; preventDefault keeps the click from navigating. Split the card into link + actions if more buttons arrive.
@@ -258,13 +259,14 @@ export default function Desk() {
     {show(favRows)}
   </section>;
 
+  const candles = (note?: string) => <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select>{note && <span className="bars-note"> {note}</span>}</label>;
   // they stand above the tiles or, on a phone, below them; globals.css hides the other copy
   const controls = <>
     <span className="small muted">Tiles</span>
     <div className="seg" role="group" aria-label="Tile size">
       {VIEWS.map((s) => <button key={s} aria-pressed={size === s} onClick={() => pickSize(s)}>{s}</button>)}
     </div>
-    {size !== LIST && <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>}
+    {size !== LIST && candles()}
   </>;
   // one message for one cause: a lost connection explains a failed /desk read, and that explains the other failed reads
   const status = systemStatus(lost, health, rows, now, agentsOk === false || paperOk === false);
@@ -293,7 +295,7 @@ export default function Desk() {
   if (split) {
     const reads: [string, boolean | undefined][] = [['instruments', error === undefined ? error : !error], ['system status', health === null ? false : health && true],
       ['positions', paperOk], ['positions', agentsOk], ['bots', botsOk]];
-    return <DeskSplit {...{ rows, favs, bots, isActive, pausedGran, faults: knownFaults, agentPositions, paperPositions, now, lost, reads, href, star, warnings, finder, foundLine, loading, errors, swingLines, noRows, modeChip, realized, readAt }}
+    return <DeskSplit {...{ rows, favs, bots, isActive, pausedGran, faults: knownFaults, agentPositions, paperPositions, now, lost, reads, load, save, gran, candles, href, star, warnings, finder, foundLine, loading, errors, swingLines, noRows, modeChip, realized, readAt }}
       healthy={!!status?.ok} statusText={(lost || !error) && statusText} equity={book?.portfolio.equity} search={search} />;
   }
 
