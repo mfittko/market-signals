@@ -142,15 +142,15 @@ func (p *Poller) fetch(ctx context.Context, instrument string, r *read) {
 	close(r.done)
 }
 
-// put stores the items, and after the last ones the poll marker. The feeds without a window give their items again in each
-// read, so it leaves out their copies of a stored headline, which can have another link.
+// put stores the items, and after the last ones the poll marker. It leaves out the copies of a stored headline, which can
+// have another link: the sources have different windows, so merge does not see every copy.
 func (p *Poller) put(ctx context.Context, instrument string, items []Item, at time.Time, last bool) error {
 	stored, err := p.headlines(ctx, instrument, at.Add(-window))
 	if err != nil {
 		return err
 	}
 	items = slices.DeleteFunc(slices.Clone(items), func(it Item) bool { // Fetch still uses its slice
-		return it.Source != "google-news" && it.Source != "gdelt" && stored[normTitle(it.Title)]
+		return stored[normTitle(it.Title)]
 	})
 	if _, err := Store(ctx, p.DB, instrument, items, at); err != nil || !last {
 		return err

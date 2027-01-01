@@ -539,7 +539,13 @@ func TestTheSecondReadStoresLateItemsWithoutCopies(t *testing.T) {
 	var second atomic.Bool
 	s := sources(t, func(source string, w http.ResponseWriter, _ *http.Request) {
 		if source == "google-news" && !second.Load() {
-			fmt.Fprint(w, "<rss>"+item("Oil rises - Reuters", "a", time.Hour)+"</rss>")
+			fmt.Fprint(w, "<rss>"+item("Oil rises - Reuters", "a", time.Hour)+item("Gas falls - Reuters", "e", 2*time.Hour)+"</rss>")
+		} else if source == "gdelt" && !second.Load() {
+			w.WriteHeader(http.StatusTooManyRequests)
+		} else if source == "gdelt" {
+			seen := pollNow.Add(-2 * time.Hour).Format("20060102T150405Z")
+			fmt.Fprintf(w, `{"articles":[{"title":"Gas falls","url":"https://n.example/gas-copy","seendate":%[1]q},
+				{"title":"Coal story","url":"https://n.example/f","seendate":%[1]q}]}`, seen)
 		} else if source == "yahoo" && second.Load() {
 			fmt.Fprint(w, "<rss>"+item("Oil rises", "copy", time.Hour)+item("Late story", "c", 3*time.Hour)+item("Daily report", "d", time.Hour)+"</rss>")
 		}
@@ -559,7 +565,8 @@ func TestTheSecondReadStoresLateItemsWithoutCopies(t *testing.T) {
 	for _, row := range rows(t, d, "A/USD") {
 		got = append(got, strings.Join(strings.Split(row, "|")[:2], "|"))
 	}
-	want := []string{"google-news|Oil rises - Reuters", "yahoo|Daily report", "yahoo|Late story", "yahoo|Daily report", "poll-marker|poll marker: A/USD"}
+	want := []string{"google-news|Oil rises - Reuters", "yahoo|Daily report", "yahoo|Late story", "yahoo|Daily report",
+		"google-news|Gas falls - Reuters", "gdelt|Coal story", "poll-marker|poll marker: A/USD"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("rows %q, want %q", got, want)
 	}

@@ -1889,8 +1889,9 @@ api ticks it one minute after the previous tick returned.
   waits for the first store only, so later items are there for the next question.
 - A read asks Google News (`when:`) and GDELT (`timespan`) for the time since their last good read of the instrument plus 1
   hour, rounded up to hours. After a restart, or when that is more than 12 hours, it asks for 12 hours. A failed read or
-  store does not move this time. The other feeds always give their complete list. The read stores their undated items and
-  those of the last 12 hours, unless the link is stored for the instrument, or the headline with a time in the last 12 hours.
+  store does not move this time. The other feeds always give their complete list. From every source, the read stores the
+  undated items and those of the last 12 hours, unless the link is stored for the instrument, or the headline with a time in
+  the last 12 hours.
 - A read takes at most 10 items of each source, and each of its two stores takes at most 30. The items above these limits are
   not stored, and a later read finds them only while they are in its window.
 - A stop of the api ends the running reads, and the poller waits for them. A question that stops does not end its read.
