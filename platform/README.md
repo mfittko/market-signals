@@ -1527,7 +1527,8 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   for which it reads the M1 window too. After a good read, they ask again 5 s after
   the next bar is due by the calendar, so a closed market costs one read per pair after a start of the api. After a failed
   read, the page asks again after 8 s and the tile after 2 minutes, and the last good window stays. An answer without a
-  usable bar counts as a failed read.
+  usable bar counts as a failed read. Only for M1, the page then asks again 5 s after the next minute is due, at the latest
+  after 2 minutes.
 - A source can deliver a bar late. When the newest bar that has ended is missing in a good answer, the page and the tile
   show the other bars and ask once more after 2 minutes, or when the next bar is due if that is earlier. An interval
   without a trade therefore costs at most one extra read.
@@ -1665,24 +1666,6 @@ the session, the Desk shows the price in grey with the weekday and time of the t
 "last trade Wed 21:58" in place of "live · updated". With "Split", an OANDA price that is more than 15 minutes old is also
 grey with its weekday and time. For each other price, the tooltip on the Desk says "Live price" with the time of the price.
 
-#### Unfinished bar of an Alpaca instrument
-
-`GET /api/v1/instruments/{slug}/live` without `tile=1` ends with the unfinished bar, marked with `complete: false`. The chart
-draws it dashed and moves it with the live price. This also holds for a pair whose bars are stored. `liveFromStore` in
-`internal/api/live_store.go` builds the bar new for each answer and stores nothing:
-
-- The bar starts at the time of the answer minus 5 s, cut to the timeframe, and exists only when it lies fully inside a session.
-- It consists of its finished minutes from the M1 window in memory. The newest trade is added when it lies in the bar and no
-  finished minute holds it already.
-- Without a finished minute, as always on M1, it opens at the close of the bar before it in the same session, else at the
-  trade. Without a minute and a trade, there is no bar.
-- While the finished bar before it is late, that bar stays in the chart as a second dashed candle. After the close, the last
-  bar of the session stays in the same way.
-- When the newest read of the minutes failed, was empty or still goes on, the answer has no unfinished bar.
-
-The browser keeps the highest and the lowest price that it saw in the bar. After a reload, only the finished minutes and the
-newest trade count. Signals, alerts, agents, predictions and bots never get this bar.
-
 | Route | Answer |
 |---|---|
 | `GET /api/v1/sources` | `sources`, a list with the source `alpaca`: `id`, `name`, `state` (`ok`, `fault`, `off`), `reason`, `since`, `delay` in seconds, and its `instruments` with `symbol`, `name`, `ticker` and, while a paper position is open, `closing`. The ticker is the name at Alpaca, for example `BRK.B` of `ALP/BRKB`. `reason` is null for `ok`, else one of the reasons above. `since` is null when the start of the state is not known. |
@@ -1718,6 +1701,24 @@ It asks for the key ID and the secret, sends up to 19 requests and stores nothin
 | "more pages" on a line `bars` | The window needs more than one page. The client reads up to three. |
 | Each line with `sip` or `delayed_sip`: HTTP 403 or 422 | Normal for an account without these feeds. The program does not use them yet, and the first funds need only the `iex` lines. |
 | HTTP 400 on any line | A field or value is wrong. Report the line before you add the funds. |
+
+#### Unfinished bar of an Alpaca instrument
+
+`GET /api/v1/instruments/{slug}/live` without `tile=1` ends with the unfinished bar, marked with `complete: false`. The chart
+draws it dashed and moves it with the live price. This also holds for a pair whose bars are stored. `liveFromStore` in
+`internal/api/live_store.go` builds the bar new for each answer and stores nothing:
+
+- The bar starts at the time of the answer minus 5 s, cut to the timeframe, and exists only when it lies fully inside a session.
+- It consists of its finished minutes from the M1 window in memory. The newest trade is added when it lies in the bar and no
+  finished minute holds it already.
+- Without a finished minute, as always on M1, it opens at the close of the bar before it in the same session, else at the
+  trade. Without a minute and a trade, there is no bar.
+- While the finished bar before it is late, that bar stays in the chart as a second dashed candle. After the close, the last
+  bar of the session stays in the same way.
+- When the newest read of the minutes failed, was empty or still goes on, the answer has no unfinished bar.
+
+The browser keeps the highest and the lowest price that it saw in the bar. After a reload, only the finished minutes and the
+newest trade count. Signals, alerts, agents, predictions and bots never get this bar.
 
 #### Add a stock or fund by its ticker
 

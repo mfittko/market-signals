@@ -27,6 +27,7 @@ type tape struct {
 	late    time.Time // until then, no answer except M1 holds the bar that ends at lateEnd
 	lateEnd time.Time
 	minutes string // what the M1 read does: "" works, "fails", "empty" or "slow"
+	reads   int    // the M1 reads
 }
 
 func (*tape) Info() marketdata.SourceInfo             { return marketdata.SourceInfo{ID: marketdata.SourceAlpaca} }
@@ -39,6 +40,7 @@ func (s *tape) Quote(context.Context, marketdata.Instrument) (marketdata.Price, 
 
 func (s *tape) Bars(_ context.Context, _ marketdata.Instrument, gran string, _ int, from time.Time) (out []marketdata.Candle, err error) {
 	if gran == "M1" {
+		s.reads++
 		switch s.minutes {
 		case "fails":
 			return nil, errors.New("down")
@@ -196,22 +198,54 @@ func TestNoUnfinishedBarBeforeTheFirstTradeOfASession(t *testing.T) {
 }
 
 func TestAFailedReadOfTheMinutesGivesNoUnfinishedBar(t *testing.T) {
-	for _, fault := range []string{"fails", "empty", "slow"} {
+	type step struct {
+		minute, second int
+		fails          bool
+		want           string
+	}
+	const none, next = "15:25", "15:25 | 15:30 160 165 158 163 3"
+	// a page asks again 8 s after a failed read, and the kept window of a good read does not count
+	soon := []step{{32, 21, true, none}, {32, 30, false, "15:25 | 15:30 160 170 158 170 2"}, {33, 6, true, none}, {33, 15, false, next}}
+	for fault, steps := range map[string][]step{
+		"fails": soon,
+		"slow":  soon,
+		// after an empty answer, a page asks again when the next minute is due
+		"empty": {{32, 21, true, none}, {32, 30, false, none}, {33, 6, false, next}, {34, 6, true, none}},
+	} {
 		synctest.Test(t, func(t *testing.T) {
-			source := (&tape{minutes: fault}).set("15:32:10", 170)
+			source := (&tape{}).set("15:32:10", 170)
 			get := memoryServer(t, source)
-			const good = "15:25 | 15:30 160 170 158 170 2"
-			for _, step := range []struct {
-				minute, second int
-				fault, want    string
-			}{
-				{32, 21, fault, "15:25"}, {32, 30, "", good}, // a page asks again 8 s after a failed read
-				{33, 6, fault, "15:25"}, {33, 15, "", "15:25 | 15:30 160 165 158 163 3"}, // the kept window of a good read does not count
-			} {
+			for _, step := range steps {
 				sleepUntil(15, step.minute, step.second)
 				synctest.Wait()
-				source.minutes = step.fault
+				source.minutes = ""
+				if step.fails {
+					source.minutes = fault
+				}
 				source.expect(t, get, "M5", step.want)
+			}
+		})
+	}
+}
+
+func TestAPageWithoutMinutesAsksForThemAtMostOncePerMinute(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		hour, reads int
+	}{
+		{"in a session", 15, 13}, // at 15:00:10 and then in each minute
+		{"at night", 22, 7},      // every 2 minutes
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			source := (&tape{minutes: "empty"}).set("14:30:10", 170)
+			get := memoryServer(t, source)
+			sleepUntil(c.hour, 0, 10)
+			for range 50 { // 12 minutes
+				chartEnd(t, get, "M5")
+				time.Sleep(15 * time.Second)
+			}
+			if source.reads != c.reads {
+				t.Errorf("%s: %d M1 reads, want %d", c.name, source.reads, c.reads)
 			}
 		})
 	}
