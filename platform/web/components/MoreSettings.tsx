@@ -23,7 +23,7 @@ export type Base = { current: Record<string, unknown> };
 // The patch is built when the save runs, so a queued save sees the baseline that the save before it left.
 export type Run = (patch: () => Record<string, unknown>, text: string | undefined, base: Base) => Promise<boolean>;
 const MASK = '•••';
-export const GRANS = ['M1', 'M5', 'M15', 'H1'];
+const GRANS =['M1', 'M5', 'M15', 'H1'];
 const on = (v: unknown) => v === true || v === '1' || v === 'true' || v === 'on';
 // clears a saved key field, and keeps a key that was typed during the save
 export const unlessEdited = (saved: string) => (now: string) => (now === saved ? '' : now);

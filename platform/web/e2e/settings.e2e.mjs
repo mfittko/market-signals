@@ -3203,7 +3203,7 @@ await scenario('after a lost answer to the click the card shows the added funds 
 });
 
 const ON_ITS_PAGE = 'To add an Alpaca instrument, open it on the Desk and tick "Signal alerts".';
-await scenario('the table of the signal alerts holds a fund or a stock only while it is watched, and no bot of it can be switched on', 390, async ({ stack, open }) => {
+await scenario('the table of the signal alerts holds a fund or a stock only while it is watched, and its bot is switched on in M5 but not in M1', 390, async ({ stack, open }) => {
   const page = await open('/settings#alerts');
   await ready(pairBox(page, 'SMOKE/TEST M5')); // not watched, so its row comes from the list of all instruments
   await lacks(watchersOf(page), ON_ITS_PAGE);
@@ -3236,18 +3236,23 @@ await scenario('the table of the signal alerts holds a fund or a stock only whil
     }
   }
   await page.setViewportSize({ width: 390, height: 900 });
-  stack.enableBot('ALP/SPY|M5');
+  for (const pair of ['ALP/SPY|M5', 'ALP/SPY|M1']) stack.enableBot(pair); // only an older store can hold the bot in M1
   await page.goto(BASE + '/bots');
-  await ready(fieldOf(page, 'Instrument'));
-  assert.deepEqual(await fieldOf(page, 'Instrument').locator('option').evaluateAll((all) => all.map((o) => o.value).filter((v) => v.startsWith('ALP/') || v === 'SMOKE/TEST')), ['SMOKE/TEST']);
-  const bot = botBox(page, 'ALP/SPY M5');
-  await ticked(bot, true);
+  const bot = botBox(page, 'ALP/SPY M5'), old = botBox(page, 'ALP/SPY M1');
+  for (const box of [bot, old]) {
+    await ticked(box, true);
+    await box.click();
+    await says(cardOf(page), 'status', 'paper bot is off.');
+  }
+  await bot.click();
+  await says(cardOf(page), 'status', 'Saved. The ALP/SPY M5 paper bot is on.');
+  await old.click();
+  await says(cardOf(page), 'alert', 'Not saved. This pair cannot have a paper bot. For an Alpaca instrument, choose M5, M15 or M30, or choose another instrument.');
+  await ticked(old, false);
   await bot.click();
   await says(cardOf(page), 'status', 'Saved. The ALP/SPY M5 paper bot is off.');
-  await bot.click();
-  await says(cardOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
-  await ticked(bot, false);
-  assert.equal((await stack.stored()).settings.bot.bots['ALP/SPY|M5'].enabled, false);
+  const { bots } = (await stack.stored()).settings.bot;
+  assert.deepEqual([bots['ALP/SPY|M5'].enabled, bots['ALP/SPY|M1'].enabled], [false, false]);
 
   await page.goto(BASE + '/settings#alerts');
   await ticked(pairBox(page, 'ALP/SPY M5'), true);
@@ -3260,13 +3265,14 @@ await scenario('the table of the signal alerts holds a fund or a stock only whil
 
   await toBots(page);
   await ticked(bot, false);
-  assert.equal(await signalsBox(page, 'ALP/SPY M5').count(), 0, 'the row of the fund offers signals');
-  stack.watch('ALP/SPY|M5');
+  await ticked(signalsBox(page, 'ALP/SPY M5'), false);
+  assert.equal(await signalsBox(page, 'ALP/SPY M1').count(), 0, 'the row of the bot in M1 offers signals');
+  stack.watch('ALP/SPY|M1');
   await page.reload();
-  await ticked(signalsBox(page, 'ALP/SPY M5'), true);
-  await pressed(page, signalsBox(page, 'ALP/SPY M5'));
-  await says(cardOf(page), 'status', 'Signal alerts for ALP/SPY M5 are off.');
-  assert.equal(await signalsBox(page, 'ALP/SPY M5').count(), 0, 'the box stays after the end of the watch');
+  await ticked(signalsBox(page, 'ALP/SPY M1'), true);
+  await pressed(page, signalsBox(page, 'ALP/SPY M1'));
+  await says(cardOf(page), 'status', 'Signal alerts for ALP/SPY M1 are off.');
+  assert.equal(await signalsBox(page, 'ALP/SPY M1').count(), 0, 'the box stays after the end of the watch');
   await cardOf(page).and(page.locator(':focus')).waitFor(); // the focus is not lost with the box
   assert.equal((await stack.stored()).settings.watchers, BOTS_OFF.watchers);
 }, BOTS_OFF);

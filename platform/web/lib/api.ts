@@ -117,8 +117,12 @@ export type ShadowPosition = {
 };
 export type PositionEvent = { id: number; at: string; kind: string; payload: Record<string, any> };
 export const slugOf = (instrument: string) => instrument.toLowerCase().replace('/', '-');
-// Whether an instrument, by its symbol or slug, belongs to another source than OANDA, so it has no bots, agents, predictions and alert rules. Mirrors settings.NoSignals.
+// Whether an instrument, by its symbol or slug, belongs to another source than OANDA, so it has no agents, predictions and alert rules. Mirrors settings.NoSignals.
 export const noSignals = (market: string) => /^(ALP|ALA|MAS)[/-]/i.test(market);
+// The timeframes that "Add bot" and the strategy wizard offer for an instrument. An instrument without any cannot have a bot.
+export const botGrans = (symbol: string) => (symbol.startsWith('ALP/') ? ['M5', 'M15', 'M30'] : noSignals(symbol) ? [] : ['M1', 'M5', 'M15', 'H1']);
+// The chosen timeframe after a change of the instrument.
+export const keptGran = (symbol: string, gran: string) => (botGrans(symbol).includes(gran) ? gran : 'M5');
 // The hidden instruments of the setting oandaHidden. A value that the api refuses counts as not stored. Mirrors symbols in settings/schema.go.
 export const hiddenOf = (stored: unknown): string[] =>
   (Array.isArray(stored) && stored.length <= 200 && stored.every((s) => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9/_]{0,31}$/.test(s) && !noSignals(s)) ? stored : []);

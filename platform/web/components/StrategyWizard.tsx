@@ -1,12 +1,12 @@
 'use client';
 import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
-import { api, isModelAgent, type DeskRow } from '@/lib/api';
+import { api, botGrans, isModelAgent, keptGran, noSignals, type DeskRow } from '@/lib/api';
 import { STYLES, buildPrompt, withStyle, type Answers } from '@/lib/strategy-prompt';
 import { Sharpen } from '@/components/AutoGrill';
 
 const STEPS = ['Basics', 'Style', 'Entry', 'Risk', 'Review'] as const;
 const NAME_OK = /^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,63}$/;
-const TIMEFRAMES = ['M1', 'M5', 'M15', 'H1'];
+const withInstrument = (f: Answers, instrument: string): Answers => ({ ...f, instrument, granularity: keptGran(instrument, f.granularity) });
 
 // The text and number fields are uncontrolled. An api answer that lands inside a key press renders a controlled field
 // with its old text before onChange runs, and the typed text is lost.
@@ -34,7 +34,11 @@ export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existi
   useEffect(() => { nameRef.current = f.name; }, [nameRef, f.name]);
 
   useEffect(() => {
-    api<{ instruments: DeskRow[] }>('/desk').then((r) => { setDesk(r.instruments); setF((x) => (x.instrument ? x : { ...x, instrument: r.instruments[0]?.symbol ?? '' })); }).catch(() => {});
+    api<{ instruments: DeskRow[] }>('/desk').then((r) => {
+      const usable = r.instruments.filter((d) => botGrans(d.symbol).length);
+      setDesk(usable);
+      setF((x) => (x.instrument ? x : withInstrument(x, usable[0]?.symbol ?? '')));
+    }).catch(() => {});
   }, []);
   // the generated prompt follows the answers until the trader edits it by hand
   const generated = useMemo(() => buildPrompt(f), [f]);
@@ -73,13 +77,13 @@ export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existi
             <input defaultValue={f.name} onChange={(e) => set('name', e.target.value)} placeholder="For example: Oil breakout M5" autoFocus />
           </label>
           <label className="field"><span>Instrument</span>
-            <select value={f.instrument} onChange={(e) => set('instrument', e.target.value)}>
+            <select value={f.instrument} onChange={(e) => { const { value } = e.target; setF((x) => withInstrument(x, value)); }}>
               {desk.map((d) => <option key={d.symbol} value={d.symbol}>{d.symbol} · {d.name}</option>)}
             </select>
           </label>
           <div className="field"><span>Timeframe</span>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {TIMEFRAMES.map((t) => <button key={t} type="button" className={f.granularity === t ? '' : 'ghost'} aria-pressed={f.granularity === t} onClick={() => set('granularity', t)}>{t}</button>)}
+              {botGrans(f.instrument).map((t) => <button key={t} type="button" className={f.granularity === t ? '' : 'ghost'} aria-pressed={f.granularity === t} onClick={() => set('granularity', t)}>{t}</button>)}
             </div>
           </div>
           <div className="field"><span>Direction</span>
@@ -134,7 +138,8 @@ export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existi
             </div>
           </details>
           <div className="field"><span>Use it now</span>
-            {candidates.length === 0 ? <span className="muted small">No LLM agent exists for {f.instrument} {f.granularity}. You can assign it later from the instrument page.</span>
+            {noSignals(f.instrument) ? <span className="muted small">{f.instrument} has no agents. You can choose this strategy later in the row of a bot on the page Bots.</span>
+              : candidates.length === 0 ? <span className="muted small">No LLM agent exists for {f.instrument} {f.granularity}. You can assign it later from the instrument page.</span>
               : candidates.map((a) => (
                 <label key={a.id} className="small" style={{ display: 'block' }}>
                   <input type="checkbox" checked={!!assign[a.id]} onChange={(e) => setAssign((x) => ({ ...x, [a.id]: e.target.checked }))} /> Assign to {a.name}

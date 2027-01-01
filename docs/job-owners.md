@@ -390,7 +390,8 @@ Two more reads use the Go store (`platform/internal/api/bot.go`). The instrument
 `bots`, `halted` and `llm`. Without a seeded account they show an empty book.
 
 Go job: the `bot` hook of the api's cycle runner, which runs after the flip hook (`platform/internal/api/paper.go`,
-`platform/cmd/api/main.go`).
+`platform/cmd/api/main.go`). The hook `alpaca_bot` does the same for the Alpaca pairs as the last step of the cycle, with the
+differences in [Paper bots of Alpaca](../platform/README.md#paper-bots-of-alpaca).
 
 The hook returns at once for a catch-up bucket after an outage; the replay of the current bucket then judges every missed bar. Per watched pair of
 the cycle granularity, it handles the last completed bar in this order:
@@ -411,10 +412,12 @@ stay watched.
 
 Each skipped bar logs `bot skips the bar` with a `reason`: `disabled`, `not watched`, `no stored bar`, `halted`,
 `paused`, `no event`, `no strategy assigned to this bot`, `combo not in active strategy scope` or `paid model calls are off`.
+An Alpaca bot has two more reasons. With `last bar of the session`, it decides again in the next session. With
+`The daily budget for Alpaca instruments is used up`, 80% of the daily model budget is spent, and it asks the model again on the next day.
 For the two strategy reasons, assign a strategy whose scope includes the combo; the next event decides. An enabled bot
 whose strategy is archived or missing also logs `no strategy assigned to this bot`, with the name in `strategy`. Its
 open position keeps its stop and target. A failed pair logs `bot pair failed`, and the health route
-then lists `cycle_hook_error` with the hook name `bot`.
+then lists `cycle_hook_error` with the hook name `bot` or `alpaca_bot`.
 
 Two settings control the Go bot:
 

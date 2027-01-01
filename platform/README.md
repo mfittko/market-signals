@@ -526,9 +526,11 @@ has no effect. The command that copied `data/settings.json` into the store exist
   [Balance reset](../docs/job-owners.md#balance-reset).
 - `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the page Bots always switches
   each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
-  button "Add bot" stores a new bot that is off, and offers no Alpaca instrument. Each
+  button "Add bot" stores a new bot that is off. It offers M5, M15 and M30 for an Alpaca instrument, as the strategy wizard
+  does, and neither offers an instrument of `alpaca_all` or `massive`. The row of an Alpaca bot names the assumed
+  [cost of a trade](#paper-bots-of-alpaca). Each
   bot links to its decisions on the Evaluation page and to its strategy. Each bot also has the box "Signal alerts" for
-  its own pair. A bot on an Alpaca instrument has it only while the pair is watched.
+  its own pair. An entry of an older store on an M1 pair of Alpaca has it only while the pair is watched.
   The card shows the state of the No-trade gate with a link to its setting. A stored key without a schema entry, such as a
   `jobOwner.*` flag of an older store, is not returned and changes nothing.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill, news triage and the suggested questions goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
