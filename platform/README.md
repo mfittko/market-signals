@@ -396,7 +396,8 @@ Each change of a console page meets this standard, phones that are held sideways
      the market and size buttons, the select and the star of a list row of the Desk, the tabs of Settings, the links of
      the menu and the row "Paper bots" and "Strategies" are at least 44 px high, and the title lines of raw data (`.json`) at least 24 px. The smoke test measures
      them. Text areas, checkboxes, links in the text, buttons that look like a link and the row buttons in the table of
-     versions have no smallest height. The star of a tile keeps its own smallest size of 28 by 28 px.
+     versions have no smallest height. The star of a tile keeps its own smallest size of 28 by 28 px. In the view "Slim" of
+     the Desk "Split", the lines and stars are 28 and 27 px high from 900 px of page width on.
    - Something that can be pressed is never a pill. In Standard, the bot link and the label "Signal alerts" on the
      instrument page have the corner `--radius`. The bot mark inside a Desk tile or a list row may be round, because the
      mark is only a part of the larger link.
@@ -409,7 +410,7 @@ Each change of a console page meets this standard, phones that are held sideways
 
 A landscape phone is a screen that is at most 500 px high and at least 560 px wide. These places hold the
 limits: the media query for landscape phones near the end of `web/app/globals.css`, the query of the login page (`.login`)
-in the same file, the query of the bot table in the same file (only the height), the query of `.split-side` in the same
+in the same file, the query of the bot table in the same file (only the height), the query of `.split-list` and `.split-side` in the same
 file (only the height), the query of `.chart-wait` and the bot table in the block for wide screens in the same file (only
 the height), `landscapeHeight` in `web/components/EquityChart.tsx`, and the query in `onPhone` in `web/app/strategies/page.tsx`.
 The copilot repeats only the height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in
@@ -440,7 +441,26 @@ storage, the Desk with tiles shows. `web/components/DeskSplit.tsx` draws the lis
 - A search covers all instruments, also by category and group, and Enter opens the first match.
 - An OANDA price or an Alpaca trade that is more than 15 minutes old is grey and shows its weekday and time.
 - From 1180 px of page width, without the copilot, the categories stand beside the list. A narrower page has a select. Below
-  700 px each row has two lines.
+  700 px the facts of an instrument stand below its name.
+
+The head chooses between two views of the same list. `DISPLAYS` in `DeskSplit.tsx` holds them, one component draws an
+instrument in each of them, and the classes `.slim` and `.rows` in `web/app/globals.css` arrange its parts:
+
+| View | Shows | Height of a line |
+|---|---|---|
+| Slim | No candles. As many columns of at least 520 px as fit, two at 1440 px. | 28 px, and at least 44 px below 900 px of page width |
+| Rows | 72 candles between the facts and the price, or below the name under 700 px of page width | At least 66 px. From 700 px of page width on a screen of at most 500 px of height, at least 48 px. |
+
+- "Rows" shows first. The browser keeps the view as `ms-desk-view`, apart from `ms-desk-size` of "Standard". An unknown value
+  and blocked storage also give "Rows".
+- From 1100 px of page width the views are buttons, and below it a select with the label "View".
+- "Candles" holds for "Standard" and "Split" (`ms-desk-gran`). In "Rows", a row and Enter in the search open the instrument in
+  this timeframe. "Slim" has no "Candles", and its links name no timeframe. The timeframe of a paused bot comes first.
+- Only a row at most 200 px outside the screen asks for candles. `MiniCandles` keeps the newest 96 bars of an answer and
+  the last refusal for the page, so a change of the view within 29 seconds sends no request for an instrument with a stored
+  answer or refusal. A row of "Rows" asks with `tile=1` and follows the rules of a Desk tile, also for the 4 places and the
+  reuse of bars. A row without the chosen timeframe asks again only when it starts anew, for example after a change of the
+  view, and its refusal is more than 29 seconds old.
 
 A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
 `config/candle-symbols.json`.
@@ -1033,6 +1053,14 @@ The model can make tool calls in seven of the at most eight rounds of an answer 
     item has the flag.
   - `newest` and `oldest` are the times of the listed items, and `lastRead` is the start of the last read of the sources.
     `missing` names each source that failed or did not answer in time. GDELT is in it only when its last finished read failed.
+- `fxempire_articles` and `truthsocial_posts` answer from the memory of the api and ask for the latest items at the same time
+  (see [News poll](#news-poll)). A question waits at most 3.5 seconds.
+  - `missing` names the source, `fxempire` or `truth-social`, when its last read failed or is late. `lastRead` is the start of
+    the read that gave the items. After a restart, a question before the first good read gets no items and no `lastRead`.
+  - An article has the title, the time, the link, the instrument and at most 300 characters of its text. The answer has only
+    whole articles, the newest first, within the 8,000 characters of a result. `hours` goes up to 72.
+    `maxItems` counts the articles of the whole answer over all instruments. It goes up to 20 and is 20 by default.
+  - `truthsocial_posts` goes back up to 336 hours. A result above 8,000 characters is cut at its end, as for each tool.
 - In the script `sentinel_news.mjs` of the skill, GDELT, NewsAPI.ai and GNews start with the other sources and have 3.5 seconds
   each. The other sources have 15 seconds. The sentinel briefing uses the same limits.
 - The log has one line `chat step` for each round and each call that ran: `kind` (`round` or `call`), `name` (the tool, or `chat` or
@@ -1947,6 +1975,15 @@ api ticks it one minute after the previous tick returned.
 - A read takes at most 10 items of each source, and each of its two stores takes at most 30. The items above these limits are
   not stored, and a later read finds them only while they are in its window.
 - A stop of the api ends the running reads, and the poller waits for them. A question that stops does not end its read.
+- The poller also keeps the articles of FXEmpire of the last 72 hours and the posts of Truth Social of the last 14 days. They
+  stay in memory only, and never go into the table `news`. It reads both after the start and every 30 minutes, apart from the
+  ticks, also when the queries file does not load.
+  - A read that ended less than 5 minutes ago counts as the latest. A read has at most 2 minutes. A failed read writes the log
+    line `news source failed` and keeps the last good items. A read without any article or post counts as failed.
+  - FXEmpire is read with `skills/fxempire-analysis/scripts/fxempire_articles.mjs`, so the api needs `node`. The script gets
+    only `PATH` and, when the api has `HTTPS_PROXY` or else `https_proxy`, that proxy as `HTTPS_PROXY`
+    together with `NODE_USE_ENV_PROXY=1`. Node follows `HTTPS_PROXY` with this variable from version 22.21 on.
+  - The archive of Truth Social is asked with `If-None-Match`, so an unchanged archive is not loaded again.
 - `/api/v1/instruments/{slug}/news` and the news notice of the event stream read the dated rows from the store, in
   the item shape of the removed Node engine with a millisecond `time`. An empty store answers 200 with no items; a failed store read
   answers 500.

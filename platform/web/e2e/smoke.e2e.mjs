@@ -22,7 +22,8 @@
 // six markets and read the header, the status line, the marks, the order and the height of the tiles, the controls and
 // the market filter on a phone, the colours of the results, the messages, the next step without a bot or agent, the search and the list.
 // Two more Desk checks open 64 instruments and count the requests of those near the screen, away from it and after a return. The
-// checks of the Desk "Split" open 64 instruments with prepared answers and read its sections, categories, texts, parts, prices, search and requests. The
+// checks of the Desk "Split" open 64 instruments with prepared answers and read its sections, categories, texts, parts, prices, search and requests
+// in both views, then the choice, the heights, the candles and the timeframe of the views. The
 // landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
 // check measures the page Bots and each tab of the Settings page, one follows the links to a tab, and one
@@ -190,6 +191,8 @@ const layoutFaults = async () => {
       const range = document.createRange();
       range.selectNodeContents(texts.currentNode);
       if (texts.currentNode.parentElement.closest('.sr-only')) continue;
+      const second = texts.currentNode.parentElement.closest('.slim .split-name > .muted');
+      if (second && second.getBoundingClientRect().top >= second.parentElement.getBoundingClientRect().bottom) continue; // a second name without room goes away as a whole
       const large = (by) => faults.add(`the text of ${name(el)} is ${by.toFixed(1)} px larger than its box`);
       for (const part of parts(range)) {
         const box = visible(part, texts.currentNode.parentElement, el.parentElement, (_, over) => large(over));
@@ -3068,7 +3071,7 @@ const NO_CANDLES = (gran) => `This instrument has no ${gran} candles. M1 to M30 
 
 Object.assign(PAGE_CHECKS, {
   'of 64 instruments on the Desk only those at most 200 px away from the screen ask, and the page does not jump while they load': async (page) => {
-    for (const viewport of [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], VIEWPORTS.desktop, { width: 1728, height: 1000 }]) for (const size of ['M', 'List']) {
+    for (const viewport of REVIEW_SIZES) for (const size of ['M', 'List']) {
       const when = `${size} at ${viewport.width} by ${viewport.height}`;
       const asked = await openMany(page, { size, viewport }), quiet = asked.length;
       const found = await page.locator('.tile, .lines li').evaluateAll((els) => els.map((el) => `${el.querySelector('h3, .line > strong').textContent} ${el.querySelector('a').pathname} ${el.querySelector('button').dataset.fav}`));
@@ -3282,17 +3285,16 @@ Object.assign(PAGE_CHECKS, {
     expect(await missing(49).count() === 1, 'a timeframe that the instrument does not have: the text goes away with the tile');
     await put(page, 49);
     expect(lives(49, 'H1') === 1 && await missing(49).count() === 1, `a timeframe that the instrument does not have: the tile asks ${lives(49, 'H1')} times`);
-    // this answer arrives after the tile left, so the tile asks one more time
+    // this answer arrives after the tile left, and the tile shows it after its return without a second request
     held = hold(5, 'live');
     await put(page, 5);
     await settles(page, () => held.length, 1);
     await put(page, 5, -1000);
     await held[0].fulfill(refusal(400, 'no_timeframe'));
     await still(page);
-    answers(5, 'live', refusal(400, 'no_timeframe'));
     await put(page, 5);
     await seen(missing(5));
-    expect(lives(5, 'H1') === 2, `a late answer about the timeframe: the tile asks ${lives(5, 'H1')} times`);
+    expect(lives(5, 'H1') === 1, `a late answer about the timeframe: the tile asks ${lives(5, 'H1')} times`);
     reply = () => false;
     await frames.selectOption('M15');
     await put(page, 49);
@@ -3400,7 +3402,7 @@ Object.assign(PAGE_CHECKS, {
       }
     }
     // SMOKE/TEST is still open with recent candles, and now its prices are off
-    await page.route(/\/api\/v1\/instruments\/smoke-test\/price$/, (route) => route.fulfill({ status: 503, json: { error: 'OANDA is switched off', code: 'prices_off' } }));
+    await page.route(/\/api\/v1\/instruments\/smoke-test\/price$/, (route) => route.fulfill({ status: 503, json: { error: OANDA_OFF, code: 'prices_off' } }));
     await page.locator('.chart-aside').getByText(/^last candle /).waitFor({ timeout: SETTLE_CAP_MS });
   },
 });
@@ -3418,31 +3420,48 @@ const splitState = (more = {}) => ({
   ...deskState(), '/desk': { instruments: SPLIT_ROWS.map((r) => ({ ...r, ...more[r.symbol] })) }, '/settings': { revision: 1, settings: { bot: { bots: {} } } },
   '/health': { ok: true, mode: 'shadow', degraded: [], halted: false, bots: [] }, '/positions': { positions: [] }, '/portfolio': { portfolio: { equity: 10020.5, positions: [] } },
 });
-// opens it and returns the list of the requests for a price, which grows; `price` changes the answer for a slug
-const openSplit = async (page, state, { viewport = VIEWPORTS.desktop, favs = [], price = () => ({}) } = {}) => {
-  const asked = [];
+// as many bars as the api sends, the last one still open; each answer needs new ones, because a price moves the last bar only until its end
+const openBars = () => Array.from({ length: 480 }, (_, i) => ({ time: minutesAgo((479 - i) * 5), open: 93, high: 93.5, low: 92.5, close: i % 2 ? 93.2 : 92.8, volume: 1, complete: i < 479 }));
+// opens it and returns the list of the requests for a price, which grows, and in `live` those for candles; `price` and `live` change the answer for a slug
+const openSplit = async (page, state, { viewport = VIEWPORTS.desktop, favs = [], price = () => ({}), live = () => ({}) } = {}) => {
+  const asked = Object.assign([], { live: [] });
   await stubDesk(page, state);
-  await page.route(/\/instruments\/[^/]+\/price$/, (route) => {
-    const slug = route.request().url().split('/').at(-2);
-    asked.push(slug);
-    return route.fulfill({ json: { mid: 93.02, prevMid: 93, time: new Date().toISOString() }, ...price(slug) });
+  await page.route(/\/instruments\/[^/]+\/(?:price$|live\?)/, (route) => {
+    const [slug, what] = new URL(route.request().url()).pathname.split('/').slice(-2);
+    if (what === 'price') asked.push(slug); else asked.live.push(slug);
+    return route.fulfill(what === 'price' ? { json: { mid: 93.02, prevMid: 93, time: new Date().toISOString() }, ...price(slug) } : { json: { ...fixture['GET /instruments/*/live'], candles: openBars() }, ...live(slug) });
   });
-  await page.addInitScript((list) => { localStorage.setItem('ms-desk', 'split'); if (!localStorage.getItem('ms-desk-favs')) localStorage.setItem('ms-desk-favs', list); }, JSON.stringify(favs));
+  await page.addInitScript((list) => { for (const [key, value] of [['ms-desk', 'split'], ['ms-desk-favs', list]]) if (!localStorage.getItem(key)) localStorage.setItem(key, value); }, JSON.stringify(favs));
   await page.setViewportSize(viewport);
   await page.goto(BASE + '/', { waitUntil: 'load' });
   await page.locator('.split-desk').waitFor({ timeout: SETTLE_CAP_MS });
   return asked;
 };
-const splitNames = (page) => page.locator('.split-name').allInnerTexts();
+const splitNames = (page) => page.locator('.split-name').allTextContents();
 const splitRow = (page, name) => page.locator('.split-row').filter({ has: page.getByText(name, { exact: true }) });
 const splitHeads = (page) => page.locator('.split-list h3').allInnerTexts();
 const seesText = (scope, text) => scope.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: SETTLE_CAP_MS });
+// each request that the page sent before is in the lists, and the page shows its answer, because the requests and the answers keep their order
+const drained = async (page) => {
+  await still(page);
+  await page.evaluate(() => fetch('/api/v1/health').then((r) => r.text()));
+  await still(page);
+};
+// each row on the screen has the answer for its price
+const priced = async (page) => {
+  await still(page);
+  await page.waitForFunction(() => [...document.querySelectorAll('.split-price')].every((el) => { const { top, bottom } = el.getBoundingClientRect(); return bottom < 0 || top > innerHeight || el.textContent !== '–'; }), null, { timeout: SETTLE_CAP_MS });
+};
 const mineBox = (page) => page.getByRole('checkbox', { name: 'Mine', exact: true });
 const CALM = 'Nothing needs you.', CHECKING = 'Checking positions, faults and bots.';
 const paper = (instrument) => ({ id: 1, instrument, side: 'long', unrealized: 5 });
 const SPLIT_SIZES = [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], { width: 1024, height: 768 }, VIEWPORTS.desktop, { width: 1728, height: 1000 }];
+const REVIEW_SIZES = SPLIT_SIZES.filter(({ width }) => width !== 1024);
+const OANDA_OFF = 'OANDA is switched off. Switch it on in Settings, tab Providers'; // the text of the api, without the full stop of MiniCandles
+const storeView = (page, view) => page.addInitScript((id) => localStorage.setItem('ms-desk-view', id), view);
 
-Object.assign(PAGE_CHECKS, {
+// what both views of the list show; each check runs once in each view
+const LIST_CHECKS = {
   'the Desk "Split" shows each of 64 instruments once by importance, and each category and "Mine" show their number and exactly their instruments': async (page) => {
     const state = splitState({ 'EUR/USD': { lastSignal: 'buy', lastSignalAt: minutesAgo(59) }, 'GBP/USD': { lastSignal: 'sell', lastSignalAt: minutesAgo(61) }, 'ALP/AAPL': { agents: [deskAgent('a', 'Agent', 'M5')] } });
     state['/portfolio'].portfolio.positions = [paper('XAU/USD')];
@@ -3453,8 +3472,10 @@ Object.assign(PAGE_CHECKS, {
     await seesText(page, 'Bot paused · M15');
     await seesText(page, 'Agent position needs attention: open it');
     await seesText(page, 'Paper long +5.00');
+    await seesText(page, 'Bot on · M5'); // the settings are read on their own, and they decide which instruments are "Your other instruments"
     const heads = (await splitHeads(page)).join('|');
     expect(heads === 'Needs you 3|New signals, last hour 1|Your other instruments 3|Commodities 4, 2 above|Indices 6, 2 above|Currencies 2, 1 above|Funds 4|US stocks 41, 1 above', `the headings are ${heads}`);
+    expect(await colorOf(page.getByRole('heading', { name: 'Needs you 3', exact: true })) === (await colorVars(page)).warn && await page.getByRole('button', { name: '3 need you', exact: true }).count() === 0, 'the heading "Needs you" has no warning colour, or its counter shows twice');
     const names = await splitNames(page), links = await page.locator('.split-row > a').evaluateAll((els) => els.map((el) => el.pathname));
     expect(names.length === 64 && new Set(names).size === 64 && new Set(links).size === 64, `${names.length} rows with ${new Set(names).size} names and ${new Set(links).size} addresses`);
     const top = ['Gold, XAU/USD', 'Silver, XAG/USD', 'Bitcoin, BTC/USD', 'Euro, EUR/USD', 'DAX 40, DE30/EUR', 'Nasdaq 100, NAS100/USD', 'AAPL, Apple'];
@@ -3470,7 +3491,7 @@ Object.assign(PAGE_CHECKS, {
       const want = Object.keys(has).map((name) => `${name} ${(mine ? own : has)[name] ?? 0}`);
       const got = await entries.evaluateAll((els) => els.map((el) => `${el.firstChild.firstChild.textContent} ${el.lastChild.textContent}`));
       expect(got.join() === want.join(), `the categories are ${got}`);
-      const options = (await page.locator('.split-tools option').allTextContents()).map((t) => t.trim().replace(/[()]/g, ''));
+      const options = (await page.locator('.category option').allTextContents()).map((t) => t.trim().replace(/[()]/g, ''));
       expect(options.join() === want.join(), `the select has ${options}`);
       for (const [i, name] of Object.keys(has).entries()) {
         if (i % 2) await page.setViewportSize(VIEWPORTS.phone); else await page.setViewportSize(VIEWPORTS.desktop);
@@ -3484,15 +3505,16 @@ Object.assign(PAGE_CHECKS, {
     }
     await page.setViewportSize(VIEWPORTS.phone);
     await select.selectOption('crypto');
-    await page.getByRole('button', { name: '3 need you', exact: true }).click();
+    await page.getByRole('button', { name: '3 need you', exact: true }).press('Enter');
     expect(await title.textContent() === 'All instruments' && !await mineBox(page).isChecked() && (await splitNames(page)).length === 64, 'the counter does not open all instruments');
+    expect(await mineBox(page).evaluate((el) => el === document.activeElement), 'the counter goes away and loses the focus');
   },
   'the Desk "Split" says that nothing needs the operator only after five good reads, and keeps the known price faults after a failed read of the health': async (page) => {
     const state = splitState(), notice = page.locator('.split-notice');
     const says = async (want, when) => {
       await page.waitForFunction((text) => document.querySelector('.split-notice')?.textContent === text, want, { timeout: SETTLE_CAP_MS }).catch(async () => { throw new Error(`${when}: the text is "${await notice.textContent()}"`); });
     };
-    const counted = async () => /\d/.test((await page.locator('.split-views, .split-tools select').allTextContents()).join());
+    const counted = async () => /\d/.test((await page.locator('.split-views, .category').allTextContents()).join());
     const PARTS = { '/desk': 'Instruments', '/health': 'System status, bots', '/portfolio': 'Positions', '/positions': 'Positions', '/settings': 'Bots' };
     await page.clock.install();
     await page.addInitScript(() => { window.EventSource = class extends EventTarget { constructor() { super(); window.stream = this; setTimeout(() => this.onopen?.(), 0); } close() {} }; });
@@ -3565,8 +3587,8 @@ Object.assign(PAGE_CHECKS, {
       await page.getByText('Needs you 2', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       const lines = page.locator('.split-row > a:first-child'), links = await lines.evaluateAll((els) => els.map((el) => `${el.textContent} ${el.pathname}`));
       expect(links.join('|') === 'XPD/USDPaper long +5.00 /portfolio|XCU/USDAgent position needs attention: open it /positions/12', `the lines are ${links}`);
-      const widths = await lines.evaluateAll((els) => els.map((el) => el.lastChild.getBoundingClientRect().width));
-      expect(widths.every((w) => w > 200), `${viewport.width} px: the texts are ${widths} px wide`);
+      const heights = await lines.evaluateAll((els) => els.map((el) => { const text = document.createRange(); text.selectNodeContents(el.lastChild); return text.getBoundingClientRect().height; }));
+      expect(heights.every((h) => h < 30), `${viewport.width} px: the texts are ${heights} px high, so one of them wraps`);
       await page.unrouteAll();
     }
 
@@ -3582,7 +3604,7 @@ Object.assign(PAGE_CHECKS, {
     await seesText(page, '3 need you');
     expect(await page.getByRole('region', { name: 'US stocks', exact: true }).getByText('Price data stopped', { exact: true }).count() === 18, 'a stopped stock has no mark');
   },
-  'the Desk "Split" has each part of the Desk at three sizes, no layout fault, and a form that follows the width of the page': async (page) => {
+  'the Desk "Split" has each part of the Desk at three sizes, no layout fault, and a form that follows the width of the page': async (page, view) => {
     await page.clock.install();
     const state = splitState({ 'NAS100/USD': { agents: [...THREE_AGENTS, deskAgent('off', 'Old', 'H1', false)], lastSignal: 'sell', lastSignalAt: minutesAgo(180), trades: 4, wins: 1, realized: -10 } });
     state['/portfolio'].portfolio.positions = [paper('XAU/USD')];
@@ -3619,8 +3641,8 @@ Object.assign(PAGE_CHECKS, {
     const wide = await page.locator('.split-facts').evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent));
     expect(!wide.length, `these facts reach the price: ${wide}`);
 
-    // the form without and with the copilot beside the page
-    const form = async () => `${await page.locator('.split-views').isVisible() ? 'categories' : 'select'}, ${await bitcoin.evaluate((el) => (el.querySelector('.split-facts').getBoundingClientRect().top >= el.querySelector('.split-name').getBoundingClientRect().bottom ? 'two lines' : 'one line'))}`;
+    // the form without and with the copilot beside the page; in the phone form the chart or, without one, the facts stand below the name
+    const form = async () => `${await page.locator('.split-views').isVisible() ? 'categories' : 'select'}, ${await bitcoin.evaluate((el) => ((el.querySelector('.split-chart') ?? el.querySelector('.split-facts')).getBoundingClientRect().top >= el.querySelector('.split-name').getBoundingClientRect().bottom ? 'two lines' : 'one line'))}`;
     for (const [open, want] of [[false, ['select, two lines', 'select, one line', 'select, one line', 'categories, one line', 'categories, one line']], [true, [, , 'select, two lines', 'select, one line', 'categories, one line']]]) {
       if (open) await openCopilot(page);
       for (const [i, viewport] of SPLIT_SIZES.entries()) {
@@ -3628,11 +3650,13 @@ Object.assign(PAGE_CHECKS, {
         await page.setViewportSize(viewport);
         expect(await form() === want[i], `${viewport.width} px, copilot ${open}: ${await form()}`);
         const low = await page.evaluate(lowControls), rows = await page.locator('.split-row').evaluateAll((els) => Math.min(...els.map((el) => el.getBoundingClientRect().height)));
-        expect(!low.length && rows >= 44, `${viewport.width} px: low controls ${low}, the lowest row has ${rows} px`);
+        const wide = await page.locator('.page').evaluate((el) => el.clientWidth >= 900);
+        expect(!low.length && rows >= (view === 'slim' && wide ? 28 : 44), `${viewport.width} px: low controls ${low}, the lowest row has ${rows} px`);
       }
     }
   },
   'the Desk "Split" shows an old OANDA price and an old Alpaca trade in grey with their time, and a closed fund as closed': async (page) => {
+    await page.clock.setFixedTime(new Date()); // so no price becomes old during the check
     const times = { 'xau-usd': minutesAgo(14), 'xag-usd': minutesAgo(16), 'xpt-usd': null, 'alp-gld': minutesAgo(16), 'alp-aapl': minutesAgo(14) };
     await openSplit(page, splitState(), { viewport: { width: 1440, height: 5000 }, price: (slug) => (slug === 'alp-spy' ? { status: 409, json: { error: 'closed', code: 'market_closed' } } : slug === 'alp-uso' ? { status: 502, json: { error: 'down' } }
       : slug in times ? { json: { mid: 93.02, prevMid: 93, time: times[slug] } } : {}) });
@@ -3646,8 +3670,8 @@ Object.assign(PAGE_CHECKS, {
       expect(got === text && (await colorOf(price) === (await colorVars(page)).muted) === grey && await price.evaluate((el) => el.title) === tip, `${name} shows "${got}" in ${await colorOf(price)}`);
     }
   },
-  'the search of the Desk "Split" covers categories and groups, and Enter opens the first match at once': async (page) => {
-    const box = searchBox(page), select = page.locator('.split-tools select'), nowhere = 'No instrument matches.';
+  'the search of the Desk "Split" covers categories and groups, and Enter opens the first match at once': async (page, view) => {
+    const box = searchBox(page), select = page.locator('.category'), nowhere = 'No instrument matches.';
     await openSplit(page, splitState());
     await seesText(page, CALM);
     const finds = async (text, line, first) => {
@@ -3687,7 +3711,7 @@ Object.assign(PAGE_CHECKS, {
     expect(await box.inputValue() === '' && await page.locator('.split-title h2').textContent() === 'All instruments' && (await splitNames(page)).length === 64 && await select.inputValue() === 'all', '"All instruments" in the select keeps the search or the category');
     await box.fill('gold');
     await box.press('Enter');
-    await page.waitForURL(`${BASE}/instruments/xau-usd`, { timeout: SETTLE_CAP_MS });
+    await page.waitForURL(`${BASE}/instruments/xau-usd${view === 'slim' ? '' : '?granularity=M5'}`, { timeout: SETTLE_CAP_MS });
     await page.unrouteAll();
     await openSplit(page, { ...splitState(), '/settings': undefined }); // so the bots are not known
     await seesText(page, 'Bots could not be read. This list can be incomplete.');
@@ -3704,24 +3728,263 @@ Object.assign(PAGE_CHECKS, {
     const names = await splitNames(page);
     expect(names.join('|') === 'Bitcoin, BTC/USD', `"Mine" shows ${names}`);
   },
-  'on the Desk "Split" only rows at most 200 px away from the screen ask for the price': async (page) => {
-    for (const viewport of [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], VIEWPORTS.desktop, { width: 1728, height: 1000 }]) {
-      const asked = await openSplit(page, splitState(), { viewport }), when = `${viewport.width} by ${viewport.height}`;
+  'on the Desk "Split" only rows at most 200 px away from the screen ask for the price and for candles': async (page, view) => {
+    for (const viewport of REVIEW_SIZES) {
+      await page.clock.setFixedTime(new Date()); // so candles stay new, and a row asks a second time only because of a fault
+      const asked = await openSplit(page, splitState(), { viewport }), when = `${viewport.width} by ${viewport.height}`, dense = view === 'slim' && viewport.width >= 900;
       await seesText(page, CALM);
-      const near = () => page.locator('.split-price').evaluateAll((els) => els.flatMap((el) => {
+      const near = (px) => page.locator('.split-price').evaluateAll((els, limit) => els.flatMap((el) => {
         const { top, bottom } = el.getBoundingClientRect();
-        return Math.max(-bottom, top - innerHeight, 0) <= 200 ? el.closest('a').pathname.split('/').pop() : [];
-      }));
+        return Math.max(-bottom, top - innerHeight, 0) <= limit ? el.closest('a').pathname.split('/').pop() : [];
+      }), px);
+      const around = []; // also the rows that were near before the last part of the page above them was there
       for (const part of [0, 1]) {
         await page.evaluate((share) => scrollTo(0, share * document.documentElement.scrollHeight), part);
-        await still(page);
-        const from = asked.length, want = await near();
-        await page.waitForTimeout(2500);
+        await drained(page);
+        const from = asked.length, want = await near(200);
+        around.push(...await near(300));
+        await page.waitForTimeout(2500); // a row that is too far away would also ask in this time
+        await settles(page, () => want.every((slug) => asked.includes(slug, from) && (view === 'slim' || asked.live.includes(slug))), true);
         const got = [...new Set(asked.slice(from))];
-        expect(want.length < 40 && got.length === want.length && got.every((slug) => want.includes(slug)), `${when}, part ${part}: ${got} ask, near are ${want}`);
+        expect((dense || want.length < 40) && got.length === want.length && got.every((slug) => want.includes(slug)), `${when}, part ${part}: ${got} ask, near are ${want}`);
+        expect(view === 'slim' ? !asked.live.length : want.every((slug) => asked.live.includes(slug)), `${when}, part ${part}: ${asked.live} ask for candles, near are ${want}`);
       }
+      expect(new Set(asked.live).size === asked.live.length && asked.live.every((slug) => around.includes(slug)), `${when}: ${asked.live} ask for candles`);
       await page.goto('about:blank');
       await page.unrouteAll();
+    }
+  },
+};
+for (const view of ['rows', 'slim']) for (const [label, check] of Object.entries(LIST_CHECKS)) PAGE_CHECKS[`${label}, in the view "${view}"`] = async (page) => { await storeView(page, view); await check(page, view); };
+
+const viewSelect = (page) => page.getByRole('combobox', { name: 'View', exact: true }), viewButton = (page, name) => page.getByRole('group', { name: 'View', exact: true }).getByRole('button', { name, exact: true });
+const frames = (page) => page.getByRole('combobox', { name: 'Candle resolution', exact: true });
+// the view that the visible form of the control shows
+const viewOf = async (page) => (await viewSelect(page).isVisible() ? viewSelect(page).evaluate((el) => el.value) : page.getByRole('group', { name: 'View', exact: true }).locator('[aria-pressed=true]').evaluate((el) => el.textContent.toLowerCase()));
+// Runs in the page: each row whose first name or price is cut or covered, and a page that scrolls sideways.
+const rowFaults = () => {
+  const box = (el) => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect(); };
+  const meet = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+  const faults = document.documentElement.scrollWidth > innerWidth ? [`the page is ${document.documentElement.scrollWidth} px wide`] : [];
+  for (const row of document.querySelectorAll('.split-row:has(.split-name)')) {
+    const [name, cell, price, link, star] = [box(row.querySelector('strong')), ...['.split-name', '.split-price', 'a', '.fav'].map((s) => row.querySelector(s)).map((el, i) => (i === 1 ? box(el) : el.getBoundingClientRect()))];
+    const others = [...row.querySelectorAll('.split-facts > *, .split-chart')].map((el) => el.getBoundingClientRect());
+    const whole = name.right <= cell.right + 1 && name.bottom <= cell.bottom + 3 && price.left >= link.left && price.right <= link.right + 1;
+    if (!whole || meet(name, price) || others.some((o) => o.right > link.right + 1 || [name, price, star].some((b) => meet(o, b)))) faults.push(row.innerText.replace(/\s+/g, ' '));
+  }
+  return faults;
+};
+
+Object.assign(PAGE_CHECKS, {
+  'the Desk "Split" starts with the view "Rows", keeps another choice after a reload, and shares no size with "Standard"': async (page) => {
+    await page.addInitScript(() => { if (!localStorage.getItem('ms-desk-size')) localStorage.setItem('ms-desk-size', 'L'); });
+    await openSplit(page, splitState());
+    const shows = async (want, when) => {
+      await seesText(page, CALM);
+      await page.locator(`.split-lines.${want}`).first().waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await viewOf(page) === want && (await page.locator('.split-chart').count() > 0) === (want === 'rows'), `${when}: the list has the view ${await viewOf(page)}`);
+    };
+    await shows('rows', 'without a value');
+    await viewButton(page, 'Slim').click();
+    await shows('slim', 'after the choice');
+    await page.reload({ waitUntil: 'load' });
+    await shows('slim', 'after a reload');
+    const size = () => page.evaluate(() => localStorage.getItem('ms-desk-size'));
+    await page.evaluate(() => localStorage.setItem('ms-desk', 'standard'));
+    await page.reload({ waitUntil: 'load' });
+    await page.locator('.seg [aria-pressed=true]').getByText('L', { exact: true }).filter({ visible: true }).waitFor({ timeout: SETTLE_CAP_MS }); // "Standard" has its controls twice and hides one copy
+    expect(await size() === 'L', `"Standard" has the size ${await size()}`);
+    await page.getByRole('checkbox', { name: /^Only with a bot or agent/ }).uncheck();
+    await page.getByRole('img', { name: /^M5 candles, last 48: / }).first().waitFor({ timeout: SETTLE_CAP_MS }); // of the 480 bars of the answer
+    await page.evaluate(() => localStorage.removeItem('ms-desk')); // openSplit sets it again at the next load
+    for (const value of ['Rows', 'toString', '', 'L']) {
+      await page.evaluate((v) => localStorage.setItem('ms-desk-view', v), value);
+      await page.reload({ waitUntil: 'load' });
+      await shows('rows', `with the value "${value}"`);
+    }
+    await page.evaluate(() => localStorage.setItem('ms-desk-view', 'slim'));
+    await page.addInitScript(() => { const blocked = (name) => { const real = Storage.prototype[name]; Storage.prototype[name] = function (key, ...rest) { if (key === 'ms-desk-view') throw new DOMException('blocked', 'SecurityError'); return real.call(this, key, ...rest); }; }; blocked('getItem'); blocked('setItem'); });
+    await page.reload({ waitUntil: 'load' });
+    await shows('rows', 'with blocked storage');
+    await viewButton(page, 'Slim').click();
+    await shows('slim', 'after a choice with blocked storage');
+  },
+  'the view control of the Desk "Split" shows words on a wide page and a select on a narrow one, and keeps its place in each view': async (page) => {
+    const state = splitState(), counter = page.getByRole('button', { name: '1 needs you', exact: true });
+    state['/portfolio'].portfolio.positions = [paper('XAU/USD')];
+    await openSplit(page, state);
+    await seesText(page, 'Needs you 1');
+    await seesText(page.locator('.split-account'), HEALTHY); // it can add a line above the control
+    // a category also shows the counter in the head of a page below 1180 px, where the head has the least free width
+    for (const [open, category] of [[false, 'all'], [false, 'crypto'], [true, 'crypto'], [true, 'all']]) {
+      if (open) await openCopilot(page);
+      await page.locator(`.split-views [value=${category}]`).evaluate((el) => el.click());
+      for (const viewport of [...SPLIT_SIZES, ...[1179, 1100, 1099, 850, 844, 800, 740, 700].map((width) => ({ width, height: 900 })), { width: 740, height: 340 }]) {
+        if (open && viewport.width < 1024) continue; // there the copilot covers the page
+        await page.setViewportSize(viewport);
+        await page.locator('.page:not([inert])').waitFor({ timeout: SETTLE_CAP_MS }); // beside a wide page the copilot stops covering it, a moment after the resize
+        const width = await page.locator('.page').evaluate((el) => el.clientWidth), when = `${width} by ${viewport.height} px, ${category}, copilot ${open}`, places = [];
+        expect(await counter.isVisible() === (category !== 'all' && width < 1180), `${when}: the counter`);
+        for (const view of ['Rows', 'Slim']) {
+          const words = viewButton(page, view), select = viewSelect(page), control = width >= 1100 ? words : select;
+          expect(await words.isVisible() === width >= 1100 && await select.isVisible() === width < 1100, `${when}: the control has the wrong form`);
+          if (width >= 1100) await words.click(); else await select.selectOption({ label: view });
+          expect(await frames(page).count() === Number(view === 'Rows'), `${when}: "Candles" shows in ${view}`);
+          if (view === 'Rows') expect(await page.getByText('72 bars, 6 h', { exact: true }).isVisible() === width >= 1100, `${when}: the number of bars`);
+          const { x, y } = await (width >= 1100 ? viewButton(page, 'Slim') : control).boundingBox(), { height } = await page.locator('.split-title').boundingBox();
+          places.push(`${x} ${y}`);
+          expect(height < (width < 700 ? 100 : 50), `${when}: in ${view} the head is ${height} px high`);
+        }
+        expect(places[0] === places[1], `${when}: the control moves from ${places[0]} to ${places[1]}`);
+      }
+    }
+  },
+  'the views of the Desk "Split" have their heights and whole names and prices at each size in every design, and the bubble covers no price at the end': async (page) => {
+    const state = splitState({ 'NAS100/USD': { agents: THREE_AGENTS, lastSignal: 'sell', lastSignalAt: minutesAgo(4) }, 'EU50/EUR': { agents: THREE_AGENTS, lastSignal: 'buy', lastSignalAt: minutesAgo(180) } });
+    state['/portfolio'].portfolio.positions = [{ ...paper('NAS100/USD'), side: 'short', unrealized: -1234.56 }];
+    state['/positions'].positions = [agentPosition(7, 'NAS100/USD', 'open', true)];
+    state['/health'].bots = [{ combo: 'NAS100/USD|M15', pause: { id: 1, reason: 'loss' } }];
+    state['/health'].degraded = [DESK_FAULT('feed_age', 'stored candles are more than 3 bars behind for NAS100/USD|M5')];
+    state['/settings'].settings.bot.bots = { 'NAS100/USD|M15': { enabled: true }, 'NAS100/USD|H1': { enabled: true }, 'EU50/EUR|M5': { enabled: true } };
+    await openSplit(page, state, { price: (slug) => ({ 'de30-eur': { json: { mid: 24987.15, prevMid: 1, time: minutesAgo(600) } }, 'btc-usd': { json: { mid: 98920.55, prevMid: 1, time: minutesAgo(600) } }, 'alp-spy': { status: 409, json: { error: 'closed', code: 'market_closed' } } }[slug] ?? {}) });
+    for (const text of ['Agent position needs attention: open it', 'Bot paused · M15', 'Price data stopped', 'Paper short −1234.56', 'Bot on · M5']) await seesText(page, text);
+    for (const design of ['', ...LOOKS.design]) for (const view of ['rows', 'slim']) for (const viewport of [...REVIEW_SIZES, { width: 740, height: 900 }]) {
+      const when = `${design || 'standard'}, ${view} at ${viewport.width} px`;
+      await page.setViewportSize(viewport);
+      await page.evaluate((name) => { if (name) document.documentElement.dataset.design = name; else delete document.documentElement.dataset.design; scrollTo(0, 0); }, design);
+      if (viewport.width >= 1100) await viewButton(page, view === 'rows' ? 'Rows' : 'Slim').click(); else await viewSelect(page).selectOption(view);
+      await priced(page);
+      const faults = await page.evaluate(rowFaults);
+      expect(!faults.length, `${when}: ${faults.join('; ')}`);
+      const found = await page.evaluate(() => {
+        const rows = [...document.querySelectorAll('.split-row')].map((el) => el.getBoundingClientRect()), stocks = [...document.querySelectorAll('[aria-label="US stocks"] .split-row')].map((el) => el.getBoundingClientRect());
+        return { low: Math.min(...rows.map((r) => r.height)), plain: stocks[0].height, columns: new Set(stocks.map((r) => r.left)).size, chart: document.querySelector('.split-chart')?.getBoundingClientRect().height };
+      });
+      const wide = viewport.width >= 900, want = view === 'slim' ? { low: wide ? 28 : 44, columns: wide ? 2 : 1, chart: undefined } : { low: viewport.height === 340 ? 48 : 66, columns: 1, chart: viewport.width === 740 || wide ? 56 : 40 };
+      expect(Math.floor(found.low) >= want.low && found.columns === want.columns && found.chart === want.chart && (view === 'rows' ? !wide || found.plain <= 70 : !wide || found.plain === 28), `${when}: the rows are ${JSON.stringify(found)}`);
+      if (view === 'rows' && viewport.width === 390) { // an old price and its time stand on one line and take no more width than a current price
+        const priceBox = async (slug, shown) => {
+          const price = page.locator(`.split-row a[href^="/instruments/${slug}"] .split-price`);
+          await price.scrollIntoViewIfNeeded();
+          await shown(price).waitFor({ timeout: SETTLE_CAP_MS });
+          return price.boundingBox();
+        };
+        const current = await priceBox('xau-usd', (price) => price.filter({ hasText: /^93\.02$/ }));
+        for (const slug of ['de30-eur', 'btc-usd']) {
+          const { width, height } = await priceBox(slug, (price) => price.locator('.small'));
+          expect(height <= 20 && Math.abs(width - current.width) <= 1, `${when}: the old price of ${slug} is ${width} by ${height} px, a current price is ${current.width} px wide`);
+        }
+      }
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      await priced(page);
+      const covered = await page.evaluate(() => {
+        const bubble = document.querySelector('.copilot-button'), b = bubble.getBoundingClientRect();
+        return getComputedStyle(bubble).position === 'fixed' ? [...document.querySelectorAll('.split-price')].map((el) => el.getBoundingClientRect()).filter((p) => p.right > b.left && p.left < b.right && p.bottom > b.top && p.top < b.bottom).length : 0;
+      });
+      expect(!covered, `${when}: the bubble covers ${covered} prices at the end of the page`);
+    }
+    // without a fault above the list
+    await page.unrouteAll();
+    await openSplit(page, splitState(), { viewport: LANDSCAPE['a landscape phone'] });
+    await seesText(page, CALM);
+    for (const view of ['rows', 'slim']) {
+      await viewSelect(page).selectOption(view);
+      const whole = await page.locator('.split-row').evaluateAll((els) => els.filter((el) => el.getBoundingClientRect().bottom <= innerHeight).length);
+      expect(whole >= 3, `a landscape phone shows ${whole} whole instruments in the view ${view}`);
+    }
+  },
+  'a row of the Desk "Split" shows 72 candles in the stored timeframe, moves the last one with the price, and opens the same timeframe': async (page) => {
+    await page.clock.install();
+    let mid = 93.02;
+    const state = splitState();
+    state['/health'].bots = [{ combo: 'BTC/USD|M30', pause: { id: 1, reason: 'loss' } }];
+    await page.addInitScript(() => { if (!localStorage.getItem('ms-desk-gran')) localStorage.setItem('ms-desk-gran', 'M15'); });
+    const refusals = { 'alp-qqq': { status: 400, json: { error: 'no_timeframe', code: 'no_timeframe' } }, 'xag-usd': { status: 503, json: { error: OANDA_OFF, code: 'prices_off' } } };
+    const asked = await openSplit(page, state, { favs: ['XAU/USD', 'ALP/QQQ', 'XAG/USD'], live: (slug) => refusals[slug] ?? {}, price: () => ({ json: { mid, prevMid: mid, time: new Date().toISOString() } }) });
+    const gold = splitRow(page, 'Gold'), bitcoin = splitRow(page, 'Bitcoin'), chart = gold.getByRole('img'), paths = async () => (await Promise.all([gold, bitcoin].map((row) => row.locator('a').first().getAttribute('href')))).join(' ');
+    await seesText(page, 'Bot paused · M30');
+    for (const gran of ['M15', 'M1']) {
+      if (gran === 'M1') await frames(page).selectOption(gran);
+      await page.getByText(gran === 'M1' ? '72 bars, 1.2 h' : '72 bars, 18 h', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      await gold.getByRole('img', { name: new RegExp(`^${gran} candles, last 72: `) }).waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await chart.locator('g').count() === 72, `${await chart.locator('g').count()} candles`);
+      expect(await paths() === `/instruments/xau-usd?granularity=${gran} /instruments/btc-usd?granularity=M30`, `the addresses are ${await paths()}`);
+    }
+    await frames(page).selectOption('M5');
+    for (const next of [97, 99]) {
+      mid = next;
+      await gold.getByRole('img', { name: new RegExp(` to ${next}$`) }).waitFor({ timeout: SETTLE_CAP_MS });
+    }
+    for (const viewport of REVIEW_SIZES) {
+      await page.setViewportSize(viewport);
+      const [name, facts, strip, price] = await Promise.all(['.split-name', '.signal, .chip', '.split-chart', '.split-price'].map((part) => bitcoin.locator(part).first().boundingBox()));
+      const below = strip.y >= name.y + name.height && strip.y >= price.y + price.height && facts.y >= strip.y + strip.height, between = strip.x >= facts.x + facts.width && strip.x + strip.width <= price.x;
+      expect(viewport.width === 390 ? below : between, `${viewport.width} px: the chart is at ${JSON.stringify({ name, facts, strip, price })}`);
+    }
+    await page.setViewportSize(VIEWPORTS.desktop);
+    await chart.hover({ force: true });
+    await still(page);
+    expect(await gold.getByText('93.5', { exact: true }).count() === 0, 'the field with the values of a candle covers the next row');
+
+    // a change between the views asks for nothing within 29 seconds
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000)); // far enough ahead that this moment is not over before the pause
+    await page.clock.fastForward(30_000); // now each candle is new
+    await drained(page);
+    const slimAndBack = async () => {
+      await viewButton(page, 'Slim').click();
+      expect(await paths() === '/instruments/xau-usd /instruments/btc-usd?granularity=M30' && await chart.count() === 0, `in "Slim" the addresses are ${await paths()}`);
+      await viewButton(page, 'Rows').click();
+      await chart.waitFor({ timeout: SETTLE_CAP_MS });
+      await seesText(splitRow(page, 'QQQ'), NO_CANDLES('M5'));
+      await seesText(splitRow(page, 'Silver'), `${OANDA_OFF}.`);
+      await drained(page);
+    };
+    // a row without the timeframe asks only when it starts anew, and its refusal is older than 29 seconds
+    let before = asked.live.length;
+    await slimAndBack();
+    expect(asked.live.slice(before).join() === 'alp-qqq', `after an old refusal, a change of the view asks for ${asked.live.slice(before)}`);
+    before = asked.live.length;
+    await page.clock.fastForward(20_000);
+    await slimAndBack();
+    expect(asked.live.length === before, `a change of the view asks for ${asked.live.slice(before)}`);
+    // the chart that started on a refusal of 20 seconds ago asks once when the refusal is 29 seconds old
+    delete refusals['xag-usd'];
+    await page.clock.fastForward(10_000);
+    await splitRow(page, 'Silver').getByRole('img').waitFor({ timeout: SETTLE_CAP_MS });
+    await drained(page);
+    expect(asked.live.slice(before).join() === 'xag-usd', `10 seconds after the change of the view ${asked.live.slice(before)} ask`);
+    await page.clock.fastForward(20_000);
+    await drained(page);
+    const again = asked.live.slice(before);
+    expect(again.length > 5 && new Set(again).size === again.length, `30 seconds after the change of the view ${again} ask`);
+
+    await searchBox(page).fill('gold');
+    await searchBox(page).press('Enter');
+    await page.waitForURL(`${BASE}/instruments/xau-usd?granularity=M5`, { timeout: SETTLE_CAP_MS });
+  },
+  'a row of the Desk "Split" says inside the line why it has no candles, and a closed fund keeps its last ones': async (page) => {
+    const refusal = (status, code, error = code) => ({ status, json: { error, code } });
+    const answers = { 'alp-qqq': refusal(400, 'no_timeframe'), 'xau-usd': refusal(503, 'prices_off', OANDA_OFF), 'xag-usd': refusal(502, 'down') };
+    await page.addInitScript(() => localStorage.setItem('ms-desk-gran', 'H1')); // the timeframe that a fund does not have
+    await openSplit(page, splitState(), { favs: ['ALP/QQQ', 'XAU/USD', 'XAG/USD', 'ALP/SPY'], live: (slug) => answers[slug] ?? {}, price: (slug) => (slug === 'alp-spy' ? refusal(409, 'market_closed') : {}) });
+    for (const viewport of [...REVIEW_SIZES.slice(0, 3), { width: 740, height: 340 }]) {
+      await page.setViewportSize(viewport);
+      for (const [name, text] of [['QQQ', NO_CANDLES('H1')], ['Gold', `${OANDA_OFF}.`], ['Silver', 'H1 candles could not be loaded'], ['SPY', 'Market closed']]) {
+        const row = splitRow(page, name);
+        await row.scrollIntoViewIfNeeded();
+        await seesText(row, text);
+        if (name === 'SPY') await row.getByRole('img', { name: /^H1 candles, last 72: / }).waitFor({ timeout: SETTLE_CAP_MS });
+        const inside = await row.getByText(text, { exact: true }).evaluate((el) => {
+          const range = document.createRange(), line = (el.closest('.split-chart') ?? el).getBoundingClientRect();
+          range.selectNodeContents(el);
+          const box = range.getBoundingClientRect();
+          return box.top >= line.top - 1 && box.bottom <= line.bottom + 1 && box.left >= line.left - 1 && box.right <= line.right + 1;
+        });
+        expect(inside, `${viewport.width} px: "${text}" leaves its line`);
+      }
+      await priced(page);
+      const faults = await page.evaluate(rowFaults);
+      expect(!faults.length, `${viewport.width} px: ${faults.join('; ')}`);
     }
   },
 });

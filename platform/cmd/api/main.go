@@ -162,6 +162,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	cfg.Feeds = marketdata.NewFeeds(st.DB, marketdata.Oanda{Client: client}, marketdata.NewAlpacaSource(marketdata.StoredAlpacaKey(st.DB), nil, log))
 	poller := &news.Poller{DB: st.DB, Sources: &news.Sources{Client: client, Log: log}, Log: log, GDELT: new(news.Throttle)}
 	cfg.ChatTools.Sentinel = sentinelNews(poller)
+	keepSlowSources(cfg.ChatTools, poller, http.DefaultClient) // the limit of client is too short for the large archive
 	srv := api.New(cfg, st, log)
 	srv.WarnWithoutAuthenticator(ctx)
 	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, waitSession: srv.WaitVoice, close: release}
@@ -173,9 +174,8 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	// after the stack lock, so one poller writes news per database
 	if poller.Queries, err = news.LoadQueries(newsQueries); err != nil {
 		log.Error("news poll off: the queries file does not load", "err", err)
-	} else {
-		p.news = poller.Run
 	}
+	p.news = poller.Run // without queries, it still reads FXEmpire and Truth Social
 	// after the stack lock, so one runner keeps the cycle cursors per database
 	zone := machineZone(os.Getenv("TZ"), "/etc/localtime", log)
 	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: cycleHooks(st, gw, llm, claude, zone, log), Log: log}).Run
@@ -203,7 +203,7 @@ type plane struct {
 	reaper  func(context.Context) // blocks until its context ends
 	deliver func(context.Context) // the alert dispatcher; blocks until its context ends
 	candles func(context.Context) // the candle keeper; blocks until its context ends
-	news    func(context.Context) // the news poller; blocks until its context ends; nil when the queries file does not load
+	news    func(context.Context) // the news poller; blocks until its context ends
 	cycles  func(context.Context) // the cycle runner; blocks until its context ends and its cycles return
 	monitor func(context.Context) // the position monitor; blocks until its context ends
 	// pullback blocks until its context ends; nil unless MS_PULLBACK_JOURNAL and MS_PULLBACK_START are set
