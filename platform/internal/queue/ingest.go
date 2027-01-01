@@ -97,15 +97,17 @@ func (in *IngestInput) check() error {
 	if err := in.prepare(); err != nil {
 		return err
 	}
+	// Also for an agent of an older store and the bundled demo snapshot. Only a paper decision, which does not come this way,
+	// can be about such an instrument.
+	if settings.NoSignals(in.Instrument) {
+		return settings.ErrNoSignals
+	}
 	return checkSnapshotSize(in.Payload)
 }
 
 func (in *IngestInput) prepare() error {
 	if in.IdemKey == "" || in.Instrument == "" || in.Granularity == "" || len(in.Payload) == 0 {
 		return errors.New("idemKey, instrument, granularity and payload are required")
-	}
-	if settings.NoSignals(in.Instrument) { // also for an agent of an older store and the bundled demo snapshot
-		return settings.ErrNoSignals
 	}
 	if in.Trigger == "" {
 		in.Trigger = in.Event
@@ -137,9 +139,6 @@ func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput) (Inges
 		return replayIngest(ctx, tx, in)
 	default:
 		return res, err
-	}
-	if in.NoRuns {
-		return res, nil
 	}
 
 	targets, err := ingestTargets(ctx, tx, in)
@@ -183,6 +182,9 @@ type rowQuerier interface {
 }
 
 func ingestTargets(ctx context.Context, q rowQuerier, in IngestInput) ([]ingestTarget, error) {
+	if in.NoRuns {
+		return nil, nil
+	}
 	// Each run freezes its agent's console strategy now: the active, unarchived version of the assigned name.
 	// Without such a version the engine's strategy governs, so an inactive draft never reaches a run.
 	// The shared snapshot stays as the event delivered it, so one event can serve agents with different strategies.

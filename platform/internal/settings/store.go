@@ -20,15 +20,16 @@ import (
 // ErrInvalid wraps every schema refusal, so a route can answer 400 instead of 500.
 var ErrInvalid = errors.New("invalid settings")
 
-// ErrNoSignals refuses a bot, an agent, a prediction or an alert rule of an instrument of NoSignals. The console and the
-// copilot show its text.
+// ErrNoSignals refuses an agent, a prediction or an alert rule of an instrument of NoSignals, and such an instrument as the
+// default. The console and the copilot show its text.
 var ErrNoSignals = errors.New("This is not available yet for Alpaca instruments. Signal alerts, the chart and the price work.")
 
 // noSignals is each symbol prefix that a price source other than oanda reserves.
 var noSignals = regexp.MustCompile(`^(ALP|ALA|MAS)/`)
 
 // NoSignals reports whether the symbol or pair, in any case and spacing, belongs to another source than oanda. Such an
-// instrument has no bot, agent, prediction or alert rule, and only an AlpacaPair of it can be watched.
+// instrument has no agent, prediction or alert rule. Only an AlpacaPair of it can be watched, and only an AlpacaBotPair can
+// have a bot.
 func NoSignals(pair string) bool {
 	return noSignals.MatchString(strings.ToUpper(strings.Join(strings.Fields(pair), "")))
 }
@@ -38,11 +39,15 @@ var alpacaPair = regexp.MustCompile(`^ALP/[^|]+\|(M1|M5|M15|M30)$`)
 // AlpacaPair reports whether the pair, in the form of NormPair, is one of Alpaca that can have signals.
 func AlpacaPair(pair string) bool { return alpacaPair.MatchString(pair) }
 
+// AlpacaBotPair reports whether the pair, in the form of NormPair, is one of Alpaca that can have a paper bot. In M1, a
+// correction of the bar often arrives before the decision is booked.
+func AlpacaBotPair(pair string) bool { return AlpacaPair(pair) && !strings.HasSuffix(pair, "|M1") }
+
 // alpacaPairs is the highest number of watched pairs of Alpaca. The keeper sends one request per pair and due bar, and the
 // charts and prices of the console need the rest of the 200 requests per minute.
 const alpacaPairs = 20
 
-// AlpacaPairError refuses a new watched pair of Alpaca. Its text names the recovery.
+// AlpacaPairError refuses a new watched pair or a bot of Alpaca. Its text names the recovery.
 type AlpacaPairError string
 
 func (e AlpacaPairError) Error() string { return string(e) }
@@ -52,6 +57,7 @@ const (
 	AlpacaPairLimit AlpacaPairError = "20 pairs of Alpaca instruments are watched already, which is the limit. Stop watching another Alpaca pair first."
 	AlpacaMissing   AlpacaPairError = "This Alpaca instrument does not exist or was removed. Add it again in Settings, tab Providers."
 	AlpacaFlatBot   AlpacaPairError = "A paper bot without a list of pairs is on and would trade this instrument. Name the pairs of the bot in bot.watchers or switch it off first."
+	AlpacaNoBot     AlpacaPairError = "This pair cannot have a paper bot. For an Alpaca instrument, choose M5, M15 or M30, or choose another instrument."
 )
 
 // checkAlpacaPairs refuses a pair of another source than oanda that after watches and before does not, unless it is an
@@ -85,19 +91,21 @@ func checkAlpacaPairs(ctx context.Context, tx *sql.Tx, before, after map[string]
 	return nil
 }
 
-// addsNoSignals reports whether after names as the default, or gives a bot to, an instrument of NoSignals where before
-// does not. An entry of an older store can stay, and its bot can be switched off.
-func addsNoSignals(before, after map[string]any) bool {
+// checkAlpacaBots refuses an instrument of NoSignals that after names as the default and before does not, and a new bot on a
+// pair of NoSignals that is no AlpacaBotPair. An entry of an older store can stay, and its bot can be switched off. A flat
+// bot without a list gets no pair of NoSignals, because the watch of a pair must not start a bot.
+func checkAlpacaBots(before, after map[string]any) error {
 	if inst, _ := after["instrument"].(string); NoSignals(inst) && inst != before["instrument"] {
-		return true
+		return ErrNoSignals
 	}
+	refused := func(pair string) bool { return NoSignals(pair) && !AlpacaBotPair(NormPair(pair)) }
 	was, _ := before["bot"].(map[string]any)
 	now, _ := after["bot"].(map[string]any)
 	old, _ := was["watchers"].(string)
 	named, _ := now["watchers"].(string)
 	for pair := range PairSet(named) {
-		if NoSignals(pair) && !PairSet(old)[pair] {
-			return true
+		if refused(pair) && !PairSet(old)[pair] {
+			return AlpacaNoBot
 		}
 	}
 	had, _ := was["bots"].(map[string]any)
@@ -105,13 +113,22 @@ func addsNoSignals(before, after map[string]any) bool {
 	for pair, entry := range bots {
 		e, _ := entry.(map[string]any)
 		stored, known := had[pair]
-		if NoSignals(pair) && (!known || e["enabled"] == true && !sameJSON(stored, entry)) {
-			return true
+		if refused(pair) && (!known || e["enabled"] == true && !sameJSON(stored, entry)) {
+			return AlpacaNoBot
 		}
 	}
 	// a flat bot that is switched on, or whose list becomes empty, can reach a pair that an older store already watches
 	traded := flatPairs(before)
-	return slices.ContainsFunc(flatPairs(after), func(p string) bool { return NoSignals(p) && !slices.Contains(traded, p) })
+	for _, pair := range flatPairs(after) {
+		switch {
+		case !NoSignals(pair) || slices.Contains(traded, pair):
+		case strings.TrimSpace(named) == "":
+			return AlpacaFlatBot
+		case refused(pair):
+			return AlpacaNoBot
+		}
+	}
+	return nil
 }
 
 // flatPairs lists the pairs that an enabled flat bot names, or every watched pair when it names none.
@@ -563,15 +580,15 @@ func WriteTx(ctx context.Context, tx *sql.Tx, o Origin, patch map[string]any, ba
 	if slices.ContainsFunc(changed, func(k string) bool {
 		return k == "watchers" || k == "bot" || k == "instrument" || k == "granularity"
 	}) {
-		refused := addsNoSignals(cur.Values, next)
-		if refused && (slices.Contains(changed, "bot") || slices.Contains(changed, "instrument")) {
-			return fail(ErrNoSignals)
+		refused := checkAlpacaBots(cur.Values, next)
+		if refused != nil && (slices.Contains(changed, "bot") || slices.Contains(changed, "instrument")) {
+			return fail(refused)
 		}
 		if err := checkAlpacaPairs(ctx, tx, cur.Values, next); err != nil {
 			return fail(err)
 		}
-		if refused { // the bot did not change, so a flat bot without a list would trade the new pair
-			return fail(AlpacaFlatBot)
+		if refused != nil { // the bot did not change, so a flat bot without a list would trade the new pair
+			return fail(refused)
 		}
 		// The position rule comes before the bot rule: disabling the bot, the recovery of the bot rule, does not free the pair
 		// while the position is open.

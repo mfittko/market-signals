@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { findItems, groupOf, isMine, needCount, rankItems, readText, sectionsOf, shortName, viewsOf } from './desk-order.ts';
+import { findItems, groupOf, isMine, marksOf, needCount, rankItems, readText, sectionsOf, shortName, viewsOf } from './desk-order.ts';
 
 const { markets } = JSON.parse(readFileSync(new URL('../../../config/candle-symbols.json', import.meta.url), 'utf8'));
 const OANDA = Object.entries(markets).flatMap(([market, list]) => list.map((r) => ({ ...r, market })));
@@ -93,6 +93,19 @@ test('a search covers name, symbol, category and group, with a matching start of
     assert.equal(names(findItems(list, query)), want, query);
   }
   assert.deepEqual(viewsOf(list.map((i) => i.row)).slice(-2).map((v) => `${v.name}: ${names(list.filter((i) => v.has(i.row)))}`), ['Funds: ALP/GLD,ALP/VOO', 'US stocks: ALP/AAPL,ALP/BRKB,ALP/PLTR']);
+});
+
+test('a small tile shows each state of "Needs you" that is true, or else one mark, and its title names each other fact', () => {
+  const texts = { signal: 'Sell', bot: 'Bot on', agents: 'Agents', trades: 'Closed trades' }, all = Object.values(texts).join();
+  const tile = (state, facts = texts) => { const { marks, hidden } = marksOf(item('A/USD', state), facts); return `${marks}|${hidden}`; };
+  for (const state of ['paper', 'attention', 'stopped', 'paused']) assert.equal(tile({ [state]: true, signalAt: 5 }), `${state}|${all}`);
+  assert.equal(tile({ paused: true, stopped: true, attention: true, paper: true, signalAt: 5 }), `paper,attention,stopped,paused|${all}`);
+  assert.equal(tile({ paused: true, paper: true }, { bot: undefined }), 'paper,paused|');
+  assert.equal(tile({ signalAt: 5 }), 'signal|Bot on,Agents,Closed trades');
+  assert.equal(tile({}), 'bot|Sell,Agents,Closed trades');
+  assert.equal(tile({}, { ...texts, bot: undefined }), 'signal|Agents,Closed trades');
+  assert.equal(tile({}, { agents: 'Agents' }), '|Agents');
+  assert.equal(tile({}, {}), '|');
 });
 
 test('the text above the list names the first case that applies', () => {

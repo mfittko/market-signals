@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api.ts';
 
-// The search box of the Desk, for both of its layouts. A list never changes its order under the finger: it waits a short
+// The search of the Desk, for both of its layouts, and of the field "Instrument". A list never changes its order under the finger: it waits a short
 // time for the api, and a later answer only adds its other matches at the end.
 
 const LETTERS = 60; // searchLetters in internal/api/search.go is the same number

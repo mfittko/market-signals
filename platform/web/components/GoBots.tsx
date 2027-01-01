@@ -2,11 +2,12 @@
 import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useAddressed, useWatchers } from '@/lib/alerts';
-import { api, noSignals, readHealth, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
+import { api, botGrans, keptGran, noSignals, readHealth, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
 import { decisionsLink, pairOf, pausesOf, rowId } from '@/lib/bots';
 import { operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
-import { GRANS, READ_LIMIT_MS, SaveNote } from '@/components/MoreSettings';
+import { InstrumentSearch, type Found } from '@/components/InstrumentSearch';
+import { READ_LIMIT_MS, SaveNote } from '@/components/MoreSettings';
 
 type StrategySummary = { name: string; activeVersion: number | null; archived: boolean };
 
@@ -75,7 +76,7 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
         <PaidDecisions health={health} opened={paidOpened} changed={paidChanged} />
         <div style={{ marginTop: -12, lineHeight: '44px' }}>No-trade gate: {gateOn ? 'on' : 'off'} <Link href="/settings#notifications" aria-label="Change the No-trade gate" style={{ display: 'inline-block', paddingInline: 8 }}>Change</Link></div>
       </>} fields={(combo, name, bot) => bot && <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
-        save={(field, done) => save(combo, field, done)}><SignalAlerts pair={pairOf(combo)} name={name} signals={signals} card={card} /></BotFields>} control={(combo, name, bot) => <div className="bot-control">
+        save={(field, done) => save(combo, field, done)}><SignalAlerts pair={pairOf(combo)} name={name} signals={signals} card={card} /><AssumedCost pair={pairOf(combo)} /></BotFields>} control={(combo, name, bot) => <div className="bot-control">
           {bot && <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 44, minHeight: 44, margin: -10 }}>{/* the tap area is larger than the place of the box */}
             <input type="checkbox" checked={!!bot.enabled} disabled={loading} aria-label={`${name} paper bot`}
               onChange={(e) => {
@@ -144,31 +145,25 @@ function PaidDecisions({ health, opened, changed }: { health?: Health; opened: (
         <label className="field" style={{ gridTemplateColumns: 'auto 1fr', alignItems: 'center', columnGap: 12 }}><span>Operator token</span><input ref={token} type="password" autoComplete="off" /></label>
         {refusal && <p className="msg err" role="alert">{refusal}</p>}
       </>}>
-      {ask.on ? `Each bot that is on then makes at most one paid model call for each event of its pair. Bots use the OpenAI key from Chat and model in Settings. The provider claude-code does not work for bots. Calls stop at the daily limit of $${ask.cap}.`
+      {/* alpacaShare in platform/internal/api holds the same 80% */}
+      {ask.on ? `Each bot that is on then makes at most one paid model call for each event of its pair. Bots use the OpenAI key from Chat and model in Settings. The provider claude-code does not work for bots. Calls stop at the daily limit of $${ask.cap}. Calls of Alpaca bots stop at 80% of it.`
         : 'The bots then make no new decision. Open positions keep their stop and target.'}
     </ConfirmDialog>
   </>;
 }
 
 function AddBot({ loading, add }: { loading: boolean; add: (pair: string) => void }) {
-  const [symbols, setSymbols] = useState<string[] | null>(); // undefined before the answer and null after a failed read
-  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol).filter((s) => !noSignals(s)).sort())).catch(() => setSymbols(null)); }, []);
-  if (symbols === null) return <p className="msg err" role="alert">The instruments could not be read. Reload the page to try again.</p>;
-  const submit = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const fields = new FormData(e.currentTarget);
-    add(`${fields.get('instrument')}|${fields.get('timeframe')}`);
-  };
+  const [rows, setRows] = useState<Found[] | null>(); // undefined before the answer and null after a failed read
+  const [symbol, setSymbol] = useState('');
+  const [gran, setGran] = useState('M5');
+  useEffect(() => { api<{ instruments: Found[] }>('/desk').then((d) => setRows(d.instruments.filter((i) => botGrans(i.symbol).length))).catch(() => setRows(null)); }, []);
+  if (rows === null) return <p className="msg err" role="alert">The instruments could not be read. Reload the page to try again.</p>;
+  const submit = (e: React.FormEvent) => { e.preventDefault(); add(`${symbol}|${gran}`); };
   return <>
-    <form className="form" style={{ gridTemplateColumns: 'minmax(0, 1fr) auto auto', alignItems: 'end', marginTop: 12 }} onSubmit={submit}>
-      <label>Instrument
-        <select name="instrument" required defaultValue="" disabled={!symbols}>
-          <option value="" disabled>Choose an instrument</option>
-          {symbols?.map((s) => <option key={s}>{s}</option>)}
-        </select>
-      </label>
-      <label>Timeframe<select name="timeframe" defaultValue="M5">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>
-      <button type="submit" disabled={loading || !symbols}>Add bot</button>
+    <form className="form add-bot" onSubmit={submit}>
+      <InstrumentSearch rows={rows} value={symbol} choose={(s) => { setSymbol(s); setGran(keptGran(s, gran)); }} />
+      <label>Timeframe<select value={gran} onChange={(e) => setGran(e.target.value)}>{[...new Set([...botGrans(symbol), gran])].map((g) => <option key={g}>{g}</option>)}</select></label>
+      <button type="submit" disabled={loading || !rows}>Add bot</button>
     </form>
     <p className="small muted">A new bot starts switched off. Before you switch it on, choose its <Link href="/strategies">strategy</Link> and tick "Signal alerts" in its row.</p>
   </>;
@@ -204,12 +199,18 @@ function BotFields({ name, bot, strategies, loading, save, children }: { name: s
   );
 }
 
-// The box for the signal alerts of one pair, ticked while the pair is watched and not muted. An Alpaca instrument has
-// one only to end its watch, because its signal alerts are switched on on its own page.
+const COST_FUNDS = ['ALP/SPY', 'ALP/QQQ', 'ALP/GLD', 'ALP/USO']; // alpacaSpread in internal/queue/booking.go holds the same funds and numbers
+function AssumedCost({ pair }: { pair: string }) {
+  const symbol = pair.split('|')[0];
+  return symbol.startsWith('ALP/') && <p className="small muted" style={{ gridColumn: '1 / -1', margin: 0 }}>The cost of a trade is an assumption: {COST_FUNDS.includes(symbol) ? '0.03' : '0.1'}% of the price, at least 0.01 dollars. A stock with few trades can cost more.</p>;
+}
+
+// The box for the signal alerts of one pair, ticked while the pair is watched and not muted. A pair of a new source that
+// cannot have a bot has one only to end its watch.
 function SignalAlerts({ pair, name, signals, card }: { pair: string; name: string; signals: ReturnType<typeof useWatchers>; card: RefObject<HTMLDivElement | null> }) {
   const [symbol, gran] = pair.split('|');
   const watched = !!signals.watched?.has(pair), alerting = !!signals.alerting?.has(pair);
-  if (!watched && noSignals(symbol)) return null;
+  if (!watched && noSignals(symbol) && !botGrans(symbol).includes(gran)) return null;
   return (
     <label className="bot-alerts">
       {/* an empty form keeps the box out of the form of the allocation, which Enter would save */}

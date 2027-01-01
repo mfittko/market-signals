@@ -121,7 +121,7 @@
 :root[data-design=grid] :is(.chip, .pill, .bot-on, .tool, .tools li, .wizard-steps li, .bubble, .grill-msg, .chart-tip, .news-pop, .md pre) { border-radius: var(--radius); }
 :root[data-design=grid] .chip.mode { background: transparent; border: 1px solid var(--rule); color: var(--text); }
 /* the figures of a tile keep clear of the next tile */
-@media (min-width: 560px) { :root[data-design=grid] :is(.inst, .stat) { padding-right: 16px; } }
+@media (min-width: 560px) { :root[data-design=grid] :is(.inst, .stat) { padding-right: 16px; } } @media (max-width: 559px) { :root[data-design=grid] .small-tiles { column-gap: 16px; } }
 /* without boxes, two columns of cards need more space between them */
 @container page (min-width: 1600px) { :root[data-design=grid] :is(.alerts-page, .portfolio-page) { column-gap: 32px; } }
 
@@ -172,6 +172,7 @@
 :root[data-design=signpost] .tile:has(> .attention)::after { content: ''; position: absolute; inset: 1px; border-radius: calc(var(--radius-card) - 1px); box-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 4px var(--line); pointer-events: none; }
 :root[data-design=signpost] .inst:has(+ .attention) { border-radius: var(--radius-card) var(--radius-card) 0 0; box-shadow: none; }
 :root[data-design=signpost] .attention { background: var(--surface); border: 0; color: var(--warn); padding: 11px 17px 12px; }
+:root[data-design=signpost] .wall .attention { padding-block: 13px; } :root[data-design=signpost] .small-tiles .attention { padding-inline: 11px; } /* high enough for a finger, and in line with the name */
 :root[data-design=signpost] .attention:last-child { border-radius: 0 0 var(--radius-card) var(--radius-card); }
 /* tables */
 :root[data-design=signpost] th { font-size: 13px; font-weight: 700; letter-spacing: 0; text-transform: none; background: none; color: var(--text); border-bottom-color: var(--line); }

@@ -395,7 +395,7 @@ func TestResolvePaperTerms(t *testing.T) {
 			PaperTerms{Leverage: 5, RiskPct: 0.5, AllocationPct: 40, MaxPositions: 5, KillSwitchDrawdownPct: 10}},
 		{"spread not a number", "TEXT/USD", nil, strategy.BotFor{}, PaperTerms{Leverage: 10, RiskPct: 1, MaxPositions: 3, KillSwitchDrawdownPct: 20}},
 	} {
-		got, err := ResolvePaperTerms(c.settings, c.bot, c.instrument, spreads)
+		got, err := ResolvePaperTerms(c.settings, c.bot, c.instrument, 70, spreads)
 		if err != nil || got != c.want {
 			t.Fatalf("%s: %+v, %v", c.name, got, err)
 		}
@@ -405,8 +405,41 @@ func TestResolvePaperTerms(t *testing.T) {
 	null := filepath.Join(t.TempDir(), "null.json")
 	must(t, os.WriteFile(null, []byte(`null`), 0o600))
 	for _, path := range []string{bad, null, filepath.Join(t.TempDir(), "missing.json")} {
-		if _, err := ResolvePaperTerms(nil, strategy.BotFor{}, "WTICO/USD", path); err == nil {
+		if _, err := ResolvePaperTerms(nil, strategy.BotFor{}, "WTICO/USD", 70, path); err == nil {
 			t.Fatalf("%s: want an error", path)
+		}
+	}
+}
+
+func TestResolvePaperTermsOfAFundOrAStock(t *testing.T) {
+	spreads := filepath.Join(t.TempDir(), "spreads.json")
+	must(t, os.WriteFile(spreads, []byte(`{"ALP/OWN":0.5,"ALP/ZERO":0}`), 0o600))
+	bot := func(fields map[string]any) map[string]any { return map[string]any{"bot": fields} }
+	five := map[string]any{"ALP/AAPL": 5.0}
+	for _, c := range []struct {
+		name, instrument        string
+		price                   float64
+		settings                map[string]any
+		own                     *float64 // riskPct of the bot
+		spread, leverage, trade float64  // trade is the largest trade in percent of the account
+	}{
+		{"a first fund", "ALP/SPY", 700, nil, nil, 0.21, 1, 10},
+		{"another first fund", "ALP/USO", 130, nil, nil, 0.039, 1, 10},
+		{"a stock", "ALP/AAPL", 250, nil, nil, 0.25, 1, 10},
+		{"a stock at 5 dollars", "ALP/LOW", 5, nil, nil, 0.01, 1, 10},
+		{"a spread in the file", "ALP/OWN", 250, nil, nil, 0.5, 1, 10},
+		{"a zero in the file", "ALP/ZERO", 250, nil, nil, 0.25, 1, 10},
+		{"riskPct 2", "ALP/AAPL", 250, bot(map[string]any{"riskPct": 2.0}), nil, 0.25, 1, 20},
+		{"riskPct 2 of the bot", "ALP/AAPL", 250, nil, new(2.0), 0.25, 1, 20},
+		{"riskPct 5 with 3 positions", "ALP/AAPL", 250, bot(map[string]any{"riskPct": 5.0, "maxPositions": 3.0}), nil, 0.25, 1, 100.0 / 3},
+		{"leverage 5", "ALP/AAPL", 250, bot(map[string]any{"leverage": five}), nil, 0.25, 5, 10},
+		{"leverage 5 with riskPct 2", "ALP/AAPL", 250, bot(map[string]any{"leverage": five, "riskPct": 2.0}), nil, 0.25, 5, 20},
+		{"an instrument of oanda", "WTICO/USD", 70, bot(map[string]any{"leverage": five}), nil, 0, 10, 10},
+	} {
+		got, err := ResolvePaperTerms(c.settings, strategy.BotFor{RiskPct: c.own}, c.instrument, c.price, spreads)
+		must(t, err)
+		if math.Abs(got.Spread-c.spread) > 1e-9 || got.Leverage != c.leverage || math.Abs(got.RiskPct*got.Leverage-c.trade) > 1e-9 || got.MaxPositions != 3 {
+			t.Errorf("%s: %+v, want spread %v, leverage %v and a trade of %v%%", c.name, got, c.spread, c.leverage, c.trade)
 		}
 	}
 }
