@@ -32,11 +32,19 @@ test('oldTrade names the weekday and time only of an Alpaca trade that is older 
   ]) assert.equal(oldTrade(symbol, at, now), old ? text(at) : undefined, `${symbol} ${at}`);
 });
 
-// Node reads the language and the zone when it starts, so an en-US browser needs its own process
-test('when shows 24 hours in en-US, midnight as 00, and the year only on request', () => {
-  const script = `import { when } from ${JSON.stringify(new URL('./time.ts', import.meta.url).href)};
-    console.log([when('2026-12-24T13:08:00Z'), when('2026-12-24T00:05:00Z'), when('2026-12-24T13:08:00Z', { year: 'numeric' })].join('|'));`;
-  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, LC_ALL: 'en_US.UTF-8', TZ: 'UTC' } });
-  // browsers and Node versions put a comma or "at" before the time
-  assert.match(out.trim(), /^Dec 24\D+13:08\|Dec 24\D+00:05\|Dec 24, 2026\D+13:08$/);
+// Node reads the language and the zone of the browser when it starts, and the module reads the language of the app once, so each case needs its own process
+test('dates and times follow the language of the app and not of the browser, with 24 hours, midnight as 00, and the year only on request', () => {
+  const script = `globalThis.document = { documentElement: { lang: process.argv[1] } };
+    const { day, time, when } = await import(${JSON.stringify(new URL('./time.ts', import.meta.url).href)});
+    console.log([when('2026-12-24T13:08:00Z'), when('2026-12-24T00:05:00Z'), when('2026-12-24T13:08:00Z', { year: 'numeric' }), day('2026-12-24T13:08:00Z'), time('2026-12-24T00:05:00Z')].join('|'));`;
+  // browsers and Node versions put a comma or a word before the time
+  for (const [lang, browser, want] of [
+    ['en', 'de_DE', /^Dec 24\D+13:08\|Dec 24\D+00:05\|Dec 24, 2026\D+13:08\|Dec 24\|00:05$/],
+    ['es', 'en_US', /^24 dic\D+13:08\|24 dic\D+00:05\|24 dic 2026\D+13:08\|24 dic\|00:05$/],
+    ['de', 'en_US', /^24\. Dez\.\D+13:08\|24\. Dez\.\D+00:05\|24\. Dez\. 2026\D+13:08\|24\. Dez\.\|00:05$/],
+    ['fr', 'en_US', /^24 déc\.\D+13:08\|24 déc\.\D+00:05\|24 déc\. 2026\D+13:08\|24 déc\.\|00:05$/],
+  ]) {
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script, lang], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, LC_ALL: `${browser}.UTF-8`, TZ: 'UTC' } });
+    assert.match(out.trim(), want);
+  }
 });

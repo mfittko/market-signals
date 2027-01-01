@@ -1,12 +1,15 @@
+import { LOCALE } from './text.ts';
+
 // The api writes nanosecond timestamps. WebKit cannot parse more than three
 // fractional digits, so trim them before parsing.
 export const timeMs = (t: string) => Date.parse(t.replace(/(\.\d{3})\d+/, '$1'));
 
-// The one date and time format of the console, in the zone and language of the browser and always with 24 hours.
+// The one date and time format of the console, in the zone of the browser, in the language of the app and always with 24 hours.
 // h23 and not hour12: false, which shows midnight as 24:00 in some browsers.
 export const when = (t: string | number, extra?: Intl.DateTimeFormatOptions) =>
-  new Date(typeof t === 'string' ? timeMs(t) : t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...extra });
+  new Date(typeof t === 'string' ? timeMs(t) : t).toLocaleString(LOCALE, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...extra });
 export const day = (at: string) => when(at, { hour: undefined, minute: undefined });
+export const time = (at: string | number) => when(at, { month: undefined, day: undefined });
 
 // The weekday and time of a price that is older than 15 minutes at `now`, else undefined.
 export const oldPrice = (at: string | null | undefined, now: number) =>

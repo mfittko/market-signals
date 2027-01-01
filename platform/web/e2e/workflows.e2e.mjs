@@ -1752,7 +1752,7 @@ scenario('each card shows the change as the server read it, runs with the keyboa
       await cardShows(shown, texts, ['level to 10', ...(event.old?.muted ? [] : ['Muted.'])]);
       let { expiresAt } = event.new;
       if (name === 'Alert rule change') {
-        const at = (t) => page.evaluate((ms) => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), Date.parse(t));
+        const at = (t) => page.evaluate((ms) => new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), Date.parse(t));
         expect(await shown.locator('tr').evaluateAll((rows) => rows.map((r) => [...r.cells].map((c) => c.textContent)))).toEqual([['', 'Now', 'New'], ['Conditions', 'the bar closes below 95', 'the bar closes below 90'],
           ['Mode', 'Fires once', 'Fires once'], ['Cooldown', '5 bars', '1 bar'], ['Expiry', await at(event.old.expiresAt), await at(expiresAt)]]);
         await expect(shown.getByRole('columnheader')).toHaveText(['Now', 'New']);
@@ -2154,7 +2154,7 @@ scenario('an unwatched market shows its chart, and candles older than 3 bars sho
   const label = page.locator('.chart-aside');
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const [age, text] of [[15 * 60e3, 'live · updated '], [15 * 60e3 + 1000, `last candle ${await page.evaluate((t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), last)}`]]) {
+    for (const [age, text] of [[15 * 60e3, 'live · updated '], [15 * 60e3 + 1000, `last candle ${await page.evaluate((t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), last)}`]]) {
       await page.route(LIVE, (route) => route.fulfill({ json: { ...live, source: 'provider', fetchedAt: new Date(last + age).toISOString() } }));
       await page.goto(BASE + '/instruments/xag-usd', { waitUntil: 'load' });
       await see(page.locator('.chart-card svg[role="img"]'), 'the chart', 'console.log');
@@ -3857,7 +3857,7 @@ scenario('the Alerts page shows each follow-through watch, its steps and why it 
   await poll();
   await card.getByRole('alert').waitFor({ state: 'detached', timeout: WAIT_MS });
   const up = 'M1 volume impulse up opened the watch';
-  const latest = await page.evaluate(() => new Date('2026-12-22T15:00:00Z').toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }));
+  const latest = await page.evaluate(() => new Date('2026-12-22T15:00:00Z').toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }));
   const want = [
     ['Open', 'SMOKE/TEST down', /^Ends .+ if nothing new happens, and .+ at the latest\.$/, 'M1 volume impulse down opened the watch'],
     ['Waiting for data', 'SMOKE/TEST up', new RegExp(`^Waits for new M1 bars\\. Ends ${latest} at the latest\\.$`), `${up}|Muted textMessage muted: wide spread, thin trading hour`],
@@ -4068,7 +4068,7 @@ scenario('each paper trade and position shows why it opened and closed', async (
     await see(agents.getByRole('columnheader', { name: 'Held', exact: true }), 'Held', 'console.log');
     const titles = await page.locator('main h2').allTextContents();
     want(titles.indexOf('Latest 50 closed trades') < titles.findIndex((t) => t.startsWith('Agent positions')), `the cards stand in the order ${titles}`);
-    const at = (time) => page.evaluate((t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), time);
+    const at = (time) => page.evaluate((t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), time);
     const openedAt = await at('2026-01-05T10:00:00Z'), opened = `Opened ${openedAt}`;
 
     // the time in the name tells the buttons of one instrument apart

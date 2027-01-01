@@ -30,6 +30,7 @@
 // figures in the design Ledger, and one reads the sizes of headings and footnote marks in a Markdown answer. The checks of failed reads
 // read what the Desk, the instrument page and the position page keep and say. The copilot checks measure its panel and its button
 // at twelve sizes on nine pages, and the bar and the strip of a voice conversation on two, and compare the layout of a page beside it with the one of a narrower window.
+// One check opens four unknown addresses in English and in German.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -1563,7 +1564,7 @@ const alertChart = (page) => page.locator('.chart-card svg[role="img"]');
 const alertLine = (page) => page.getByRole('note', { name: 'Alert', exact: true });
 const alertMark = (page) => alertChart(page).getByText('alert', { exact: true });
 const barsShown = async (page) => Number(/of (\d+) bars/.exec(await alertChart(page).getAttribute('aria-label'))[1]);
-const localTime = (page, i) => page.evaluate((t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), bar(i).replace('000000000', '000'));
+const localTime = (page, i) => page.evaluate((t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), bar(i).replace('000000000', '000'));
 const linkTo = (i) => encodeURIComponent(bar(i).replace('.000000000', ''));
 // each page with a full chart; the chart of the page is the svg image directly in the box of the chart
 const pageChart = (page) => page.locator('.card div > svg[role="img"]');
@@ -3297,7 +3298,7 @@ Object.assign(PAGE_CHECKS, {
     expect(await page.evaluate(() => document.activeElement === window.kept), `${slug} loses the focus with its answer`);
   },
   'a trade of an Alpaca instrument that is older than 15 minutes is grey with its weekday and time, and an old OANDA price is not': async (page) => {
-    const local = (at, format) => page.evaluate(([t, f]) => new Date(t).toLocaleString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...f }), [at, format]);
+    const local = (at, format) => page.evaluate(([t, f]) => new Date(t).toLocaleString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...f }), [at, format]);
     let at;
     const priceAt = (time) => { at = new Date(time).toISOString(); };
     const priced = () => page.route(/\/api\/v1\/instruments\/[^/]+\/price$/, (route) => route.fulfill({ json: { mid: 1328.21, prevMid: 1300, spread: 4.79, time: at } }));
@@ -3607,7 +3608,7 @@ Object.assign(PAGE_CHECKS, {
     const times = { 'xau-usd': minutesAgo(14), 'xag-usd': minutesAgo(16), 'xpt-usd': null, 'alp-gld': minutesAgo(16), 'alp-aapl': minutesAgo(14) };
     await openSplit(page, splitState(), { viewport: { width: 1440, height: 5000 }, price: (slug) => (slug === 'alp-spy' ? { status: 409, json: { error: 'closed', code: 'market_closed' } } : slug === 'alp-uso' ? { status: 502, json: { error: 'down' } }
       : slug in times ? { json: { mid: 93.02, prevMid: 93, time: times[slug] } } : {}) });
-    const local = (slug, format) => page.evaluate(([t, f]) => new Date(t).toLocaleString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...f }), [times[slug], format]);
+    const local = (slug, format) => page.evaluate(([t, f]) => new Date(t).toLocaleString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...f }), [times[slug], format]);
     const shown = await local('xag-usd', { weekday: 'short' }), traded = await local('alp-gld', { weekday: 'short' }), title = async (slug) => `Live price, ${await local(slug, { month: 'short', day: 'numeric' })}`;
     for (const [name, text, grey, tip] of [['Gold', '93.02', false, await title('xau-usd')], ['Silver', `93.02 ${shown}`, true, ''], ['Platinum', '93.02', false, 'Live price'], ['GLD', `93.02 ${traded}`, true, ''],
       ['AAPL', '93.02', false, await title('alp-aapl')], ['SPY', 'Market closed', true, ''], ['USO', '–', true, '']]) {
@@ -3709,7 +3710,7 @@ const oldData = (page) => page.getByRole('alert').filter({ hasText: 'This page s
 // the line names the first read and not the failed one, which is minutes later
 const expectOldData = async (page) => {
   await oldData(page).waitFor({ timeout: SETTLE_CAP_MS });
-  const at = await page.evaluate((t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), FIRST_READ);
+  const at = await page.evaluate((t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), FIRST_READ);
   const text = await oldData(page).innerText();
   expect(text === `This page shows data from ${at}, because the last read failed: ${READ_ERROR}`, `the line reads ${text}`);
 };
@@ -4093,6 +4094,41 @@ Object.assign(PAGE_CHECKS, {
     expect(wide === '6 columns, row table-row' && narrow === '3 columns, row block', `Missed decisions has ${wide} alone and ${narrow} beside the copilot`);
     const faults = await measureLayout(page, [{ width: 1024, height: 768 }]);
     expect(!faults.length, faults.join('; '));
+  },
+  'an unknown instrument, position, run and address show the page "not found" from the first frame in German with that language stored, else in English': async (page) => {
+    const errors = [];
+    // WebKit reports a prefetch of the menu that the next address cancels
+    page.on('pageerror', (e) => { if (!/^Fetch API cannot load .* due to access control checks/.test(String(e))) errors.push(String(e)); });
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`${m.text()} ${m.location().url}`); });
+    page.on('response', (r) => { if (r.status() >= 400) errors.push(`HTTP ${r.status()}: ${r.url()}`); });
+    // keeps the language and the title of each state of the page, so an English text before the German one is seen
+    await page.addInitScript(() => {
+      window.shown = new Set();
+      new MutationObserver(() => {
+        const title = document.querySelector('h1')?.textContent;
+        if (title) window.shown.add(`${document.documentElement.lang}: ${title}`);
+      }).observe(document, { childList: true, subtree: true, characterData: true });
+    });
+    for (const [lang, ...cases] of [
+      ['en', ['/instruments/no-such', 'Instrument not found', 'No instrument matches this address.', 'Back to the desk', '/'], ['/positions/999999', 'Position not found', 'No position matches this address.', 'Back to the desk', '/'],
+        ['/runs/999999', 'Run not found', 'No run matches this address.', 'Back to runs', '/runs'], ['/no-such-page', 'Page not found', 'No page matches this address.', 'Back to the desk', '/']],
+      ['de', ['/instruments/no-such', 'Instrument nicht gefunden', 'Kein Instrument passt zu dieser Adresse.', 'Zurück zum Desk', '/'], ['/positions/999999', 'Position nicht gefunden', 'Keine Position passt zu dieser Adresse.', 'Zurück zum Desk', '/'],
+        ['/runs/999999', 'Lauf nicht gefunden', 'Kein Lauf passt zu dieser Adresse.', 'Zurück zu den Läufen', '/runs'], ['/no-such-page', 'Seite nicht gefunden', 'Keine Seite passt zu dieser Adresse.', 'Zurück zum Desk', '/']],
+    ]) {
+      if (lang !== 'en') await page.evaluate((value) => localStorage.setItem('ms-language', value), lang);
+      for (const [path, title, text, back, to] of cases) {
+        errors.length = 0;
+        await page.goto(BASE + path, { waitUntil: 'load' });
+        await page.getByRole('heading', { name: title, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+        await page.locator('main').getByText(text, { exact: true }).waitFor();
+        const href = await page.locator('main').getByRole('link', { name: back, exact: true }).getAttribute('href');
+        const shown = await page.evaluate(() => [...window.shown]);
+        expect(href === to && shown.join() === `${lang}: ${title}`, `${path} links to ${href} and showed ${shown.join()}`);
+        // the document of an unknown address itself answers 404
+        const faults = errors.filter((e) => path !== '/no-such-page' || !e.includes('404') || !e.endsWith(path));
+        expect(!faults.length, `${path}: ${faults.join('; ')}`);
+      }
+    }
   },
   'a failed first read of the instrument page and of the position page shows the error page, and the link back shows there and after a good read': async (page) => {
     for (const [path, back, href] of [['/instruments/smoke-test', '← Desk', '/'], [targets['/positions/[id]'], '← Portfolio', '/portfolio']]) {
