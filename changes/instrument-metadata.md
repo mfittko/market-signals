@@ -1,0 +1,2 @@
+- Console: the box "Find an instrument" on the Desk also finds an instrument by other words in English and German, for example "Öl", "cable", "Rohstoffe", "OPEC" or "eurusd". The best match comes first. When the search of the api fails or takes more than 2 seconds, the Desk still searches names and symbols and says "Other words could not be searched." In the Desk "Split", Enter waits for the answer and then opens the first match (#887)
+- API: `GET /api/v1/search?q=` answers the symbols of the matching instruments, the best match first. It takes 1 to 60 characters (#887)
