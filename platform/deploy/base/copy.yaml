@@ -1,4 +1,4 @@
-# One copy: one pod with the four processes, a volume for the database, a volume for the backups and the service of the
+# One copy: one pod with the five processes, a volume for the database, a volume for the backups and the service of the
 # console. The secret and the config map are both named market-signals. README.md describes how to create them.
 apiVersion: apps/v1
 kind: Deployment
@@ -112,6 +112,15 @@ spec:
           volumeMounts:
             - {name: db, mountPath: /app/platform/.dev}
             - {name: backup, mountPath: /backup}
+        # reads health and calls a service outside the cluster, so it gets no other secret and no volume
+        - name: heartbeat
+          image: ghcr.io/mfittko/market-signals
+          args: [heartbeat]
+          env:
+            - name: MS_HEARTBEAT_URL
+              valueFrom:
+                secretKeyRef: {name: market-signals, key: MS_HEARTBEAT_URL}
+          securityContext: *drop
       volumes:
         - name: db
           persistentVolumeClaim:

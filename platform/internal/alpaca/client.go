@@ -137,6 +137,11 @@ func newClient(network http.RoundTripper) *http.Client {
 // request sends one request, with body as JSON when there is one, and returns the status and the body of the answer.
 // status is 0 without an answer. data is nil when the body is broken or above limit bytes.
 func request(ctx context.Context, key Key, network http.RoundTripper, method, path string, body []byte, limit int64) (status int, data []byte) {
+	return requestBy(ctx, newClient(network), key, method, path, body, limit)
+}
+
+// requestBy is request with a client that can have another time limit.
+func requestBy(ctx context.Context, client *http.Client, key Key, method, path string, body []byte, limit int64) (status int, data []byte) {
 	req, err := http.NewRequestWithContext(ctx, method, address+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil
@@ -147,7 +152,7 @@ func request(ctx context.Context, key Key, network http.RoundTripper, method, pa
 		req.Header.Set("Content-Type", "application/json")
 		req.GetBody = nil // without a second copy of the body, the network of Go cannot repeat an order that it began to send
 	}
-	res, err := newClient(network).Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return 0, nil
 	}
@@ -231,8 +236,16 @@ func ReadAsset(ctx context.Context, key Key, network http.RoundTripper, ticker s
 	if err := decode(key, status, data, &a); err != nil {
 		return Asset{}, err
 	}
+	if a.Ticker != ticker {
+		return Asset{}, ErrUnreachable
+	}
+	return a.checked()
+}
+
+// checked returns the asset with its name as we store it, or the reason why it cannot be added.
+func (a Asset) checked() (Asset, error) {
 	switch {
-	case a.Ticker != ticker || a.Class == "" || a.Status == "":
+	case !marketdata.AlpacaTicker.MatchString(a.Ticker) || a.Class == "" || a.Status == "":
 		return Asset{}, ErrUnreachable
 	case a.Class != "us_equity" || a.Status != "active" || a.Exchange == "OTC":
 		return Asset{}, ErrNotSupported

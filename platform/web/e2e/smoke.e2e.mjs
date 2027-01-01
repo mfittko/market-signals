@@ -4287,7 +4287,7 @@ Object.assign(PAGE_CHECKS, {
 const OTHER_WORDS = 'Other words could not be searched.';
 const heldSearch = async (page) => {
   const asked = [], state = deskState();
-  state['/desk'] = { instruments: [...DESK_ROWS, deskRow('GBP/USD', 'Pound Sterling', 'forex')] };
+  state['/desk'] = { instruments: [...DESK_ROWS, deskRow('GBP/USD', 'Pound Sterling', 'forex'), alpaca('AAPL', 'Apple Inc. Common Stock', 'stocks')] };
   await page.addInitScript(() => localStorage.setItem('ms-desk-favs', '["XAU/USD","DE30/EUR"]'));
   await page.clock.install();
   await openDesk(page, state);
@@ -4383,6 +4383,10 @@ Object.assign(PAGE_CHECKS, {
     expect(await addLink(page).count() === 0, 'the link to add a ticker shows before the answer');
     await cable.fulfill(symbolsOf('GBP/USD'));
     await s.shows(' | Pound Sterling', '1 match', 'after the answer');
+    await (await s.type('common')).fulfill(symbolsOf());
+    await s.shows(' | ', none, 'the kind of a share');
+    await (await s.type('apple')).fulfill(symbolsOf());
+    await s.shows(' | Apple Inc. Common Stock (AAPL, Alpaca, one exchange)', '1 match', 'the name of a company');
     await (await s.type('nowhere')).fulfill(symbolsOf());
     await s.shows(' | ', none, 'a word without a match');
     await addLink(page).waitFor({ timeout: SETTLE_CAP_MS });

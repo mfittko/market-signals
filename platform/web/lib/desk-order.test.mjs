@@ -89,7 +89,7 @@ test('a search covers name, symbol, category and group, with a matching start of
     // as the api stores an added stock and an added fund
     item('ALP/BRKB', {}, 'stocks', 'Berkshire Hathaway Inc. Class B (BRK.B, Alpaca, one exchange)'), item('ALP/VOO', {}, 'funds', 'Vanguard S&P 500 ETF (VOO, Alpaca, one exchange)')]);
   for (const [query, want] of [['oil', 'BCO/USD,WTICO/USD'], ['gold', 'XAU/USD,ALP/GLD'], ['us stocks', 'ALP/AAPL,ALP/BRKB,ALP/PLTR'], ['pl', 'ALP/PLTR,XPT/USD,ALP/AAPL'], ['crypto btc', 'BTC/USD'], ['nothing', ''],
-    ['aapl', 'ALP/AAPL'], ['brk.b', 'ALP/BRKB'], ['voo', 'ALP/VOO'], ['funds', 'ALP/GLD,ALP/VOO']]) {
+    ['aapl', 'ALP/AAPL'], ['brk.b', 'ALP/BRKB'], ['voo', 'ALP/VOO'], ['funds', 'ALP/GLD,ALP/VOO'], ['common', ''], ['class', '']]) {
     assert.equal(names(findItems(list, query)), want, query);
   }
   assert.deepEqual(viewsOf(list.map((i) => i.row)).slice(-2).map((v) => `${v.name}: ${names(list.filter((i) => v.has(i.row)))}`), ['Funds: ALP/GLD,ALP/VOO', 'US stocks: ALP/AAPL,ALP/BRKB,ALP/PLTR']);

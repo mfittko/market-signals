@@ -180,6 +180,35 @@ func TestThePrefixAndTheAdditionOfAStoredNameFindNothing(t *testing.T) {
 	}
 }
 
+func TestTheKindOfTheShareIsNotSearched(t *testing.T) {
+	items := append(storedItems(t),
+		Item{Symbol: "CBSH", Ticker: "CBSH", Name: "Commerce Bancshares, Inc. - Common Stock"},
+		Item{Symbol: "FCN", Ticker: "FCN", Name: "First Class Navigation Class A Ordinary Shares"},
+		Item{Symbol: "WRLD", Ticker: "WRLD", Name: "World Class"},
+		Item{Symbol: "BABA", Ticker: "BABA", Name: "Alibaba Group Holding Limited American Depositary Shares"},
+		Item{Symbol: "GOOG", Ticker: "GOOG", Name: "Alphabet Inc. Class C Capital Stock"})
+	const commodities = "XAU/USD XAG/USD XPT/USD WTICO/USD BCO/USD NATGAS/USD"
+	for text, want := range map[string]string{
+		// the typed text loses the same words, but only behind other words
+		"Apple Inc. Common Stock": "ALP/AAPL", "alphabet class c": "GOOG", "Alphabet Inc. Class C Capital Stock": "GOOG", "common stock": "", "nothing common stock": "",
+		"comm": "CBSH " + commodities, "class": "WRLD FCN", "class a": "", "stock": "ALP/AAPL ALP/BRKB", "ordinary": "", "depositary": "", "shares": "", "alibaba": "BABA",
+	} {
+		if got := symbols(Find(items, text)); got != want {
+			t.Errorf("%q finds %q, want %q", text, got, want)
+		}
+	}
+	for name, want := range map[string]string{
+		"Apple Inc. Common Stock (AAPL, Alpaca, one exchange)": "Apple Inc.", "Alphabet Inc. Class C Capital Stock": "Alphabet Inc.",
+		"Coca-Cola Company (The) Common Stock": "Coca-Cola Company (The)", "Common Stock": "Common Stock", "Class A Cars": "Class A Cars", "Bank Series Trust": "Bank Series Trust",
+		"Park Trust Common Shares of Beneficial Interest": "Park Trust", "Tea Ltd. American Depositary Shares, each representing one Class A Ordinary Share": "Tea Ltd.",
+		"Park Trust Common Shares of Beneficial Interest Units": "Park Trust Common Shares of Beneficial Interest Units",
+	} {
+		if got := (Item{Ticker: "AAPL", Name: name}).plainName(); got != want {
+			t.Errorf("%q becomes %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestTheBuiltInListCoversTheFixedInstrumentsAndUsesTheFixedValues(t *testing.T) {
 	strict := json.NewDecoder(bytes.NewReader(metadataFile))
 	strict.DisallowUnknownFields()

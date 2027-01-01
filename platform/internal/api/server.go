@@ -102,6 +102,7 @@ type Server struct {
 	// alpacaNetwork replaces the network behind the address guard of the Alpaca client in tests; nil is the real one.
 	alpacaNetwork http.RoundTripper
 	alpacaLatest  alpaca.Latest // what RunAlpaca saw last
+	alpacaNames   alpaca.Names
 	// tails holds the live route's forming bars; one cache per server, shared by every viewer.
 	tails tailCache
 	// windows holds the live route's whole windows of pairs without fresh stored bars, for the market pages and the tiles,
@@ -310,6 +311,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/alpaca", s.getAlpaca)
 	m.HandleFunc("GET /api/v1/sources", s.getSources)
 	m.HandleFunc("GET /api/v1/sources/oanda", s.getOandaSource)
+	m.HandleFunc("GET /api/v1/sources/alpaca/names", s.searchSourceNames)
 	m.HandleFunc("POST /api/v1/sources/{id}/first-instruments", s.addFirstInstruments)
 	m.HandleFunc("POST /api/v1/sources/{id}/instruments", s.addSourceInstrument)
 	m.HandleFunc("DELETE /api/v1/sources/{id}/instruments/{ticker}", s.removeSourceInstrument)
