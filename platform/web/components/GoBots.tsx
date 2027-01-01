@@ -1,10 +1,10 @@
 'use client';
 import Link from 'next/link';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { useAddressed } from '@/lib/alerts';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useAddressed, useWatchers } from '@/lib/alerts';
 import { api, noSignals, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
 import { decisionsLink, pairOf, pausesOf, rowId } from '@/lib/bots';
-import { operatorFailure, putPaidDecisions, settingsReads, useGoSave, type BotEntry, type Bots } from '@/lib/settings';
+import { operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { GRANS, SaveNote } from '@/components/MoreSettings';
 
@@ -14,6 +14,8 @@ const READ_LIMIT_MS = 4000; // as the health read of the Desk, so a hanging api 
 // Each patch carries the whole stored bot block, because the api replaces it, and changes one field of one bot.
 export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loading: boolean; reload: () => Promise<boolean>; epoch: number }) {
   const saving = useGoSave();
+  const signals = useWatchers();
+  const gateOn = useSettings().data?.settings.noTradeGateEnabled ?? true; // on while its key is not stored
   const card = useRef<HTMLDivElement>(null);
   const save = (combo: string, field: BotEntry, done: string) => saving.save(({ bot }) => ({
     bot: { ...bot, bots: { ...bot?.bots, [combo]: { ...bot?.bots?.[combo], ...field } } },
@@ -73,9 +75,10 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
         {/* above the list only after a failed first read, because a later alert here would move the rows */}
         {!pauses && unreadAlert}
         <PaidDecisions health={health} opened={paidOpened} changed={paidChanged} />
+        <div style={{ marginTop: -12, lineHeight: '44px' }}>No-trade gate: {gateOn ? 'on' : 'off'} <Link href="/settings#notifications" aria-label="Change the No-trade gate" style={{ display: 'inline-block', paddingInline: 8 }}>Change</Link></div>
       </>} fields={(combo, name, bot) => bot && <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
-        save={(field, done) => save(combo, field, done)} />} control={(combo, name, bot) => <div className="bot-control">
-          {bot && <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 24, minHeight: 24 }}>
+        save={(field, done) => save(combo, field, done)}><SignalAlerts pair={pairOf(combo)} name={name} signals={signals} card={card} /></BotFields>} control={(combo, name, bot) => <div className="bot-control">
+          {bot && <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 44, minHeight: 44, margin: -10 }}>{/* the tap area is larger than the place of the box */}
             <input type="checkbox" checked={!!bot.enabled} disabled={loading} aria-label={`${name} paper bot`}
               onChange={(e) => {
                 e.target.scrollIntoView({ block: 'nearest' }); // above the message, also in a low window
@@ -87,7 +90,13 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
         </div>}>
         {pauses && unreadAlert}
         {strategies === null && <p className="msg err" role="alert">The strategies could not be read. Reload the page to try again.</p>}
-        <SaveNote saving={saving} reload={reload} card={card} />
+        {/* one box for the messages of both saves; a failed read of the settings shows once, in a free note or below two messages, and never beside a conflict, which has its own Reload */}
+        <div className="save-notes">
+          <SaveNote saving={saving} reload={reload} card={card} ownOnly={!!signals.saving.note?.conflict} />
+          <SaveNote saving={signals.saving} reload={reload} card={card} ownOnly={!saving.note || !!saving.note.conflict} />
+          {/* it keeps no message of its own, so it shows only the read error */}
+          <SaveNote saving={{ ...saving, note: null, setNote: () => {} }} reload={reload} card={card} ownOnly={[saving.note, signals.saving.note].some((n) => !n || n.conflict)} />
+        </div>
         <AddBot loading={loading} add={(pair) => {
           const name = pair.replace('|', ' ');
           if (known.has(pair)) saving.setNote({ ok: false, text: `The ${name} paper bot exists already.` });
@@ -163,13 +172,12 @@ function AddBot({ loading, add }: { loading: boolean; add: (pair: string) => voi
       <label>Timeframe<select name="timeframe" defaultValue="M5">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>
       <button type="submit" disabled={loading || !symbols}>Add bot</button>
     </form>
-    <p className="small muted">A new bot starts switched off. Before you switch it on, choose its <Link href="/strategies">strategy</Link> and tick its pair under <Link
-      href="/settings#alerts">"Signal alerts per instrument"</Link> in the tab Alerts of Settings.</p>
+    <p className="small muted">A new bot starts switched off. Before you switch it on, choose its <Link href="/strategies">strategy</Link> and tick "Signal alerts" in its row.</p>
   </>;
 }
 
 // The strategy saves on selection. The allocation is a draft until Enter or Save, and a refused save keeps it.
-function BotFields({ name, bot, strategies, loading, save }: { name: string; bot: BotEntry; strategies?: string[] | null; loading: boolean; save: (field: BotEntry, done: string) => Promise<boolean> }) {
+function BotFields({ name, bot, strategies, loading, save, children }: { name: string; bot: BotEntry; strategies?: string[] | null; loading: boolean; save: (field: BotEntry, done: string) => Promise<boolean>; children: ReactNode }) {
   const stored = String(bot.allocationPct ?? '');
   const [draft, setDraft] = useState<string>(); // undefined shows the stored value
   const names = [...new Set([...(bot.strategyName ? [bot.strategyName] : []), ...(strategies ?? [])])];
@@ -193,7 +201,28 @@ function BotFields({ name, bot, strategies, loading, save }: { name: string; bot
           value={draft ?? stored} onChange={(e) => setDraft(e.target.value)} aria-label={`${name} allocation %`} />
       </label>
       <button type="submit" className={(draft ?? stored) === stored ? 'ghost' : undefined} disabled={loading} aria-label={`Save ${name} allocation`}>Save</button>
+      {children}
     </form>
+  );
+}
+
+// The box for the signal alerts of one pair, ticked while the pair is watched and not muted. An Alpaca instrument has
+// one only to end its watch, because its signal alerts are switched on on its own page.
+function SignalAlerts({ pair, name, signals, card }: { pair: string; name: string; signals: ReturnType<typeof useWatchers>; card: RefObject<HTMLDivElement | null> }) {
+  const [symbol, gran] = pair.split('|');
+  const watched = !!signals.watched?.has(pair), alerting = !!signals.alerting?.has(pair);
+  if (!watched && noSignals(symbol)) return null;
+  return (
+    <label className="bot-alerts">
+      {/* an empty form keeps the box out of the form of the allocation, which Enter would save */}
+      <input type="checkbox" form="" checked={alerting} disabled={signals.busy} aria-label={`Signal alerts ${name}`} aria-describedby={`${rowId(pair)}-muted`}
+        onChange={(e) => {
+          const box = e.target;
+          box.scrollIntoView({ block: 'nearest' }); // above the message, as the switch
+          void signals.toggle(symbol, gran, box.checked).then(() => { if (!box.isConnected && document.activeElement === document.body) card.current?.focus({ preventScroll: true }); });
+        }} />
+      <span>Signal alerts<span id={`${rowId(pair)}-muted`}>{watched && !alerting && 'Muted, still watched'}</span></span>
+    </label>
   );
 }
 

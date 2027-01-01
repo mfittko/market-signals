@@ -179,6 +179,7 @@ async function scenario(name, width, run, goSettings = GO_SETTINGS, device = {})
 
 const cardOf = (page) => page.getByRole('group', { name: 'Paper bots', exact: true });
 const botBox = (page, pair) => cardOf(page).getByRole('checkbox', { name: `${pair} paper bot`, exact: true });
+const signalsBox = (page, pair) => cardOf(page).getByRole('checkbox', { name: `Signal alerts ${pair}`, exact: true });
 const botRows = (page) => cardOf(page).locator('.bot-table td > a').allInnerTexts();
 const fieldOf = (page, name) => cardOf(page).getByRole('combobox', { name, exact: true });
 const gateOf = (page) => page.getByRole('group', { name: 'No-trade gate', exact: true });
@@ -257,8 +258,8 @@ await scenario('a refusal below the bot switch scrolls into view', 390, async ({
   await box.focus();
   await box.evaluate((el) => el.scrollIntoView({ block: 'end' }));
   await page.keyboard.press('Space');
-  await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per instrument" in the tab Alerts of Settings, then repeat your change.');
-  const place = () => cardOf(page).getByRole('alert').evaluate((el) => { const r = el.getBoundingClientRect(); return [r.top, r.bottom, document.querySelector('.nav').getBoundingClientRect().bottom, innerHeight]; });
+  await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5. Tick "Signal alerts" in the row of each of these bots, then repeat your change.');
+  const place = () => cardOf(page).getByRole('alert').first().evaluate((el) => { const r = el.getBoundingClientRect(); return [r.top, r.bottom, document.querySelector('.nav').getBoundingClientRect().bottom, innerHeight]; });
   const visible = async () => {
     const [top, bottom, nav, height] = await place();
     assert.ok(top >= nav && Math.floor(bottom) <= height, `the refusal at ${top} to ${bottom} is not between the navigation at ${nav} and the window end at ${height}`);
@@ -287,8 +288,8 @@ for (const width of [1280, 390]) {
     const card = cardOf(page);
     assert.match(await card.innerText(), /A bot that is off opens nothing\. Its open position keeps its stop and target\. A strategy can exclude a pair, and then the bot opens nothing there\./);
     assert.doesNotMatch(await card.innerText(), /PATCH/);
-    assert.equal(await card.getByRole('status').count(), 1, 'the status region is mounted before the save');
-    assert.equal(await card.getByRole('alert').count(), 1, 'the alert region is mounted before the save');
+    // of both saves and of a failed read of the settings
+    for (const role of ['status', 'alert']) assert.equal(await card.getByRole(role).count(), 3, `a region ${role} is not mounted before a save`);
     await box.focus();
     await page.keyboard.press('Space');
     await says(card, 'status', 'The WTICO/USD M5 paper bot is on.');
@@ -312,7 +313,7 @@ for (const width of [1280, 390]) {
     const refused = botBox(page, 'BTC/USD M5');
     await refused.focus();
     await page.keyboard.press('Space');
-    await says(card, 'alert', 'Each bot that is on needs its watched pair. Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per instrument" in the tab Alerts of Settings, then repeat your change.');
+    await says(card, 'alert', 'Each bot that is on needs its watched pair. Not watched: BTC/USD M5. Tick "Signal alerts" in the row of each of these bots, then repeat your change.');
     assert.doesNotMatch(await card.innerText(), /bot_needs_pair|BTC\/USD\|M5/);
     assert.ok(await focused(refused), 'the checkbox keeps the focus after a refusal');
     await ticked(refused, false);
@@ -387,7 +388,7 @@ await scenario('a queued bot save keeps the refusal of the save before it', 1280
   assert.equal((await stack.stored()).settings.bot.bots['XAU/USD|H1'].enabled, true);
   await accepted.click();
   await says(cardOf(page), 'status', 'Saved. The XAU/USD H1 paper bot is off.');
-  assert.equal(await cardOf(page).getByRole('alert').innerText(), '', 'a new click keeps a refusal that was visible');
+  assert.equal(await cardOf(page).getByRole('alert').first().innerText(), '', 'a new click keeps a refusal that was visible');
 });
 
 await scenario('a queued bot save keeps the note of the unconfirmed save before it', 1280, async ({ stack, open }) => {
@@ -415,7 +416,7 @@ await scenario('a queued bot save keeps the note of the unconfirmed save before 
   assert.deepEqual([bots['WTICO/USD|M5'].enabled, bots['XAU/USD|H1'].enabled], [true, true]);
   await again.click();
   await says(cardOf(page), 'status', 'Settings reloaded.');
-  assert.equal(await cardOf(page).getByRole('alert').innerText(), '', 'the note stays after Reload');
+  assert.equal(await cardOf(page).getByRole('alert').first().innerText(), '', 'the note stays after Reload');
   await ticked(lost, true);
 });
 
@@ -1188,7 +1189,7 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   await toBots(page);
   await botBox(page, 'XAU/USD H1').click();
   await botBox(page, 'BTC/USD M5').click();
-  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per instrument" in the tab Alerts of Settings, then repeat your change\. Show a hidden instrument first in the tab Providers, then reload the page\. Other pairs without a box cannot be added\.$/);
+  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick "Signal alerts" in the row of each of these bots, then repeat your change\.$/);
   const { settings } = await stack.stored();
   assert.deepEqual([settings.maxCompletionTokens, settings.noTradeGateEnabled, settings.GNEWS_MODE], [77, false, 'off']);
   assert.deepEqual(Object.values(settings.bot.bots).map((b) => b.enabled).sort(), [false, true, true]);
@@ -2291,14 +2292,14 @@ for (const width of [1280, 390]) {
     for (const w of width > 720 ? [721, 768, width] : [320, 561, 720, width]) {
       await page.setViewportSize({ width: w, height: 900 });
       // the parts that share one line, from left to right
-      const line = [...(w > 720 ? [card.getByRole('link', { name: 'SMOKE/TEST M5', exact: true }), botBox(page, 'SMOKE/TEST M5'), state, strategy] : []), allocation, button];
+      const line = [...(w > 720 ? [card.getByRole('link', { name: 'SMOKE/TEST M5', exact: true }), botBox(page, 'SMOKE/TEST M5'), state, strategy] : []), allocation, button, ...(w > 359 && w <= 720 ? [signalsBox(page, 'SMOKE/TEST M5').locator('..')] : [])];
       const boxes = await Promise.all(line.map((part) => part.boundingBox()));
       const middle = boxes[0].y + boxes[0].height / 2;
       assert.ok(boxes.every((b, i) => b.y < middle && b.y + b.height > middle && (!i || b.x >= boxes[i - 1].x + boxes[i - 1].width)), `at ${w} px the parts of a bot stand at ${JSON.stringify(boxes)}`);
       const select = await strategy.boundingBox();
       if (w > 720) assert.ok(select.width >= 80, `at ${w} px the strategy is only ${select.width} px wide`);
       // the strategy stands above that line and is as wide as it
-      else assert.ok(select.y + select.height <= boxes[0].y && Math.abs(select.x - boxes[0].x) < 1 && Math.abs(select.x + select.width - boxes[1].x - boxes[1].width) < 1, `at ${w} px the strategy stands at ${JSON.stringify(select)} and the line below it at ${JSON.stringify(boxes)}`);
+      else assert.ok(select.y + select.height <= boxes[0].y && Math.abs(select.x - boxes[0].x) < 1 && Math.abs(select.x + select.width - boxes.at(-1).x - boxes.at(-1).width) < 1, `at ${w} px the strategy stands at ${JSON.stringify(select)} and the line below it at ${JSON.stringify(boxes)}`);
     }
     // a narrow select cuts a long name, so its title holds the stored one
     const titled = (stored) => strategy.and(page.getByTitle(stored, { exact: true })).waitFor();
@@ -2396,7 +2397,7 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
     await page.reload();
     const alert = card.getByRole('alert').filter({ hasText: 'The state of the paper bots could not be read' });
     await inView(alert);
-    assert.equal(await card.getByRole('checkbox').count(), MANY.length, `the ${state} read hides switches`);
+    assert.equal(await card.getByRole('checkbox', { name: / paper bot$/ }).count(), MANY.length, `the ${state} read hides switches`);
     const tops = await Promise.all([alert, card.getByText('Paid decisions: state unknown', { exact: true }), card.getByRole('table')].map(async (part) => (await part.boundingBox()).y));
     assert.deepEqual(tops, tops.toSorted((a, b) => a - b), `the ${state} state stands below the list`);
   }
@@ -2513,7 +2514,7 @@ for (const width of [1280, 390]) {
     const page = await open();
     const card = cardOf(page);
     await shows(card, 'No bots configured.');
-    await shows(card, 'A new bot starts switched off. Before you switch it on, choose its strategy and tick its pair under "Signal alerts per instrument" in the tab Alerts of Settings.');
+    await shows(card, 'A new bot starts switched off. Before you switch it on, choose its strategy and tick "Signal alerts" in its row.');
     assert.equal(await card.getByRole('link', { name: 'strategy', exact: true }).getAttribute('href'), '/strategies');
     await ready(fieldOf(page, 'Instrument'));
     assert.deepEqual(await fieldOf(page, 'Timeframe').locator('option').allInnerTexts(), ['M1', 'M5', 'M15', 'H1']);
@@ -2540,17 +2541,100 @@ for (const width of [1280, 390]) {
     await says(card, 'status', 'Saved. The WTICO/USD M5 paper bot uses the strategy Oil breakout M5.');
     await box.click();
     await says(card, 'alert', 'Not watched: WTICO/USD M5.');
-    await pressed(page, card.getByRole('link', { name: '"Signal alerts per instrument"', exact: true }));
-    await showsArea(page, 'Alerts');
-    assert.equal(await hashOf(page), '#alerts');
-    await pairBox(page, 'WTICO/USD M5').click();
-    await ticked(pairBox(page, 'WTICO/USD M5'), true);
-    await toBots(page);
+    await signalsBox(page, 'WTICO/USD M5').click();
+    await says(card, 'status', 'Saved. Signal alerts for WTICO/USD M5 are on.');
     await box.click();
     await says(card, 'status', 'Saved. The WTICO/USD M5 paper bot is on.');
+    assert.equal(page.url(), `${BASE}/bots`);
+    assert.equal((await stack.stored()).settings.watchers, 'BTC/USD|M5, WTICO/USD|M5');
     assert.deepEqual(await entry(), { enabled: true, strategyName: 'Oil breakout M5' });
     assert.deepEqual(costs, []);
   }, { watchers: 'BTC/USD|M5' });
+}
+
+const M30_SETTINGS = {
+  ...GO_SETTINGS, watchers: `${GO_SETTINGS.watchers}, SMOKE/TEST|M30`, bot: { bots: { ...GO_SETTINGS.bot.bots, 'SMOKE/TEST|M30': { enabled: false } } },
+};
+await scenario('the box in the row of a bot mutes a pair in use and ends any other watch, also on M30', 390, async ({ stack, open }) => {
+  stack.holdPosition('XAU/USD', 'H1');
+  const page = await open();
+  const card = cardOf(page), m30 = signalsBox(page, 'SMOKE/TEST M30');
+  const lists = async () => { const { watchers, mutedPairs } = (await stack.stored()).settings; return [watchers, mutedPairs]; };
+  for (const pair of ['WTICO/USD M5', 'XAU/USD H1', 'SMOKE/TEST M30']) {
+    await ticked(signalsBox(page, pair), true);
+    await signalsBox(page, pair).click();
+    await says(card, 'status', `Saved. Signal alerts for ${pair} are off.`);
+  }
+  for (const [pair, text] of [['WTICO/USD M5', 'Muted, still watched'], ['XAU/USD H1', 'Muted, still watched'], ['SMOKE/TEST M30', '']]) {
+    await ticked(signalsBox(page, pair), false);
+    assert.equal(await signalsBox(page, pair).evaluate((el) => el.ariaDescribedByElements.map((d) => d.innerText).join()), text, pair);
+  }
+  assert.deepEqual(await lists(), [GO_SETTINGS.watchers, 'WTICO/USD|M5, XAU/USD|H1']);
+
+  const sent = patchesOf(page);
+  await signalsBox(page, 'WTICO/USD M5').press('Enter'); // this bot has a stored allocation, so its form is valid
+  await m30.click();
+  await says(card, 'status', 'Saved. Signal alerts for SMOKE/TEST M30 are on.');
+  assert.equal(sent.length, 1, 'Enter on the box saves the allocation');
+  await botBox(page, 'SMOKE/TEST M30').click();
+  await says(card, 'status', 'Saved. The SMOKE/TEST M30 paper bot is on.');
+  await page.reload();
+  for (const box of [m30, botBox(page, 'SMOKE/TEST M30')]) await ticked(box, true);
+  assert.equal((await lists())[0], M30_SETTINGS.watchers);
+
+  const gate = card.getByText(/^No-trade gate: /);
+  assert.equal(await gate.innerText(), 'No-trade gate: on Change');
+  await gate.getByRole('link').click();
+  await gateOf(page).getByRole('checkbox').click();
+  await says(gateOf(page), 'status', 'Saved.');
+  await toBots(page);
+  assert.equal(await gate.innerText(), 'No-trade gate: off Change');
+}, M30_SETTINGS);
+
+for (const [width, height] of [[390, 844], [844, 340]]) {
+  await scenario(`the messages of both saves in a bot row are readable at a height of ${height} px, and a failed read shows once`, width, async ({ stack, open, context }) => {
+    const page = await open();
+    const card = cardOf(page), name = MANY[5].replace('|', ' '), bot = botBox(page, name), box = signalsBox(page, name), notes = card.locator('.save-notes');
+    await bot.click();
+    const refused = card.getByText(/^Not saved\. Each bot that is on needs its watched pair\./), saved = card.getByText(`Saved. Signal alerts for ${name} are on.`, { exact: true });
+    await refused.waitFor();
+    // at the lower edge of the window, where the messages appear
+    await box.evaluate((el) => { el.focus({ preventScroll: true }); scrollBy(0, el.getBoundingClientRect().bottom + 4 - innerHeight); });
+    await page.keyboard.press('Space');
+    for (const part of [saved, refused, box]) await inView(part);
+    for (const control of [bot, box]) {
+      const { width: w, height: h } = await control.locator('..').boundingBox();
+      assert.ok(w >= 44 && h >= 44, `the tap area is ${w} by ${h} px`);
+    }
+    const [control, message, bubble] = await Promise.all([box, notes, page.locator('.copilot-button')].map((part) => part.boundingBox()));
+    assert.ok(control.y + control.height <= message.y, 'the message covers the box');
+    assert.ok(message.x + message.width <= bubble.x, 'the message lies below the button of the copilot');
+    // WebKit ignores the scroll margin of a number field
+    const next = MANY[9].replace('|', ' '), allocation = card.getByLabel(`${next} allocation %`, { exact: true });
+    await strategyOf(page, next).evaluate((el) => el.focus({ preventScroll: true }));
+    await allocation.evaluate((el) => scrollBy(0, el.getBoundingClientRect().bottom + 4 - innerHeight));
+    await page.keyboard.press('Tab');
+    assert.ok(await focused(allocation), 'Tab does not reach the allocation');
+    const [field, above] = await Promise.all([allocation, notes].map((part) => part.boundingBox()));
+    assert.ok(field.y + field.height <= above.y, `the field ends at ${field.y + field.height} px, below the top of the messages at ${above.y} px`);
+
+    // a conflict of the box, whose Reload fails, and then a new visit whose read fails
+    await stack.call('PATCH', '/settings', { freshBars: 7, baseRevision: (await stack.stored()).revision });
+    await box.click();
+    await says(card, 'alert', 'Another tab or client changed the settings.');
+    await context.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+    await bot.click();
+    const failed = card.getByText(/could not be read/), reload = card.getByRole('button', { name: 'Reload', exact: true });
+    await card.getByText('Not saved. store down', { exact: true }).waitFor();
+    await reload.click();
+    await shows(card, 'The settings could not be read again. Try Reload again.');
+    assert.deepEqual([await failed.count(), await reload.count()], [1, 1]);
+    await page.getByRole('link', { name: 'Runs', exact: true }).click();
+    await page.waitForURL('**/runs');
+    await toBots(page);
+    await shows(card, 'The settings could not be read: store down');
+    assert.deepEqual([await failed.count(), await reload.count()], [1, 1]);
+  }, { ...MANY_BOTS, watchers: MANY.toSpliced(5, 1).join(', ') }, { viewport: { width, height } });
 }
 
 await scenario('a pair with a bot is not added again, and a new bot changes no other one', 390, async ({ stack, open, context }) => {
@@ -3171,6 +3255,19 @@ await scenario('the table of the signal alerts holds a fund or a stock only whil
     await pairBox(page, pair).click();
     await says(watchersOf(page), 'status', `Signal alerts for ${pair} are off.`);
   }
+  assert.equal((await stack.stored()).settings.watchers, BOTS_OFF.watchers);
+  await fits(page);
+
+  await toBots(page);
+  await ticked(bot, false);
+  assert.equal(await signalsBox(page, 'ALP/SPY M5').count(), 0, 'the row of the fund offers signals');
+  stack.watch('ALP/SPY|M5');
+  await page.reload();
+  await ticked(signalsBox(page, 'ALP/SPY M5'), true);
+  await pressed(page, signalsBox(page, 'ALP/SPY M5'));
+  await says(cardOf(page), 'status', 'Signal alerts for ALP/SPY M5 are off.');
+  assert.equal(await signalsBox(page, 'ALP/SPY M5').count(), 0, 'the box stays after the end of the watch');
+  await cardOf(page).and(page.locator(':focus')).waitFor(); // the focus is not lost with the box
   assert.equal((await stack.stored()).settings.watchers, BOTS_OFF.watchers);
 }, BOTS_OFF);
 

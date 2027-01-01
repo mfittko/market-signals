@@ -146,13 +146,14 @@ You supply the rest:
 3. A model provider with its key, on the Settings page. The provider `claude-code` needs no key. Pushover keys are optional.
    From then on, the alert filter makes paid calls for the watched pairs ([provider table](../docs/job-owners.md#alerts)).
 4. The watched pairs, in the card "Signal alerts per instrument" on the Settings page, which has a box for each timeframe
-   of each instrument of OANDA, and a first strategy on the Strategies page. You switch the signal alerts of
-   an Alpaca instrument on with the box on its own page (see [Signal alerts of Alpaca](#signal-alerts-of-alpaca)).
+   of each instrument of OANDA, and a first strategy on the Strategies page. The pair of a bot has a box in step 5. You
+   switch the signal alerts of an Alpaca instrument on with the box on its own page (see
+   [Signal alerts of Alpaca](#signal-alerts-of-alpaca)).
    A new copy watches BCO/USD M5. The Desk shows only instruments with a bot or agent until you press "Show all instruments".
    The search box "Find an instrument" also finds an instrument without a bot or agent.
 5. The first bot, with "Add bot" on the page Bots, and an agent, with "Add agent for M5" in
    the card "Agents" on the page of an instrument. Both start switched off. Before you switch the bot on, choose its
-   strategy and tick its pair under "Signal alerts per instrument" in the tab Alerts of Settings.
+   strategy and tick "Signal alerts" in its row.
 6. The switch for paid bot decisions, "Switch on" beside "Paid decisions" on the page Bots. It is off by default
    and asks for the operator token.
 
@@ -503,7 +504,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
 - `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the page Bots always switches
   each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
   button "Add bot" stores a new bot that is off, and offers no Alpaca instrument. Each
-  bot links to its decisions on the Evaluation page and to its strategy. A stored key without a schema entry, such as a
+  bot links to its decisions on the Evaluation page and to its strategy. Each bot also has the box "Signal alerts" for
+  its own pair. A bot on an Alpaca instrument, which only an older store holds, has it only while the pair is watched.
+  The card shows the state of the No-trade gate with a link to its setting. A stored key without a schema entry, such as a
   `jobOwner.*` flag of an older store, is not returned and changes nothing.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill, news triage and the suggested questions goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, from the keys `OPENAI_*`, `provider`, `models` and
