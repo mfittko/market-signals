@@ -2608,6 +2608,14 @@ for (const [width, height] of [[390, 844], [844, 340]]) {
     const [control, message, bubble] = await Promise.all([box, notes, page.locator('.copilot-button')].map((part) => part.boundingBox()));
     assert.ok(control.y + control.height <= message.y, 'the message covers the box');
     assert.ok(message.x + message.width <= bubble.x, 'the message lies below the button of the copilot');
+    // WebKit ignores the scroll margin of a number field
+    const next = MANY[9].replace('|', ' '), allocation = card.getByLabel(`${next} allocation %`, { exact: true });
+    await strategyOf(page, next).evaluate((el) => el.focus({ preventScroll: true }));
+    await allocation.evaluate((el) => scrollBy(0, el.getBoundingClientRect().bottom + 4 - innerHeight));
+    await page.keyboard.press('Tab');
+    assert.ok(await focused(allocation), 'Tab does not reach the allocation');
+    const [field, above] = await Promise.all([allocation, notes].map((part) => part.boundingBox()));
+    assert.ok(field.y + field.height <= above.y, `the field ends at ${field.y + field.height} px, below the top of the messages at ${above.y} px`);
 
     // a conflict of the box, whose Reload fails, and then a new visit whose read fails
     await stack.call('PATCH', '/settings', { freshBars: 7, baseRevision: (await stack.stored()).revision });

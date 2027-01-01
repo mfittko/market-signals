@@ -300,7 +300,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .voice-strip > p { margin: 8px 10px 0; } .voice-strip > .voice-bar { border: 0; }
 /* The strip stands at the lower edge also on a short page. The rule holds without the strip too, because WebKit scrolls to the top when the display of the body changes. */
 body:has(> .page) { display: flex; flex-direction: column; min-height: 100dvh; }
-html:has(.voice-strip) { scroll-padding-bottom: 148px; } .voice-strip button { scroll-margin-block: 148px -148px; } /* the strip covers no focused item, and its own buttons are in view */
+html { scroll-padding-bottom: var(--covered, auto); } html:has(.voice-strip) { --covered: 148px; } .voice-strip button { scroll-margin-block: var(--covered) calc(-1 * var(--covered)); } /* the strip covers no focused item, and its own buttons are in view */
 @media (max-width: 359px) { .voice-strip > .voice-bar { flex-wrap: wrap; justify-content: flex-end; } .voice-strip > .voice-bar > span { flex-basis: 100%; } }
 .copilot .chat-form { margin: 0; flex-wrap: wrap; justify-content: flex-end; } .copilot .chat-form textarea { flex-basis: 400px; }
 .chat-buttons { flex: none; display: flex; gap: 8px; white-space: nowrap; } .chat-buttons:empty { display: none; } /* all buttons stand beside the field or all below it */
@@ -366,13 +366,15 @@ a:is(.bot-on, .chip), a.chips > *, label.chip { border-radius: var(--radius); } 
 .source-find { grid-template-columns: minmax(0, 200px) auto; justify-content: start; align-items: end; margin-bottom: 12px; } .source-find input, .source-funds button { scroll-margin-block: 5px; } /* at the edge of the screen the focus ring of 4 px stays in view, also when the position holds a part of a pixel */
 .source-choice { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); column-gap: 24px; margin: 0; padding: 0; } .source-choice ul { margin: 0 0 8px; padding-left: 26px; }
 .source-choice li { list-style: none; } .source-choice label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
-.save-note { scroll-margin-bottom: 72px; } .save-notes > .save-note { scroll-margin-bottom: 0; } /* the message of a save scrolls into view above the bubble */
+.save-note { scroll-margin-bottom: 72px; } /* the message of a save scrolls into view above the bubble */
 /* the message of a save stays at the lower edge of the window beside the bubble, so that a tick at the top of the list does not scroll the page */
 :is(details[open]:has(.source-choice) + div, .scroll:has(> .bot-table) ~ .save-notes) { position: sticky; bottom: 8px; scroll-margin-bottom: 0; margin-right: 36px; background: var(--surface); box-shadow: 0 8px var(--surface); }
-.source-choice input, .bot-table :is(a, button, input, select) { scroll-margin-bottom: 148px; } /* the message covers no focused control */
-@media (height > 500px) { .bot-table :is(a, button, input, select) { scroll-margin-bottom: 210px; } } /* two messages on a phone */
-.scroll:has(~ .save-notes button) .bot-table :is(a, button, input, select) { scroll-margin-bottom: 218px; } /* two messages and the error of a failed read with its Reload */
-@media (width < 600px) and (height > 500px) { .scroll:has(~ .save-notes button) .bot-table :is(a, button, input, select) { scroll-margin-bottom: 404px; } } /* and the row of the allocation, because WebKit ignores the margin of a number field */
+.source-choice input { scroll-margin-bottom: 148px; } /* the message covers no focused control */
+/* two messages on the page Bots, or also the error of a failed read with its Reload; WebKit ignores the margin of a number field, which ends 10 px beyond the padding */
+html:has(.save-notes) { --covered: 148px; } html:has(.save-notes button) { --covered: 228px; }
+@media (height > 500px) { html:has(.save-notes) { --covered: 228px; } html:has(.save-notes button) { --covered: 348px; } } /* the texts wrap most at 320 px */
+@media (max-width: 559px) { html:has(.save-notes) { scroll-padding-top: 60px; } }
+.scroll ~ .save-notes :is(.save-note, button) { scroll-margin-block: 100dvh -70px; } /* a message in view scrolls nothing, and one above the window comes back */
 .bot-control strong { display: inline-block; margin-right: -24px; white-space: nowrap; } /* one line that does not widen the column at 320 px */
 /* a label and its unit share one line above the field */
 .settings-page .filter-form label { display: block; } .settings-page .filter-form label > :is(input, select) { display: block; width: 100%; margin-top: 3px; }
