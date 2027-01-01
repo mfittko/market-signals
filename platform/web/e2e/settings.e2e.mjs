@@ -1412,7 +1412,7 @@ await scenario('a stored mute list that is no string mutes nothing and can be re
 
 await scenario('the bot switch saves and a needed pair is muted', 1280, async ({ stack, open }) => {
   const page = await open('/settings#alerts');
-  await ready(pairBox(page, 'WTICO/USD M5'));
+  await ready(pairBox(page, 'SMOKE/TEST M5')); // not watched, so no late row of the list moves the table under a click
   await pairBox(page, 'WTICO/USD M5').click();
   await says(watchersOf(page), 'status', 'Signal alerts for WTICO/USD M5 are off.');
   stack.holdPosition('XAU/USD', 'H1');
@@ -1432,7 +1432,7 @@ await scenario('the pair of a flat bot is muted, and a pair that nothing needs i
   // the first settings remove the default pair, and an enabled flat bot would refuse that
   await stack.call('PATCH', '/settings', { bot: { enabled: true }, baseRevision: (await stack.stored()).revision });
   const page = await open('/settings#alerts');
-  await ready(pairBox(page, 'WTICO/USD M5'));
+  await ready(pairBox(page, 'SMOKE/TEST M5')); // as above
   await pairBox(page, 'WTICO/USD M5').click();
   await says(watchersOf(page), 'status', 'Signal alerts for WTICO/USD M5 are off.');
   const lists = async () => { const { settings } = await stack.stored(); return [settings.watchers, settings.mutedPairs]; };
@@ -1442,7 +1442,7 @@ await scenario('the pair of a flat bot is muted, and a pair that nothing needs i
   await stack.call('PATCH', '/settings', { bot: { enabled: false }, mutedPairs: 'BTC/USD|H1', baseRevision: (await stack.stored()).revision });
   await page.reload();
   const gold = pairBox(page, 'XAU/USD H1');
-  await ready(gold);
+  await ready(pairBox(page, 'SMOKE/TEST M5'));
   let release;
   const held = new Promise((done) => { release = done; });
   let patches = 0;
@@ -2370,6 +2370,16 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
   await says(pausedBot(page, order[0]), 'status', 'Resumed.');
   assert.deepEqual(await botRows(page), order, 'a row moved after Resume');
 
+  // on a phone that is held sideways, the first switch stands where the message appears
+  await page.setViewportSize({ width: 844, height: 340 });
+  await page.reload();
+  const first = card.getByRole('checkbox').first(), note = card.getByRole('status').filter({ hasText: 'Saved.' });
+  await first.click();
+  await note.waitFor();
+  await inView(note);
+  assert.ok((await first.boundingBox()).y + 16 < (await note.boundingBox()).y, 'the message covers the switch');
+  await page.setViewportSize({ width: 390, height: 844 });
+
   for (const [state, next] of [['failed', (route) => route.fulfill({ status: 500, json: { error: 'store down' } })], ['hanging', () => {}]]) {
     answer = next;
     await page.reload();
@@ -2387,7 +2397,7 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     for (const [shown, label] of [['M5', 'H1'], ['M5', 'M15'], ['H1', 'H1']]) {
       const page = await open(`/instruments/smoke-test?granularity=${shown}`);
       await page.setViewportSize({ width, height });
-      await page.locator('.top').getByRole('link', { name: `Bot on · ${label}`, exact: true }).click();
+      await page.locator('.top').getByRole('link', { name: `Bot on · ${label}`, exact: true }).click({ position: { x: 20, y: -9 } }); // the tap area is higher than the label
       await page.waitForURL(`${BASE}/bots#smoke-test-${label.toLowerCase()}`);
       await ready(fieldOf(page, 'Instrument')); // the late parts of the card
       await delay(500);

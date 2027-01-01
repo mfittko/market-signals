@@ -76,7 +76,10 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
         return <div className="bot-control">
           {bot && <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 24, minHeight: 24 }}>
             <input type="checkbox" checked={!!bot.enabled} disabled={loading} aria-label={`${name} paper bot`}
-              onChange={(e) => void save(combo, { enabled: e.target.checked }, `Saved. The ${name} paper bot is ${e.target.checked ? 'on' : 'off'}.`)} />
+              onChange={(e) => {
+                e.target.scrollIntoView({ block: 'nearest' }); // above the message, also in a low window
+                void save(combo, { enabled: e.target.checked }, `Saved. The ${name} paper bot is ${e.target.checked ? 'on' : 'off'}.`);
+              }} />
           </label>}
           {pauses?.has(pair) ? <PausedBot name={name} off={isOff(bot)} pause={pauses.get(pair)} unread={!!unread} readAgain={readAgain}
             ended={() => setPauses((old) => new Map(old).set(pair, null))} /> : unread && <div className="small"><strong>State unknown</strong></div>}
