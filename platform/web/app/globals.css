@@ -286,9 +286,11 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 @container page (max-width: 899px) { /* a finger needs 44 px */
   .wall .fav { top: 0; right: 0; width: 44px; height: 44px; } .wall .split-name { padding-right: 32px; } .desk-page .wall .attention { padding-block: 13px; }
 }
-@container page (max-width: 1179px) { .split-title h2 { display: none; } /* beside the counter the search has a short hint and gives its room to the category */
-  .split-title:has(> .ghost) { column-gap: 10px; } .split-title:has(> .ghost) > .category { flex: 2 1 136px; max-width: 180px; } .split-title:has(> .ghost) > .find { flex: 1 1 56px; } .split-title > .ghost { padding-inline: 8px; }
+@container page (max-width: 1179px) { .split-title h2 { display: none; } .split-title { column-gap: 10px; } /* beside the counter the search has a short hint and gives its room to the category */
+  .split-title:has(> .ghost) > .category { flex: 9 1 120px; max-width: 180px; } .split-title:has(> .ghost) > .find { flex: 1 1 48px; } .split-title > .ghost { padding-inline: 8px; }
 }
+/* WebKit on Linux draws wider selects, so the narrowest head in one row hides the word "View" */
+@container page (min-width: 700px) and (max-width: 799px) { .view-select span { display: none; } }
 @container page (max-width: 1099px) { .split-title .seg, .bars-note { display: none; } } @container page (min-width: 1100px) { .view-select { display: none; } }
 @container page (min-width: 700px) { .rows a:has(.split-facts:empty) .split-name { grid-row: 1 / -1; align-self: center; } }
 @container page (max-width: 699px) {

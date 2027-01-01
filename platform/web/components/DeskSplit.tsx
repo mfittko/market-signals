@@ -160,7 +160,7 @@ export function DeskSplit(d: Props) {
         {display.bars > 0 && d.candles(`${display.bars} bars, ${spanText(d.gran, display.bars)}`)}
         {/* the width of the page shows one of the two forms */}
         <div className="seg" role="group" aria-label="View">{DISPLAYS.map((v) => <button key={v.id} type="button" aria-pressed={v === display} onClick={() => show(v.id)}>{v.name}</button>)}</div>
-        <label className="small muted view-select">View <select value={display.id} onChange={(e) => show(e.target.value)}>{DISPLAYS.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
+        <label className="small muted view-select"><span>View </span><select aria-label="View" value={display.id} onChange={(e) => show(e.target.value)}>{DISPLAYS.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
         <label className="switch"><input type="checkbox" data-copilot="Only with a bot or agent" checked={mine} onChange={(e) => only(e.target.checked)} /> Mine</label></div>
       <p className="split-notice" role="status">{notice}</p>
       {d.foundLine(list.length)}

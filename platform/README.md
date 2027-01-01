@@ -452,7 +452,8 @@ arrange its parts:
 
 - "Rows" shows first. The browser keeps the view as `ms-desk-view`, apart from `ms-desk-size` of "Standard". An unknown value
   and blocked storage also give "Rows".
-- From 1100 px of page width the views are buttons, and below it a select with the label "View".
+- From 1100 px of page width the views are buttons, and below it a select with the label "View". From 700 to 799 px the
+  label is hidden and stays the name for screen readers.
 - "Candles" holds for "Standard" and "Split" (`ms-desk-gran`). In "Rows" and both tile views, a click and Enter in the search
   open the instrument in this timeframe. "Slim" has no "Candles", and its links name no timeframe. The timeframe of a paused
   bot comes first.
