@@ -26,7 +26,7 @@ const refusing = async () => {
   await once(server, 'close');
   return `http://127.0.0.1:${port}`;
 };
-const healthStub =(t, body, status = 200) => serve(t, (req, res) => res.writeHead(status).end(JSON.stringify(body)));
+const healthStub = (t, body, status = 200) => serve(t, (req, res) => res.writeHead(status).end(JSON.stringify(body)));
 
 // Each call takes the next answer; the last one repeats.
 const receiver = async (t, answers = [(res) => res.end()]) => {
