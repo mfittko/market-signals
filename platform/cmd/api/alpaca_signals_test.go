@@ -41,17 +41,18 @@ func addAlpaca(t *testing.T, d *sql.DB, ticker, kind string) {
 	}
 }
 
-// twoFlips are bars of five minutes. The bar that ends at start is a buy flip, and the next one is a sell flip.
-func twoFlips(start time.Time) (out []marketdata.Candle) {
+// twoFlips are bars of five minutes. The bar that ends at start is a buy flip, and the last one is a sell flip. Between them
+// are as many bars without a move as flat says.
+func twoFlips(start time.Time, flat int) (out []marketdata.Candle) {
 	price := 1000.0
-	for i := -500; i <= 0; i++ {
+	for i := -500; i <= flat; i++ {
 		open := price
-		switch i {
-		case -1:
+		switch {
+		case i == -1:
 			price += 5
-		case 0:
+		case i == flat:
 			price -= 20
-		default:
+		case i < 0:
 			price -= 0.25
 		}
 		out = append(out, marketdata.Candle{Time: start.Add(time.Duration(i) * 5 * time.Minute), Open: open, High: max(open, price) + 0.125,
@@ -62,25 +63,21 @@ func twoFlips(start time.Time) (out []marketdata.Candle) {
 
 // Each answer of the filter takes almost the 90 seconds of its limit, so the flips of 20 stocks fill each cycle. The message
 // and the bot step of oanda come at the same time as without these stocks. With a stop, the last cycle ran 20 minutes before
-// the start, and the buy flips belong to a bucket that the program catches up on.
+// the start, and the buy flips belong to a bucket that the program catches up on. The sell flips belong to the second cycle.
 func TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda(t *testing.T) {
 	const slow = 89 * time.Second
-	regular, afterStop := []string{"3m19s 1", "8m19s 2"}, []string{"4m19s 2"}
+	regular, afterStop := []string{"3m19s 1", "8m19s 2"}, []string{"2m50s 1", "8m19s 2"}
 	for _, c := range []struct {
 		stocks   int
 		stop     bool
-		run      time.Duration // ends after the limit of the last cycle that counts and before the next one
 		want     []string
 		messages int // the least number of messages of the stocks
-	}{
-		{0, false, 11*time.Minute + 40*time.Second, regular, 0}, {20, false, 11*time.Minute + 40*time.Second, regular, 4},
-		{0, true, 6*time.Minute + 40*time.Second, afterStop, 0}, {20, true, 6*time.Minute + 40*time.Second, afterStop, 1},
-	} {
+	}{{0, false, regular, 0}, {20, false, regular, 4}, {0, true, afterStop, 0}, {20, true, afterStop, 4}} {
 		synctest.Test(t, func(t *testing.T) {
 			d, start, log := testutil.DB(t), time.Now(), slog.New(slog.DiscardHandler)
-			stocks, flips := c.stocks, start
+			stocks, flips, flat := c.stocks, start, 0
 			if c.stop {
-				flips = start.Add(-5 * time.Minute)
+				flips, flat = start.Add(-5*time.Minute), 1
 				if _, err := d.Exec(`INSERT INTO cycle_cursor (granularity, minutes, bucket, started_at, finished_at, outcome) VALUES ('M5', 5, ?, ?, ?, 'ok')`,
 					scheduler.Bucket(start, 5)-4, db.TS(start.Add(-19*time.Minute)), db.TS(start.Add(-18*time.Minute))); err != nil {
 					t.Fatal(err)
@@ -97,7 +94,7 @@ func TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, pair := range watchers {
-				if _, err := marketdata.Upsert(t.Context(), d, strings.TrimSuffix(pair, "|M5"), "M5", twoFlips(flips)); err != nil {
+				if _, err := marketdata.Upsert(t.Context(), d, strings.TrimSuffix(pair, "|M5"), "M5", twoFlips(flips, flat)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -133,11 +130,12 @@ func TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda(t *testing.T) {
 				defer close(done)
 				(&scheduler.Runner{DB: d, Hooks: hooks, Log: log}).Run(ctx)
 			}()
-			time.Sleep(c.run)
+			time.Sleep(11*time.Minute + 40*time.Second) // the second cycle has ended, and the third one starts at 11m50s
 			cancel()
 			<-done
 			// the cycles start at 1m50s and 6m50s, and the flip of oanda itself needs one answer. After a stop, the older buckets
-			// run from 50s on, where the buy flip of oanda needs one answer, so the current bucket starts at 2m50s
+			// run from 50s on, where the buy flip of oanda needs one answer, so the current bucket starts at 2m50s. It has no new
+			// flip of oanda, and the stocks must end in time for the cycle at 6m50s
 			if !slices.Equal(got, c.want) {
 				t.Errorf("beside %d stocks, after a stop %v: bot steps and messages %q, want %q", stocks, c.stop, got, c.want)
 			}
@@ -154,7 +152,7 @@ func TestFailedFilterCallsOfAlpacaLeaveTheFilterOfOandaOpen(t *testing.T) {
 	start := flipStart.Add(500 * 5 * time.Minute) // the newest flip of the rig ends here
 	for _, ticker := range []string{"TA", "TB", "TC", "TD", "TE"} {
 		addAlpaca(t, r.d, ticker, "stock")
-		if _, err := marketdata.Upsert(t.Context(), r.d, "ALP/"+ticker, "M5", twoFlips(start)); err != nil {
+		if _, err := marketdata.Upsert(t.Context(), r.d, "ALP/"+ticker, "M5", twoFlips(start, 0)); err != nil {
 			t.Fatal(err)
 		}
 		watchers += ",ALP/" + ticker + "|M5"

@@ -1750,8 +1750,9 @@ A store that already holds more than 20 pairs, or a pair of a missing instrument
 `market_without_signals`: name the pairs of this bot in `bot.watchers` or switch it off first.
 
 - OANDA comes first. The `alpaca_flips` hook is the last step of a [cycle](#cycle-runner), so a slow filter delays no message and
-  no bot of OANDA. It asks the filter through breakers of its own, so its failed calls leave the filter of OANDA open. The
-  flips that do not fit into the deadline of the cycle wait for the next one. A flip that is too old then is not stored.
+  no bot of OANDA. It also ends before the next cycle of OANDA can start, even when its own cycle started late. It asks
+  the filter through breakers of its own, so its failed calls leave the filter of OANDA open. The flips that do not fit
+  into this time wait for the next cycle. A flip that is too old then is not stored.
 - After a stop or a long cycle, the cycle runner catches up on the older buckets. The `alpaca_flips` hook skips them, because
   the current bucket of OANDA waits for them. The current bucket then handles only the last flip of a pair, and only while
   it is fresh. An older flip, an earlier one of two flips, and a flip of the last bar of a session whose bucket ended

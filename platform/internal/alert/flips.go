@@ -54,8 +54,13 @@ func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 	return flipHook("flips", scheduler.Watched, d, log, n)
 }
 
+// alpacaEnd is the end of AlpacaFlipHook after the in-phase minute of the next bucket. The next cycle can start 14 s later,
+// which leaves time for the last write. A regular cycle passes its own deadline 1 s earlier, so health still reports that.
+const alpacaEnd = 36 * time.Second
+
 // AlpacaFlipHook is FlipHook for the watched pairs of Alpaca, which have no volume impulse. It returns at once for a
 // catch-up bucket, whose end is not after the tick time of the cycle, because the current bucket of oanda waits for it.
+// In a cycle with a deadline it also ends before the next cycle can start, however late its own cycle started.
 func AlpacaFlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 	h := flipHook("alpaca_flips", scheduler.WatchedAlpaca, d, log, n)
 	run := h.Run
@@ -63,6 +68,17 @@ func AlpacaFlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 		if !c.End.After(c.At) {
 			log.Info("alpaca_flips skips a catch-up bucket", "granularity", c.Granularity, "bucket", c.Bucket)
 			return nil
+		}
+		_, limited := ctx.Deadline()
+		if next, ok := scheduler.InPhase(c.Bucket+1, c.Minutes); ok && limited {
+			end := next.Add(alpacaEnd)
+			if !end.After(time.Now()) {
+				log.Info("alpaca_flips has no time left before the next cycle", "granularity", c.Granularity, "bucket", c.Bucket)
+				return nil
+			}
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, end)
+			defer cancel()
 		}
 		return run(ctx, c)
 	}
