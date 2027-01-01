@@ -42,7 +42,7 @@ type Notify struct {
 	Location *time.Location
 }
 
-// FlipHook records fresh flips and volume impulses of watched pairs. It reads
+// FlipHook records fresh flips and volume impulses of the watched pairs of oanda. It reads
 // candles from the store only, so a pair whose last closed bar is not stored yet waits for a later cycle. Skips
 // are logged and return nil. After a store or judge error of one pair the later pairs still run, and the hook returns
 // the joined errors with their pair names. An ended context starts no further pair.
@@ -51,7 +51,16 @@ type Notify struct {
 // With n, n.Judge decides each new tradeable flip outside the write lock, and one transaction writes the flip,
 // its snapshot, the impulse and the delivery rows of both events, so nothing is pending before the verdict.
 func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
-	return scheduler.Hook{Name: "flips", Run: func(ctx context.Context, c scheduler.Cycle) error {
+	return flipHook("flips", scheduler.Watched, d, log, n)
+}
+
+// AlpacaFlipHook is FlipHook for the watched pairs of Alpaca, which have no volume impulse.
+func AlpacaFlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
+	return flipHook("alpaca_flips", scheduler.WatchedAlpaca, d, log, n)
+}
+
+func flipHook(name string, watched func(vals map[string]any, gran string) []string, d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
+	return scheduler.Hook{Name: name, Run: func(ctx context.Context, c scheduler.Cycle) error {
 		if n != nil && (n.Judge == nil || n.Location == nil) {
 			return errors.New("flip hook notify needs a judge and a location")
 		}
@@ -66,7 +75,7 @@ func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 		}
 		fresh := FreshBars(snap.Values)
 		var errs []error
-		for _, inst := range scheduler.Watched(snap.Values, c.Granularity) {
+		for _, inst := range watched(snap.Values, c.Granularity) {
 			if err := ctx.Err(); err != nil {
 				errs = append(errs, fmt.Errorf("%s|%s: %w", inst, c.Granularity, err))
 				break
@@ -150,6 +159,8 @@ func recordPass(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, ins
 	var c *flipCandidate
 	inserted := false
 	err := db.Write(ctx, d, func(tx *sql.Tx) error {
+		// The removal of an instrument deletes its bars with it, so one that went away during the judge has no window here
+		// and gets no row.
 		values, cs, err := closedWindow(ctx, tx, log, inst, gran, bar, start)
 		if err != nil || cs == nil {
 			return err
@@ -181,6 +192,9 @@ func recordPass(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, ins
 				return err
 			}
 			inserted = true
+		}
+		if settings.NoSignals(inst) {
+			return nil // the volume of one exchange does not describe the market, and each opening would be an impulse
 		}
 		if n == nil {
 			return recordMutedImpulse(ctx, tx, inst, gran, values, cs)
@@ -255,7 +269,8 @@ func WindowFlips(cs []marketdata.Candle, fresh int) ([]indicator.Flip, bool, err
 	return flips, n > 0 && len(cs)-1-flips[n-1].Index <= fresh, nil
 }
 
-// freshFlip returns the last flip of a full window when it is at most fresh bars old, or nil.
+// freshFlip returns the last flip of a full window when it is at most fresh bars old, or nil. The bars of an instrument with
+// sessions have gaps, so its flip must also be that new in time: a flip of the last session is no news in the next one.
 func freshFlip(ctx context.Context, tx *sql.Tx, inst, gran string, bar time.Duration, fresh int, values map[string]any, cs []marketdata.Candle) (*flipCandidate, error) {
 	flips, ok, err := WindowFlips(cs, fresh)
 	if err != nil || !ok {
@@ -263,6 +278,9 @@ func freshFlip(ctx context.Context, tx *sql.Tx, inst, gran string, bar time.Dura
 	}
 	c := &flipCandidate{f: flips[len(flips)-1], winRate: indicator.WinRate(flips)}
 	c.at = cs[c.f.Index].Time
+	if settings.NoSignals(inst) && cs[len(cs)-1].Time.Sub(c.at) > time.Duration(fresh)*bar {
+		return nil, nil
+	}
 	through := cs
 	if c.f.Index != len(cs)-1 {
 		if through, err = marketdata.Through(ctx, tx, inst, gran, c.at, marketdata.SignalWindow); err != nil {

@@ -87,11 +87,24 @@ func (s *Server) recheck(w http.ResponseWriter, r *http.Request) {
 	}
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	err = db.Write(ctx, d, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO rechecks (source_key, instrument, granularity, signal_time, at, verdict, reason, prompt_version)
+		// the signal goes away with its instrument, which the operator can remove while the model answers
+		var stored bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (`+q+` AND time = $3)`, b.Instrument, b.Granularity, db.TS(flip.Time)).Scan(&stored)
+		if err == nil && !stored {
+			err = sql.ErrNoRows
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO rechecks (source_key, instrument, granularity, signal_time, at, verdict, reason, prompt_version)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, "go:recheck:"+rand.Text(), b.Instrument, b.Granularity, db.TS(flip.Time), db.TS(at),
 			v.Verdict, v.StoredReason(), v.PromptVersion)
 		return err
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "the signal was removed with its instrument"})
+		return
+	}
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -136,6 +149,7 @@ func (s *Server) recheckInput(r *http.Request, flip alert.Signal, zone *time.Loc
 	if err != nil {
 		return in, err
 	}
-	in.System, in.PromptVersion = gates["recheck"].Prompt, gates["recheck"].PromptVersion
-	return in, nil
+	note, err := kindNote(ctx, d, flip.Instrument)
+	in.System, in.PromptVersion = gates["recheck"].Prompt+note, gates["recheck"].PromptVersion
+	return in, err
 }

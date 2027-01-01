@@ -271,7 +271,7 @@ func TestCycleHooksRunTheWatchAfterTheFlipsAndBeforeTheBot(t *testing.T) {
 	for _, h := range cycleHooks(queue.NewDB(nil), runtime.NewGateway(nil, nil), nil, "", time.UTC, slog.Default()) {
 		names = append(names, h.Name)
 	}
-	if !slices.Equal(names, []string{"rules", "flips", "watch", "bot"}) {
+	if !slices.Equal(names, []string{"rules", "flips", "watch", "bot", "alpaca_flips"}) {
 		t.Fatalf("cycle hooks %q", names)
 	}
 	// the api runs in platform/ and this test in platform/cmd/api

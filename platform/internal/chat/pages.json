@@ -9,7 +9,7 @@
   {
     "name": "instrument",
     "title": "Instrument",
-    "shows": "Chart of one instrument in one timeframe with signals, paper trades, follow-through watches, news, prediction and agents. The operator starts agent checks here.",
+    "shows": "Chart of one instrument in one timeframe with signals, paper trades, follow-through watches, news, prediction and agents. The operator starts agent checks and switches signal alerts here.",
     "id": "the instrument with an optional timeframe, as XAG/USD or XAG/USD M5",
     "actions": ["draft_alert_rule", "save_memory", "start_check"]
   },

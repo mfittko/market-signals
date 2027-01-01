@@ -409,6 +409,25 @@ func TestTheMessagesOfAPairChangeOnlyTheMutedPairs(t *testing.T) {
 	}
 }
 
+// A store can hold more pairs of Alpaca than the limit. The card of one of them adds none, so it works.
+func TestACardWorksAboveTheLimitOfAlpacaPairs(t *testing.T) {
+	b, watchers := newBotChat(t), "WTICO/USD|M5"
+	for i := range 21 {
+		watchers += fmt.Sprintf(",ALP/T%d|M5", i)
+	}
+	testutil.StoreSettings(t, b.st.DB, map[string]any{"watchers": watchers})
+	_, click := b.chat.card(switchPair("switch_pair_messages", "ALP/T20 M5", false))
+	b.clicked(click)
+	if got := b.values(); got["mutedPairs"] != "ALP/T20|M5" || got["watchers"] != watchers {
+		t.Errorf("stored %v", got)
+	}
+	for _, err := range []error{settings.AlpacaPairLimit, settings.AlpacaTimeframe} {
+		if !refusedWrite(err) {
+			t.Errorf("a card shows no text for %q", err)
+		}
+	}
+}
+
 func TestAMessageCardDoesNothingWhenAnotherTabMutedThePair(t *testing.T) {
 	b := newBotChat(t)
 	_, click := b.chat.card(switchPair("switch_pair_messages", "WTICO/USD M5", false))

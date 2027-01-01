@@ -32,12 +32,13 @@ const num = (v: string) => (v.trim() === '' ? null : Number(v));
 // A ticked box is a watched pair that is not muted. The count in the title includes the muted pairs.
 export function WatchersCard({ reload }: { reload: Reload }) {
   const [symbols, setSymbols] = useState<string[]>([]);
-  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol).filter((s) => !noSignals(s)))).catch(() => {}); }, []);
+  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol))).catch(() => {}); }, []);
   const { watched: got, alerting, toggle, busy, saving } = useWatchers();
   const card = useRef<HTMLDivElement>(null);
   const rows = useRef(new Set<string>()); // a row stays after its last box is cleared, so that box keeps the focus
   const watched = got ?? new Set<string>();
-  for (const sym of [...symbols, ...[...watched].map((c) => c.split('|')[0])]) rows.current.add(sym);
+  // an Alpaca instrument has a row only while it is watched, so the table stays short
+  for (const sym of [...symbols.filter((s) => !noSignals(s)), ...[...watched].map((c) => c.split('|')[0])]) rows.current.add(sym);
   const all = [...rows.current].sort();
   return (
     <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per instrument"><Card title={`Signal alerts per instrument (${watched.size} watched)`}>
@@ -46,12 +47,13 @@ export function WatchersCard({ reload }: { reload: Reload }) {
         <thead><tr><th>Instrument</th>{GRANS.map((g) => <th key={g}>{g}</th>)}</tr></thead>
         <tbody>{all.map((sym) => (
           <tr key={sym}><td>{sym}</td>{GRANS.map((g) => (
-            <td key={g} style={{ padding: 0 }}><label style={{ display: 'grid', placeItems: 'center start', minWidth: 40, minHeight: 40, paddingInline: 8 }}>
+            <td key={g} style={{ padding: 0 }}>{!(g === 'H1' && noSignals(sym)) && <label style={{ display: 'grid', placeItems: 'center start', minWidth: 40, minHeight: 40, paddingInline: 8 }}>
               <input type="checkbox" checked={alerting?.has(`${sym}|${g}`) ?? false} disabled={!got || busy} onChange={(e) => void toggle(sym, g, e.target.checked)} aria-label={`${sym} ${g} alerts`} />
-            </label></td>
+            </label>}</td>
           ))}</tr>
         ))}</tbody>
       </table></div>
+      {symbols.some(noSignals) && <p className="small muted">Find an Alpaca instrument on the Desk and switch its signal alerts on on its page.</p>}
       <SaveNote saving={saving} reload={reload} card={card} />
     </Card></div>
   );

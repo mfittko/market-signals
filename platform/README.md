@@ -319,7 +319,10 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | A slow new source never delays the next sweep of `oanda`, and each of its pairs gets its turn | `marketdata/keeper_session_test.go` `TestSlowNewSourcesNeverHoldUpOanda` |
 | A split stores no bar on the new price basis and closes no position, also after a restart; a real jump reaches the stop after its session | `cmd/api/main_test.go` `TestOnlyARealJumpReachesTheStopOfAPosition`, `marketdata/keeper_session_test.go` `TestASplitStoresNoBarOnTheNewBasis` |
 | The removal of an instrument closes its open position once, deletes its bars and signals together or not at all, and a running sweep brings nothing back | `api/remove_test.go`, `marketdata/candles_test.go` `TestABarOfANewSourceNeedsItsInstrument` |
-| No bot, prediction, agent run, flip message or filter call starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundCausesNothingBesideItsBars`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot` |
+| No bot, prediction or agent run starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundStartsNoStepOfOanda`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAnInstrumentOfAlpacaGetsNoBotAndIsNoDefaultPair` |
+| 20 Alpaca flips with a slow model delay no message and no bot of OANDA, in this cycle and in the next one | `cmd/api/alpaca_signals_test.go` `TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda` |
+| At most 20 Alpaca pairs are watched, also when two requests come at once | `api/sources_test.go` `TestTheSettingsRouteLimitsTheWatchedPairsOfAlpaca` |
+| A flip of the last bar of a session gives one message after the close and none in the next session | `alert/alpaca_flips_test.go` `TestAFlipOfTheLastBarOfASessionIsNoNewsInTheNextOne` |
 | A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
 | A stored Alpaca order is placed once, also after a crash at any point, a late arrival or a restore | `alpaca/send_test.go` `TestACrashNeverDoublesOrLosesTheOrder`, `TestAnOrderThatArrivesLateIsNotDoubled`, `TestOneAccountGetsOneTestOrder` |
 | No Alpaca order leaves during a stop or a difference, after an incomplete round, for another or a blocked account, after a disconnect or after its last time | `alpaca/send_test.go` `TestAnOrderWaitsForEachCondition`, `TestAChangeDirectlyBeforeTheOrderStopsIt`, `TestNoOrderLeavesWhileTheDifferenceChanges`, `TestNoOrderLeavesForAnotherAccount`, `TestAnOrderDoesNotLeaveAfterItsLastTime` |
@@ -472,9 +475,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled `bot.bots` entry whose
   pair is not in the watcher list, and a write that removes the watched pair of an open Go paper position or of an
   enabled flat bot (`bot.enabled` without `bot.bots`).
-  For an instrument of a [price source](#price-sources) other than `oanda`, the program stores bars only for a pair that is
-  already watched. A new watched pair, a new default instrument or a bot on such an instrument is refused with `409` and
-  `market_without_signals`.
+  For an instrument of a [price source](#price-sources) other than `oanda`, a new default instrument and a bot are refused
+  with `409` and `market_without_signals`. [Signal alerts of Alpaca](#signal-alerts-of-alpaca) has the rules for its watched
+  pairs.
   [Write preconditions](docs/write-preconditions.md) holds the exact rule.
   Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
@@ -1414,21 +1417,21 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
   as well.
 - The keeper serves the pairs of `oanda` first and then the watched pairs of the new sources. A pair of a new source that
   nobody watches gets no request, also when it has stored bars. When it is watched again, the keeper loads the bars since then.
-  No prediction, flip message or filter call starts on such a pair.
 - All new sources together get at most 30 s per sweep. After a slow part of `oanda` they get less, so their time ends 5 s
   before the next sweep is due. A request starts only while 10 s of this time are left. The other pairs wait for the next
   sweep, which starts with the pair that has waited longest. A pair that waits keeps its last
   fault in health, and each sweep judges by its newest stored bar whether it is stale.
-- `settings.NoSignals` names the instruments of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
-  new default pair and a bot on them with `settings.ErrNoSignals`. This covers the settings routes and the cards of the
-  copilot, and the pages Bots and Settings show the text. The instrument page offers no signal alerts, no agent and no prediction there,
-  and says so. The Settings page lists such an instrument in the table of signal alerts only while a pair of it is stored.
-  `noSignals` in `web/lib/api.ts` holds the same prefixes. A pair or a bot that an older store still holds
-  starts no cycle, and it can be removed or switched off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
-  while an older store still watches such an instrument. The api adds no agent there and starts no run, also for a demo snapshot
+- `settings.NoSignals` names the instruments of the new sources by their prefix. `settings.WriteTx` refuses a new default pair
+  and a bot on them with `settings.ErrNoSignals`, and a watched pair of `alpaca_all` or `massive` as well. This covers the
+  settings routes and the cards of the
+  copilot, and the pages Bots and Settings show the text. The instrument page offers no agent and no prediction there,
+  and says so.
+  `noSignals` in `web/lib/api.ts` holds the same prefixes. A bot that an older store still holds
+  never runs, and it can be switched off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
+  while such an instrument is watched. The api adds no agent there and starts no run, also for a demo snapshot
   or an engine event. `POST /api/v1/predict` answers 400 with the same text. An alert rule there would
-  never fire, so `POST` and `PUT /api/v1/alert-rules` answer 400, and the copilot shows no card for such a rule. A stored
-  rule can still be listed, muted and deleted. A chart and a price stay possible.
+  never fire, so `POST` and `PUT /api/v1/alert-rules` answer 400 with this text, and the copilot shows no card for such a rule. A stored
+  rule can still be listed, muted and deleted. Signal alerts, a chart and a price stay possible.
 - The `feed` of a bot decision is the source of its instrument.
 - `marketdata.Upsert` stores a bar of a new source only while its instrument has a row, so a sweep that still runs brings
   nothing of a [removed instrument](#add-a-stock-or-fund-by-its-ticker) back.
@@ -1616,7 +1619,8 @@ To see the first funds:
 A fund has a chart in M1, M5, M15 and M30 and a price. From a Desk tile, the page opens with the
 timeframe of the tile. Without a timeframe in the address, and when the fund does not have this timeframe, it opens with M5.
 The buttons above the chart choose another timeframe, and the address keeps it, for example
-`/instruments/alp-spy?granularity=M15`. The program stores no bar of a fund.
+`/instruments/alp-spy?granularity=M15`. The program stores the bars of a fund only while its
+[signal alerts](#signal-alerts-of-alpaca) are on.
 
 The price `mid` of an Alpaca instrument is always the last trade, and `time` is the time of this trade. `bid`, `ask` and
 `spread` come from the newest quote, so the page shows a wide spread beside the price. They are `null` when a side is missing
@@ -1665,7 +1669,8 @@ It asks for the key ID and the secret, sends up to 19 requests and stores nothin
 
 While the source works, the card "Alpaca prices" has the field "Ticker". Enter for example AAPL and press "Find". A dialog
 shows the ticker, the name and the exchange. "Add" stores the instrument, and nothing is stored before. The new instrument
-has the same charts and the same price as the first funds, and it has no signals, bots, agents, predictions or alert rules.
+has the same charts, the same price and the same [signal alerts](#signal-alerts-of-alpaca) as the first funds, and it has no
+bots, agents, predictions or alert rules.
 The card also writes it into the favourites of the Desk in this browser, so the Desk "Standard" shows it with each filter.
 "Split" shows it under "All instruments" and under its category "US stocks" or "Funds", also with "Mine". An open Desk in
 another tab can overwrite this entry. To see the instrument then, enter its ticker in the box "Find an instrument" on the
@@ -1720,11 +1725,39 @@ removal, the positions that it closed before stay closed.
 
 At most 16 instruments can be added beside SPY, QQQ, GLD and USO. A visible instrument needs at most 6 prices and one
 window in M1 per minute, which is 7 requests. The 20 instruments together need 140 requests per minute, and 160 in the first
-minute, which has one more window for each. The free plan of Alpaca allows 200.
+minute, which has one more window for each. The keeper adds at most 20 for the watched pairs. The free plan of Alpaca allows
+200.
 
 A name with the word ETF, ETN or Fund puts the instrument into the market "funds" of the Desk, and each other one stands
 under "stocks", or "US stocks" with "Split". When a company changes its ticker, its instrument shows no price any more, or later the prices of another
 company that gets the old ticker. Remove the instrument and add it again with the new ticker.
+
+#### Signal alerts of Alpaca
+
+Open the page of a fund or a stock, choose a timeframe and tick "Signal alerts". The keeper then stores the bars of this pair,
+and the program records each flip and sends its message after the alert filter. The card "Signal alerts per instrument" in
+Settings lists an instrument of Alpaca only while one of its pairs is watched. The signals also work while OANDA is switched
+off.
+
+| Refusal of `PATCH /api/v1/settings` | Status and code | Recovery |
+|---|---|---|
+| A timeframe other than M1, M5, M15 and M30 | 400 `alpaca_timeframe` | Choose one of these four. |
+| Pair 21 of Alpaca, counted over all instruments and timeframes | 409 `alpaca_pair_limit` | Stop watching another Alpaca pair first. |
+
+A store that already holds more than 20 pairs can remove them one by one.
+
+- OANDA comes first. The `alpaca_flips` hook is the last step of a [cycle](#cycle-runner), so a slow filter delays no message and
+  no bot of OANDA. The flips that do not fit into the deadline of the cycle wait for the next one. A flip that is too old
+  then is not stored.
+- A flip is fresh while its bar is at most `freshBars` timeframes older than the newest bar, measured in time. A flip of the
+  last bar of a session gives its message after the close, and none on the next morning.
+- From 80% of the daily model budget on, the filter is not asked. The message still goes out, with the reason
+  `filter error: model gateway: cap_reached`. The last 20% stay for OANDA, the copilot and the bots. A filter that runs
+  through Claude Code has no cost and no such limit.
+- The instructions of the filter and the recheck say that the instrument is a US fund or a US stock and no CFD, when it
+  trades, and that its volume must be ignored, because it comes from one exchange.
+- For the same reason, no volume impulse is recorded, and no follow-through watch starts.
+- A removal during a filter call or a recheck leaves no signal, snapshot or recheck behind. The recheck then answers 404.
 
 ## Candle keeper
 
@@ -1883,8 +1916,9 @@ with `-commit`, start the api, and check that the api log has no `news poll off`
 
 `internal/scheduler` runs the decision cycle per granularity with the cadence of the removed Node engine and keeps one
 row per granularity in the table that migration 002 adds, as its cursor and health record. The api starts it with
-four hooks in this order: `rules` (`internal/rules/evaluate.go`), `flips` (`internal/alert/flips.go`), `watch`
-(`internal/watch/hook.go`) and `bot` (`BotHook` in `internal/api/paper.go`). The runner ticks 50 seconds past the
+five hooks in this order: `rules` (`internal/rules/evaluate.go`), `flips` (`internal/alert/flips.go`), `watch`
+(`internal/watch/hook.go`), `bot` (`BotHook` in `internal/api/paper.go`) and `alpaca_flips`, which is `flips` for the
+[pairs of Alpaca](#signal-alerts-of-alpaca). The other four see only the pairs of OANDA. The runner ticks 50 seconds past the
 minute, giving the keeper 45 seconds to store closed M1 bars as it works through pairs in sequence. A slower sweep can
 still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and health thresholds unchanged.
 

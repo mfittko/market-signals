@@ -100,9 +100,9 @@ function InstrumentView() {
   }, [report, slug, symbol, name, granularity, unreadable]);
   const { tick, newsTick } = useLive(undefined, slug);
   const [tab, setTab] = useState<(typeof TABS)[number]>('signals');
-  const quiet = noSignals(symbol ?? slug); // the api refuses alerts, agents and predictions here, so the page offers none
-  const w = useWatchers(!quiet);
-  const { reload } = w, unread = !quiet && !w.watched;
+  const quiet = noSignals(symbol ?? slug); // the api refuses agents and predictions here, so the page offers none
+  const w = useWatchers(true);
+  const { reload } = w, unread = !w.watched;
   // A page that opened while the api was down holds no settings. Held settings stay, because an edit is based on their revision.
   useEffect(() => { if (tick > 0 && unread) void reload(); }, [tick, unread, reload]);
   const alerts = useRef<HTMLDivElement>(null);
@@ -257,10 +257,10 @@ function InstrumentView() {
       <div className="top inst-top">
         <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><GoBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}
-          {quiet ? <span className="muted small">Signal alerts, agents and predictions are not available yet for this instrument.</span> : <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">
-            <label className="chip" style={{ minHeight: 40 }} title="This instrument is checked for flips, and you get an alert when the filter passes one. Clear the box to stop the flip and volume impulse alerts. A paper bot that is on or holds a position here keeps working."><input type="checkbox" checked={w.alerting?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
+          <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">
+            <label className="chip" style={{ minHeight: 40 }} title={`This instrument is checked for flips, and you get an alert when the filter passes one. Clear the box to stop the ${quiet ? 'alerts.' : 'flip and volume impulse alerts. A paper bot that is on or holds a position here keeps working.'}`}><input type="checkbox" checked={w.alerting?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
             <SaveNote saving={w.saving} reload={w.reload} card={alerts} />
-          </div>}</div>
+          </div></div>
         <div className="seg" role="group" aria-label="Granularity">
           {d.granularities.map((g) => <button key={g.granularity} aria-pressed={g.granularity === d.granularity} onClick={() => pick(g.granularity)}>{g.granularity}{w.alerting?.has(`${d.symbol}|${g.granularity}`) && <span title="Signal alerts on" aria-label="alerts on"> ●</span>}</button>)}
         </div>
@@ -339,7 +339,7 @@ function InstrumentView() {
         </div>
 
         <div className="grid">
-          {!quiet && <>
+          {quiet ? <p className="small muted" style={{ margin: 0 }}>Bots, agents, predictions and alert rules are not available yet for this instrument.</p> : <>
             <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.candles.at(-1)?.time} />
             <AgentsPanel symbol={d.symbol} granularity={d.granularity} agents={d.agents} onChange={load} />
           </>}

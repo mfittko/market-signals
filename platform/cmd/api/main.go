@@ -314,15 +314,18 @@ const notesRoot = ".."
 // the cycle deadline and the runner then skips the later hooks; the rules and watch hooks have their own short limit. The
 // watch runs after the flips, because it judges the flips of the bar, and before the slow bot. The bot runs after
 // the flips, as the Node cycle runs the bot of a combo after its alerts. The flip hook makes
-// the paid filter calls through a gateway of its own or the claude binary; botModelCalls covers only the bot.
+// the paid filter calls through a gateway of its own or the claude binary; botModelCalls covers only the bot. The flips of
+// Alpaca come last, so they never hold up a message or a bot of oanda.
 func cycleHooks(st *queue.Store, gw *runtime.Gateway, llm *runtime.LLM, claude string, zone *time.Location, log *slog.Logger) []scheduler.Hook {
 	filter := runtime.NewGateway(nil, log) // own breakers, so an overloaded bot model does not block the filter; the judge sets the source
 	filter.Record, filter.HTTP = gw.Record, gw.HTTP
 	judge := &api.FlipJudge{DB: st.DB, Gateway: filter, Claude: runtime.NewClaudeCode(claude, gw.Record, log), Root: notesRoot, Zone: zone, Log: log, Now: time.Now}
+	notify := &alert.Notify{Judge: judge.Decide, Location: zone}
 	return []scheduler.Hook{rules.Hook(st.DB),
-		alert.FlipHook(st.DB, log, &alert.Notify{Judge: judge.Decide, Location: zone}),
+		alert.FlipHook(st.DB, log, notify),
 		watch.Hook(st.DB),
-		api.BotHook(st, llm, log, spreadsFile, botDecisionTimeout, nil)}
+		api.BotHook(st, llm, log, spreadsFile, botDecisionTimeout, nil),
+		alert.AlpacaFlipHook(st.DB, log, notify)}
 }
 
 // machineZone returns the IANA zone named by tz, else by the target of the zone link, else UTC with a warning. A set tz
