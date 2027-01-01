@@ -433,7 +433,7 @@ storage, the Desk with tiles shows. `web/components/DeskSplit.tsx` draws the lis
 - The box "Mine" limits each category to the favourites and to instruments with a bot, an active agent, an open paper
   position or an agent position that needs attention. For the copilot it is the filter "Only with a bot or agent".
 - A [search](#search-for-an-instrument) covers all instruments, also by category and group. Enter waits for the answer of the
-  api or its failure, at most 2 seconds, and then opens the first match.
+  api or its failure, at most 2 seconds, and then opens the first match. A click on a row ends this wait.
 - An OANDA price or an Alpaca trade that is more than 15 minutes old is grey and shows its weekday and time.
 - From 1180 px of page width, without the copilot, the categories stand beside the list. A narrower page has a select. Below
   700 px each row has two lines.

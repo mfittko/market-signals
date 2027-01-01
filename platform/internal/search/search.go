@@ -60,7 +60,8 @@ var (
 		"Oil": {"Öl"}, "Gas": {"Gas"}, "Metals": {"Metalle", "Edelmetalle"}, "US": {"USA"}, "Europe": {"Europa"}, "Asia": {"Asien"},
 	}
 	markets = map[string][]string{
-		"commodities": {"Rohstoffe"}, "indices": {"Indizes"}, "currencies": {"Währungen", "Devisen"}, "crypto": {"Kryptowährungen"}, "funds": {"Fonds"}, "stocks": {"Aktien"},
+		"commodities": {"Rohstoffe", "commodity"}, "indices": {"Indizes", "index"}, "currencies": {"Währungen", "Devisen", "currency"}, "crypto": {"Kryptowährungen"},
+		"funds": {"Fonds", "ETF"}, "stocks": {"Aktien"},
 	}
 )
 

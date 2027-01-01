@@ -66,6 +66,9 @@ func TestTheExampleWordsFindTheirInstrumentsInOrder(t *testing.T) {
 		"dax": "DE30/EUR", "dax40": "DE30/EUR", "germany": "DE30/EUR", "Deutschland": "DE30/EUR",
 		"cable": "GBP/USD", "Kabel": "GBP/USD", "gbp": "GBP/USD UK100/GBP", "eurusd": "EUR/USD",
 		"commodities": commodities, "Rohstoffe": commodities, "iphone": "ALP/AAPL",
+		"commodity": commodities, "currency": "EUR/USD USD/JPY GBP/USD", "ETF": "ALP/USO ALP/GLD ALP/SPY ALP/QQQ",
+		"KI":    "UK100/GBP GBP/USD NAS100/USD ALP/QQQ", // "ki" also begins Kingdom, and a country comes before a theme
+		"index": "DE30/EUR AU200/AUD SPX500/USD UK100/GBP JP225/USD NAS100/USD US30/USD EU50/EUR",
 	} {
 		if got := symbols(Find(items, text)); got != want {
 			t.Errorf("%q finds %q, want %q", text, got, want)

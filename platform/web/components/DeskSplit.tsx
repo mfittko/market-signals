@@ -62,7 +62,8 @@ export function DeskSplit(d: Props) {
 
   const item = (i: Ranked) => {
     const r = i.row, { lead, second } = shortName(r), agents = r.agents.filter((a) => a.enabled).length, buy = r.lastSignal === 'buy', paused = d.pausedGran(r.symbol);
-    return <li key={r.symbol} className="split-row">
+    // a click ends the wait of an earlier Enter, so that a late answer opens no other instrument
+    return <li key={r.symbol} className="split-row" onClickCapture={() => d.search.type(d.search.text)}>
       {d.star(r)}
       <Link href={d.href(r)} title={r.name}>
         <span className="split-name"><strong>{lead}</strong>, <span className="muted">{second}</span></span>

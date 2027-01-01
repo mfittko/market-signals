@@ -3857,6 +3857,31 @@ Object.assign(PAGE_CHECKS, {
       await page.waitForURL(`${BASE}/instruments/${slug}`, { timeout: SETTLE_CAP_MS }).catch(() => { throw new Error(`"${text}", ${when}: Enter opens ${page.url()}`); });
     }
   },
+  'a click on a row of the Desk "Split" wins over an earlier Enter that still waits for the answer of the search': async (page) => {
+    await page.clock.install();
+    await openSplit(page, splitState());
+    await seesText(page, CALM);
+    let search, open;
+    await page.route(/\/api\/v1\/search\?/, (route) => { search = route; });
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    await searchBox(page).fill('oil');
+    const asked = page.waitForRequest(/\/api\/v1\/search\?/, { timeout: SETTLE_CAP_MS });
+    await searchBox(page).press('Enter');
+    await asked;
+    await page.clock.runFor(300);
+    const fourth = page.locator('.split-row').nth(3), load = /\/instruments\/alp-uso\?.*_rsc=/;
+    await fourth.waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+    await page.route(load, (route) => { open = route; }); // the page of the third row loads until the answer is there
+    const opens = page.waitForRequest(load, { timeout: SETTLE_CAP_MS });
+    await page.locator('.split-row > a').nth(2).click();
+    await opens;
+    await search.fulfill(symbolsOf('GBP/USD')); // adds a fourth row
+    await fourth.waitFor({ timeout: SETTLE_CAP_MS });
+    expect(page.url() === `${BASE}/`, `the click opens ${page.url()} before the answer`);
+    await open.continue();
+    await page.clock.resume();
+    await page.waitForURL(`${BASE}/instruments/alp-uso`, { timeout: SETTLE_CAP_MS }).catch(() => { throw new Error(`the click opens ${page.url()}`); });
+  },
 });
 
 // Failed reads. While `state.fails`, each read of the path answers an error; otherwise the routes set before answer it.
