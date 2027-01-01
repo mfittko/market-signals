@@ -50,8 +50,8 @@ export function WatchersCard({ reload }: { reload: Reload }) {
     <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per instrument"><Card title={`Signal alerts per instrument (${watched.size} watched)`}>
       <p className="small muted">A ticked box means that this instrument and timeframe are checked for flips, and you get an alert when the filter passes one. Clear a box to stop its flip and volume impulse alerts. While a paper bot is on or holds a position there, the pair stays watched: the bot keeps trading, and the signals are still stored and shown.</p>
       {symbols === null && <p className="msg err" role="alert">The instruments could not be read. Reload the page to try again.</p>}
-      {/* as high as the window, so the late rows move no control under the finger */}
-      {symbols === undefined ? <div style={{ minHeight: '100vh' }}><Loading /></div> : <div className="scroll"><table>
+      {/* as high as the window, so the late rows move no control under the finger; the margin shows the text on a landscape phone */}
+      {symbols === undefined ? <div style={{ minHeight: '100vh', marginTop: -36 }}><Loading /></div> : <div className="scroll"><table>
         <thead><tr><th>Instrument</th>{grans.map((g) => <th key={g}>{g}</th>)}</tr></thead>
         <tbody>{all.map((sym) => (
           <tr key={sym}><td>{sym}</td>{grans.map((g) => (
