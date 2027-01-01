@@ -30,6 +30,7 @@
 // figures in the design Ledger, and one reads the sizes of headings and footnote marks in a Markdown answer. The checks of failed reads
 // read what the Desk, the instrument page and the position page keep and say. The copilot checks measure its panel and its button
 // at twelve sizes on nine pages, and the bar and the strip of a voice conversation on two, and compare the layout of a page beside it with the one of a narrower window.
+// The search checks hold the answers of the api and read both layouts of the Desk before and after them.
 // One check opens four unknown addresses in English and in German.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
@@ -2146,13 +2147,14 @@ const deskState = () => ({
   '/positions': { positions: [agentPosition(7, 'XAG/USD', 'open', true), agentPosition(8, 'XAU/USD', 'open', false), agentPosition(9, 'NAS100/USD', 'closed', true)] },
   '/portfolio': { portfolio: { positions: [{ id: 1, instrument: 'WTICO/USD', side: 'short', unrealized: 49.3 }, { id: 2, instrument: 'XAU/USD', side: 'long', unrealized: -66.63 }] } },
   '/swing-trades': { ok: true, trades: [], error: null },
+  '/search': { symbols: [] },
   '/alpaca': { connected: false, numberEnd: '' },
   '/sources': { sources: [{ id: 'alpaca', name: 'Alpaca, one exchange', state: 'off', reason: 'no_key', since: null, delay: 0, instruments: [] }] },
 });
 // state[path] is the answer of a route, and a missing one fails
 const stubDesk = async (page, state) => {
   await stubMarket(page);
-  await page.route(/\/api\/v1\/(?:desk|settings|health|positions|portfolio|swing-trades|alpaca|sources)(?:\?|$)/, (route) => {
+  await page.route(/\/api\/v1\/(?:desk|settings|health|positions|portfolio|search|swing-trades|alpaca|sources)(?:\?|$)/, (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
     const path = pathname.slice('/api/v1'.length);
     let json = state[path];
@@ -3646,7 +3648,7 @@ Object.assign(PAGE_CHECKS, {
       expect(got === text && (await colorOf(price) === (await colorVars(page)).muted) === grey && await price.evaluate((el) => el.title) === tip, `${name} shows "${got}" in ${await colorOf(price)}`);
     }
   },
-  'the search of the Desk "Split" covers categories and groups, and Enter opens the first match at once': async (page) => {
+  'the search of the Desk "Split" covers categories and groups, and Enter opens the first match': async (page) => {
     const box = searchBox(page), select = page.locator('.split-tools select'), nowhere = 'No instrument matches.';
     await openSplit(page, splitState());
     await seesText(page, CALM);
@@ -3675,7 +3677,7 @@ Object.assign(PAGE_CHECKS, {
     await box.press('Enter');
     await box.fill('nothing');
     await box.press('Enter');
-    expect(await searchLine(page).textContent() === nowhere, 'Enter does not apply the text at once');
+    await searchLine(page).getByText(nowhere, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     await page.setViewportSize(VIEWPORTS.phone);
     const { height } = await addLink(page).boundingBox();
     expect(height >= 44 && await addLink(page).getAttribute('href') === '/settings#providers', `the link to add a ticker is ${height} px high, or opens another page`);
@@ -3722,6 +3724,137 @@ Object.assign(PAGE_CHECKS, {
       }
       await page.goto('about:blank');
       await page.unrouteAll();
+    }
+  },
+});
+
+// The search of the Desk while the check holds each answer of the api. The clock of the page stands still and moves only with
+// `pass`. `lists` reads the favourites and the other instruments, and `changes` holds each pair of lists that the page showed.
+const OTHER_WORDS = 'Other words could not be searched.';
+const heldSearch = async (page) => {
+  const asked = [], state = deskState();
+  state['/desk'] = { instruments: [...DESK_ROWS, deskRow('GBP/USD', 'Pound Sterling', 'forex')] };
+  await page.addInitScript(() => localStorage.setItem('ms-desk-favs', '["XAU/USD","DE30/EUR"]'));
+  await page.clock.install();
+  await openDesk(page, state);
+  await page.route(/\/api\/v1\/search\?/, (route) => { asked.push({ text: new URL(route.request().url()).searchParams.get('q'), route }); });
+  await page.evaluate(() => {
+    const names = (scope) => [...document.querySelectorAll(`${scope} a.card.inst h3`)].map((el) => el.textContent).join();
+    window.lists = () => `${names('[aria-label=Favourites]')} | ${names('main > .inst-grid')}`;
+    window.changes = [window.lists()];
+    new MutationObserver(() => { if (window.lists() !== window.changes.at(-1)) window.changes.push(window.lists()); }).observe(document.querySelector('main'), { childList: true, subtree: true });
+  });
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  const before = await page.evaluate(() => window.lists());
+  const pass = async (ms) => { await page.clock.runFor(ms); await still(page); };
+  return {
+    asked, pass, before,
+    type: async (text) => {
+      const from = asked.length;
+      await searchBox(page).fill(text);
+      await pass(200);
+      for (const end = Date.now() + SETTLE_CAP_MS; asked.length === from && Date.now() < end;) await page.waitForTimeout(50);
+      expect(asked.at(-1)?.text === text && asked.length === from + 1, `"${text}" sends ${JSON.stringify(asked.slice(from).map((a) => a.text))}`);
+      return asked.at(-1).route;
+    },
+    shows: async (lists, line, when) => {
+      await page.waitForFunction(([want, said]) => window.lists() === want && document.querySelector('.found [role=status]').textContent === said, [lists, line], { timeout: SETTLE_CAP_MS })
+        .catch(async () => { throw new Error(`${when}: the lists are "${await page.evaluate(() => window.lists())}", the line is "${await searchLine(page).textContent()}"`); });
+    },
+    changes: () => page.evaluate(() => JSON.stringify(window.changes)),
+  };
+};
+const symbolsOf = (...symbols) => ({ json: { symbols } });
+Object.assign(PAGE_CHECKS, {
+  'an answer of the search after 100 ms changes the Desk once, in the order of the api, also with a paused bot': async (page) => {
+    const s = await heldSearch(page), route = await s.type('usd');
+    await s.pass(100);
+    expect(await s.changes() === JSON.stringify([s.before]), `before the answer the lists were ${await s.changes()}`);
+    // the api names a symbol that the Desk does not have and leaves out two that the page finds
+    await route.fulfill(symbolsOf('EUR/USD', 'DE30/EUR', 'XAU/USD', 'GONE/USD', 'WTICO/USD', 'XAG/USD'));
+    const want = 'Germany 40,Gold | Euro,WTI Crude Oil,Silver,US Nasdaq 100,Pound Sterling';
+    await s.shows(want, '7 matches', 'after 100 ms');
+    await s.pass(5000);
+    expect(await s.changes() === JSON.stringify([s.before, want]), `the lists were ${await s.changes()}`);
+  },
+  'an answer of the search after 1 second adds its other matches at the end of each section of the Desk': async (page) => {
+    const s = await heldSearch(page), route = await s.type('xa');
+    const first = async () => JSON.stringify(await page.locator('.tile').evaluateAll((els) => els.slice(0, 1).map((el) => [el.querySelector('h3').textContent, el.getBoundingClientRect().toJSON()])));
+    await s.pass(299);
+    expect(await s.changes() === JSON.stringify([s.before]), `299 ms after the request the lists were ${await s.changes()}`);
+    await s.pass(1);
+    const own = 'Gold | Silver';
+    await s.shows(own, '2 matches', 'without an answer');
+    const place = await first();
+    await s.pass(500);
+    await route.fulfill(symbolsOf('EUR/USD', 'DE30/EUR', 'XAG/USD', 'XAU/USD', 'WTICO/USD'));
+    const want = 'Gold,Germany 40 | Silver,Euro,WTI Crude Oil';
+    await s.shows(want, '5 matches', 'after 1 second');
+    expect(await first() === place, `the first instrument moved from ${place} to ${await first()}`);
+    await s.pass(5000);
+    expect(await s.changes() === JSON.stringify([s.before, own, want]), `the lists were ${await s.changes()}`);
+  },
+  'the Desk says that no instrument matches only after the answer of the search': async (page) => {
+    const s = await heldSearch(page), none = 'No instrument matches.';
+    const cable = await s.type('cable');
+    await s.pass(300);
+    await s.shows(' | ', '', 'without an answer');
+    expect(await addLink(page).count() === 0, 'the link to add a ticker shows before the answer');
+    await cable.fulfill(symbolsOf('GBP/USD'));
+    await s.shows(' | Pound Sterling', '1 match', 'after the answer');
+    await (await s.type('nowhere')).fulfill(symbolsOf());
+    await s.shows(' | ', none, 'a word without a match');
+    await addLink(page).waitFor({ timeout: SETTLE_CAP_MS });
+    const requests = s.asked.length;
+    await searchBox(page).fill('x'.repeat(61));
+    await s.pass(200);
+    await s.shows(' | ', none, '61 letters');
+    await searchBox(page).fill('');
+    await s.pass(200);
+    await s.shows(s.before, '', 'an empty box');
+    expect(s.asked.length === requests, '61 letters or an empty box cause a request');
+  },
+  'a failed or a late search keeps the matches of the Desk and says so, and an answer for an older text changes nothing': async (page) => {
+    const s = await heldSearch(page);
+    await (await s.type('xa')).fulfill({ status: 500, json: { error: 'down' } });
+    await s.shows('Gold | Silver', `2 matches. ${OTHER_WORDS}`, 'after a failure');
+    await (await s.type('nowhere')).fulfill({ json: {} });
+    await s.shows(' | ', `No instrument matches. ${OTHER_WORDS}`, 'after an answer without a list');
+    const held = await s.type('euro');
+    await s.pass(1999);
+    await s.shows(' | Euro', '1 match', 'after 1999 ms');
+    await s.pass(1);
+    await s.shows(' | Euro', `1 match. ${OTHER_WORDS}`, 'after 2 seconds');
+    const old = await s.type('silver'), fresh = await s.type('pound');
+    await fresh.fulfill(symbolsOf('GBP/USD'));
+    await s.shows(' | Pound Sterling', '1 match', 'the answer for the new text');
+    for (const route of [held, old]) await route.fulfill(symbolsOf('EUR/USD', 'XAG/USD')).catch(() => {}); // the page ended these requests
+    await s.pass(5000);
+    await s.shows(' | Pound Sterling', '1 match', 'after the answers for older texts');
+  },
+  'Enter on the Desk "Split" waits for the answer of the search or its failure and then opens the first match': async (page) => {
+    const oil = symbolsOf('WTICO/USD', 'BCO/USD', 'ALP/USO'), own = ['Brent Crude, BCO/USD', 'WTI Crude, WTICO/USD', 'USO, Oil fund'];
+    await page.clock.install();
+    // a late answer moves no row, so Enter then opens the first one of the page; without an answer it does this after 2 seconds
+    for (const [when, text, ms, names, answer, slug] of [['100 ms', 'oil', 100, null, oil, 'wtico-usd'], ['1 second', 'oil', 1000, own, oil, 'bco-usd'],
+      ['1 second', 'cable', 1000, [], symbolsOf('GBP/USD'), 'gbp-usd'], ['2 seconds', 'oil', 1999, own, null, 'bco-usd']]) {
+      await page.unrouteAll();
+      await openSplit(page, splitState());
+      await seesText(page, CALM);
+      let held;
+      await page.route(/\/api\/v1\/search\?/, (route) => { held = route; });
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+      await searchBox(page).fill(text);
+      const asked = page.waitForRequest(/\/api\/v1\/search\?/, { timeout: SETTLE_CAP_MS }); // without the wait of the box
+      await searchBox(page).press('Enter');
+      await asked;
+      await page.clock.runFor(ms);
+      await still(page);
+      const shown = await splitNames(page);
+      expect(page.url() === `${BASE}/` && (names ? shown.join('|') === names.join('|') : shown.length === 64), `"${text}", ${when}: before the answer the page is ${page.url()} with ${shown}`);
+      if (answer) await held.fulfill(answer);
+      await page.clock.resume();
+      await page.waitForURL(`${BASE}/instruments/${slug}`, { timeout: SETTLE_CAP_MS }).catch(() => { throw new Error(`"${text}", ${when}: Enter opens ${page.url()}`); });
     }
   },
 });

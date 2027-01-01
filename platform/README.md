@@ -432,13 +432,71 @@ storage, the Desk with tiles shows. `web/components/DeskSplit.tsx` draws the lis
   price faults stay.
 - The box "Mine" limits each category to the favourites and to instruments with a bot, an active agent, an open paper
   position or an agent position that needs attention. For the copilot it is the filter "Only with a bot or agent".
-- A search covers all instruments, also by category and group, and Enter opens the first match.
+- A [search](#search-for-an-instrument) covers all instruments, also by category and group. Enter waits for the answer of the
+  api or its failure, at most 2 seconds, and then opens the first match.
 - An OANDA price or an Alpaca trade that is more than 15 minutes old is grey and shows its weekday and time.
 - From 1180 px of page width, without the copilot, the categories stand beside the list. A narrower page has a select. Below
   700 px each row has two lines.
 
 A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
 `config/candle-symbols.json`.
+
+## Search for an instrument
+
+The box "Find an instrument" finds an instrument by its symbol, its name and the other words that people use for it, in
+English and German. "Öl", "cable", "Rohstoffe" and "iphone" each find their instruments. The package `internal/search` holds
+the rules, and `internal/search/metadata.json` holds the words. This file is part of the program, so a new version brings a
+changed list to each installation. Rules, signals, bots, agents and orders read none of these words.
+
+Each instrument of `config/candle-symbols.json` and each first fund needs an entry in `metadata.json`, which a unit test
+checks. The file also has 32 well-known stocks. Their words count as soon as the stock is added. The key is the ticker, or the
+symbol of an instrument of OANDA. Each field can be empty:
+
+| Field | Content |
+|---|---|
+| `aliases` | Other names, for example crude, Rohöl |
+| `products` | Products and brands, for example iPhone |
+| `group` | Group of a commodity or an index, for example Oil |
+| `sector`, `country` | Sector of a stock, and country |
+| `themes` | Topics, for example OPEC, inflation |
+
+The groups, the 11 sectors, the countries and the markets are fixed values with German words in `internal/search/search.go`.
+
+- Each typed word must begin a word of a field. It can also begin a whole symbol, name or other name without its spaces, for
+  example "eurusd" or "sp500". A match inside a word does not count.
+- Upper and lower case are the same, and accents are ignored. "Öl", "oel" and "ol" find the same. `&`, `.` and an apostrophe
+  are left out, and each other sign separates words.
+- The prefix `ALP` and the addition "(AAPL, Alpaca, one exchange)" of a stored name are not searched.
+
+Each typed word counts with the best weight that it reaches, and the sum decides the order:
+
+| Match | Weight |
+|---|---|
+| The whole ticker, the whole symbol, or its part before the slash | 100 |
+| Start of one of these | 80 |
+| Name | 70 |
+| Other name, or the name of a fund | 60 |
+| Product | 50 |
+| Market, group, sector, country, or the part of the symbol after the slash | 40 |
+| Theme | 30 |
+
+From weight 70 down, a whole typed word adds 5, and a match at the start of the field adds 3. With equal sums a fund comes
+last, then the shorter name comes first, then the symbol from A to Z. The weights are constants in `internal/search/search.go`.
+
+`GET /api/v1/search?q=` answers `symbols`, the matching symbols in this order. An empty text and a text above 60 characters are
+refused with `400` and `invalid_query`. To recover, type 1 to 60 characters. The route needs the login when one is configured.
+
+`web/lib/instrument-search.ts` runs the box for both layouts of the Desk, so that no instrument moves under the finger:
+
+1. 200 ms after the last change of the text, the box sends the request. The list stays as it is for at most 300 ms more.
+2. With an answer in this time, the list changes once. The matches of the api come first, then the matches that only the Desk
+   itself finds, for example a part inside a word. In "Standard" the favourites keep their own section.
+3. Without an answer in this time, the matches of the Desk show. A later answer adds its other matches at the end, in
+   "Standard" at the end of each section.
+4. After a failure or 2 seconds without an answer, the matches of the Desk stay, and the line above them also says "Other words
+   could not be searched."
+
+"No instrument matches." shows only after the answer or the failure. A text above 60 characters causes no request.
 
 ## Import the legacy history
 

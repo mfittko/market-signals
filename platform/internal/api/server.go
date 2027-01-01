@@ -266,6 +266,7 @@ func (s *Server) routes() {
 	}
 	m.HandleFunc("GET /api/v1/agents", s.listAgents)
 	m.HandleFunc("GET /api/v1/desk", s.desk)
+	m.HandleFunc("GET /api/v1/search", s.searchInstruments)
 	m.HandleFunc("GET /api/v1/swing-trades", s.swingTrades)
 	m.HandleFunc("GET /api/v1/instruments/{slug}", s.instrument)
 	m.HandleFunc("GET /api/v1/instruments/{slug}/live", s.live)
