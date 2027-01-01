@@ -65,11 +65,12 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
   const late = (combo: string) => (pauses?.get(pairOf(combo)) ? 0 : 1);
   if (pauses || unread) for (const combo of Object.keys(rows).sort((a, b) => late(a) - late(b))) order.current.add(combo);
   useAddressed(location.hash.slice(1), 'center');
+  const unreadAlert = unread && <p className="msg err" role="alert" style={pauses ? undefined : { marginTop: 0 }}>The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>;
   return (
     <div ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
       <BotTable bots={pauses || unread ? [...order.current].filter((combo) => combo in rows).map((combo) => [combo, rows[combo]]) : undefined} count={count} above={<>
-        {/* only after a failed first read, because a late alert would move the rows; then each row says that its state is unknown */}
-        {unread && !pauses && <p className="msg err" role="alert" style={{ marginTop: 0 }}>The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>}
+        {/* above the list only after a failed first read, because a later alert here would move the rows */}
+        {!pauses && unreadAlert}
         <PaidDecisions health={health} opened={paidOpened} changed={paidChanged} />
       </>} fields={(combo, name, bot) => bot && <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
         save={(field, done) => save(combo, field, done)} />} control={(combo, name, bot) => <div className="bot-control">
@@ -83,6 +84,7 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
           {pauses?.has(pairOf(combo)) ? <PausedBot name={name} off={isOff(bot)} pause={pauses.get(pairOf(combo))} unread={!!unread} readAgain={readAgain}
             ended={() => setPauses((old) => new Map(old).set(pairOf(combo), null))} /> : unread && <div className="small"><strong>State unknown</strong></div>}
         </div>}>
+        {pauses && unreadAlert}
         {strategies === null && <p className="msg err" role="alert">The strategies could not be read. Reload the page to try again.</p>}
         <SaveNote saving={saving} reload={reload} card={card} />
         <AddBot loading={loading} add={(pair) => {

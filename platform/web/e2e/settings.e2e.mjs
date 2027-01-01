@@ -2375,6 +2375,10 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
   const before = await places();
   late.resolve();
   await shows(card, 'state unknown');
+  const lost = card.getByRole('alert').filter({ hasText: 'The state of the paper bots could not be read: store down. Reload the page to try again.' });
+  await lost.waitFor();
+  const list = await card.getByRole('table').boundingBox();
+  assert.ok((await lost.boundingBox()).y >= list.y + list.height, 'the late alert stands above the end of the list');
   assert.deepEqual(await places(), before, 'the late failure moves a row');
   assert.deepEqual(await botRows(page), order, 'a row moved after Resume');
   answer = (route) => route.fallback();
