@@ -24,7 +24,7 @@ Everything under `data/` is gitignored. The engine used the first three files. `
 
 ## Agent skills
 
-Each skill is a self-contained `SKILL.md` with Node scripts. You can run it from an agent or cron prompt, or directly with `node`. The console chat runs a script of `fxempire-analysis` for its tool `fxempire_articles` (`platform/cmd/api/chat_tools.go`), so the api needs `node`. Its tool `sentinel_news` reads the free sources in Go (`platform/internal/news`).
+Each skill is a self-contained `SKILL.md` with Node scripts. You can run it from an agent or cron prompt, or directly with `node`. The news poller of the api runs a script of `fxempire-analysis` for the chat tool `fxempire_articles` (`platform/cmd/api/chat_tools.go`), so the api needs `node`. It runs the script after the start, every 30 minutes, and for a question when the last read ended 5 minutes ago or earlier. The chat tool `sentinel_news` reads the free sources in Go (`platform/internal/news`).
 
 | Skill | What it does |
 |-------|--------------|
