@@ -32,6 +32,7 @@ type clockSource struct {
 	closing       time.Time   // until then, Bars leaves out the last bar of the first session
 	err           error
 	bars, quotes  atomic.Int32
+	minutes       atomic.Int32 // the M1 windows, which bars does not count
 	bid, ask, gap *float64
 }
 
@@ -54,7 +55,11 @@ func (s *clockSource) wait(ctx context.Context) error {
 }
 
 func (s *clockSource) Bars(ctx context.Context, _ marketdata.Instrument, gran string, count int, _ time.Time) ([]marketdata.Candle, error) {
-	s.bars.Add(1)
+	if gran == "M1" {
+		s.minutes.Add(1)
+	} else {
+		s.bars.Add(1)
+	}
 	if err := s.wait(ctx); err != nil {
 		return nil, err
 	}
@@ -111,24 +116,26 @@ func TestAnUnwatchedFundIsReadOnlyWhenABarIsDue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		source := &clockSource{id: marketdata.SourceAlpaca}
 		for _, c := range []struct {
-			name         string
-			hour, minute int
-			bars, quotes int32
-			price        int
-			last         string
+			name                  string
+			hour, minute          int
+			bars, minutes, quotes int32
+			price                 int
+			last                  string
 		}{
-			{"in a session", 15, 0, 3, 13, 200, "2000-01-03T15:05:00"}, // reads at 15:00:10, 15:05:05 and 15:10:05
-			{"at night", 22, 0, 1, 0, 502, "2000-01-03T20:55:00"},
+			// M5 at 15:00:10, 15:05:10 and 15:10:10, and for the page M1 in each minute
+			{"in a session", 15, 0, 3, 13, 13, 200, "2000-01-03T15:05:00"},
+			{"at night", 22, 0, 1, 1, 0, 502, "2000-01-03T20:55:00"},
 		} {
 			get := memoryServer(t, source) // as after a start of the program
 			source.bars.Store(0)
+			source.minutes.Store(0)
 			source.quotes.Store(0)
 			sleepUntil(c.hour, c.minute, 10)
 			var body string
 			for range 50 { // 12 minutes
 				for _, path := range []string{"alp-spy/live?granularity=M5", "alp-spy/live?granularity=M5&tile=1"} {
 					code := 0
-					if code, body = get(path); code != 200 || strings.Contains(body, `"complete":false`) || !strings.Contains(body, `"source":"provider"`) {
+					if code, body = get(path); code != 200 || strings.Contains(body, `"complete":false`) != (c.price == 200 && !strings.Contains(path, "tile")) || !strings.Contains(body, `"source":"provider"`) {
 						t.Fatalf("%s %s: %d %.200s", c.name, path, code, body)
 					}
 				}
@@ -137,8 +144,8 @@ func TestAnUnwatchedFundIsReadOnlyWhenABarIsDue(t *testing.T) {
 				}
 				time.Sleep(15 * time.Second)
 			}
-			if source.bars.Load() != c.bars || source.quotes.Load() != c.quotes || !strings.Contains(body, c.last) {
-				t.Errorf("%s: %d reads and %d prices, want %d and %d, with the bar %s", c.name, source.bars.Load(), source.quotes.Load(), c.bars, c.quotes, c.last)
+			if source.bars.Load() != c.bars || source.minutes.Load() != c.minutes || source.quotes.Load() != c.quotes || !strings.Contains(body, c.last) {
+				t.Errorf("%s: %d reads, %d of M1 and %d prices, want %d, %d and %d, with the bar %s", c.name, source.bars.Load(), source.minutes.Load(), source.quotes.Load(), c.bars, c.minutes, c.quotes, c.last)
 			}
 		}
 	})
@@ -196,8 +203,10 @@ func TestTheNextPollGetsTheResultOfASlowSource(t *testing.T) {
 		source.hold.Store(int64(2 * time.Second))
 		get := memoryServer(t, source)
 		sleepUntil(15, 0, 10)
-		for i, want := range []int{503, 503, 200, 200} { // at 0, 0.9, 2.8 and 3.8 s
+		// at 0, 0.9, 2.8 and 4.7 s. The first one waits for the price, and the window starts after it, at 0.9 s.
+		for i, want := range []int{503, 503, 200, 200} {
 			code, body := get("alp-spy/live?granularity=M5")
+			synctest.Wait()
 			if loading := strings.Contains(body, `"code":"candles_loading"`); code != want || loading != (code == 503) || source.bars.Load() != 1 {
 				t.Errorf("poll %d: %d %.200s after %d reads", i, code, body, source.bars.Load())
 			}
@@ -208,16 +217,16 @@ func TestTheNextPollGetsTheResultOfASlowSource(t *testing.T) {
 		// while the next bar is loaded, and also after a failed read, the last good window shows
 		sleepUntil(15, 5, 5)
 		source.hold.Store(-1)
-		for _, wait := range []time.Duration{0, 10 * time.Second, 8 * time.Second} {
+		for _, wait := range []time.Duration{0, 11 * time.Second, 8 * time.Second} {
 			time.Sleep(wait)
 			if code, body := get("alp-spy/live?granularity=M5"); code != 200 {
 				t.Errorf("%s later: %d %.200s", wait, code, body)
 			}
 		}
-		if n := source.bars.Load(); n != 3 { // the second read failed at 15:05:15, and a page asks again 8 s later
+		synctest.Wait()
+		if n := source.bars.Load(); n != 3 { // the second read failed at 15:05:16, and a page asks again 8 s later
 			t.Errorf("%d reads, want 3", n)
 		}
-		synctest.Wait()
 		time.Sleep(10 * time.Second) // the last read ends
 	})
 }
@@ -298,7 +307,7 @@ func TestAnEmptyAnswerOfANewSourceIsAFailedRead(t *testing.T) {
 }
 
 func TestAMissingLastBarOfASessionIsAskedOnceMore(t *testing.T) {
-	const missing, last = "2000-01-03T20:50:00", "2000-01-03T20:55:00"
+	const missing, last = "20:50", "20:55"
 	for _, c := range []struct {
 		name    string
 		closing time.Time
@@ -312,10 +321,10 @@ func TestAMissingLastBarOfASessionIsAskedOnceMore(t *testing.T) {
 			get := memoryServer(t, source)
 			check := func(reads int32, newest string) {
 				t.Helper()
-				for _, path := range []string{"alp-spy/live?granularity=M5", "alp-spy/live?granularity=M5&tile=1"} {
-					code, body := get(path)
-					if n := source.bars.Load(); code != 200 || n != reads || !strings.Contains(body, newest) || newest == missing && strings.Contains(body, last) {
-						t.Errorf("%s, %s at %s: %d after %d reads, want %d with the newest bar %s", c.name, path, time.Now().UTC(), code, n, reads, newest)
+				for _, query := range []string{"M5", "M5&tile=1"} {
+					finished, _, unfinished := strings.Cut(chartEnd(t, get, query), " | ")
+					if n := source.bars.Load(); n != reads || finished != newest || unfinished && query != "M5" {
+						t.Errorf("%s, %s at %s: %d reads, want %d, with the newest finished bar %s, want %s", c.name, query, time.Now().UTC(), n, reads, finished, newest)
 					}
 				}
 			}
@@ -332,7 +341,7 @@ func TestAMissingLastBarOfASessionIsAskedOnceMore(t *testing.T) {
 			sleepUntil(38, 35, 4)
 			check(2, c.night)
 			sleepUntil(38, 35, 5)
-			check(3, "2000-01-04T14:30:00")
+			check(3, "14:30")
 		})
 	}
 }

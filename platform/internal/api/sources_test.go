@@ -151,10 +151,10 @@ func TestThePageAndTheTileOfAFundKeepTheRequestLimit(t *testing.T) {
 			name         string
 			hour         int
 			bars, prices int
-			last         string
+			last, open   string // the newest finished bar, and the unfinished bar of the page
 		}{
-			{"in a session", 15, 1, 10, "2000-01-03T14:55:00"},
-			{"at night", 22, 1, 0, "2000-01-03T20:55:00"},
+			{"in a session", 15, 3, 10, "2000-01-03T14:55:00", "2000-01-03T15:00:00"}, // one M5 window, and for the page M1 at 15:00:10 and 15:01:06
+			{"at night", 22, 2, 0, "2000-01-03T20:55:00", ""},
 		} {
 			service := &dataService{status: 200}
 			get := memoryServer(t, dataSource(service))
@@ -162,8 +162,12 @@ func TestThePageAndTheTileOfAFundKeepTheRequestLimit(t *testing.T) {
 			for range 50 { // 100 seconds
 				for _, path := range []string{"alp-spy/live?granularity=M5", "alp-spy/live?granularity=M5&tile=1"} {
 					code, body := get(path)
+					last, complete := c.last, true
+					if c.open != "" && !strings.Contains(path, "tile") {
+						last, complete = c.open, false
+					}
 					var a liveAnswer
-					if err := json.Unmarshal([]byte(body), &a); err != nil || code != 200 || len(a.Candles) != liveWindow || !strings.HasPrefix(a.Candles[liveWindow-1].Time, c.last) {
+					if err := json.Unmarshal([]byte(body), &a); err != nil || code != 200 || len(a.Candles) != liveWindow || !strings.HasPrefix(a.Candles[liveWindow-1].Time, last) || a.Candles[liveWindow-1].Complete != complete {
 						t.Fatalf("%s %s: %d %.300s", c.name, path, code, body)
 					}
 					for _, candle := range a.Candles {
@@ -187,9 +191,9 @@ func TestThePageAndTheTileOfAFundKeepTheRequestLimit(t *testing.T) {
 }
 
 func TestQuickChangesOfTheTimeframeKeepTheRequestLimit(t *testing.T) {
-	for _, c := range []struct{ status, code, bars int }{
-		{200, 200, 4}, // one window for each timeframe
-		{503, 503, 1}, // the first fault starts the pause of one minute
+	for _, c := range []struct{ status, code, bars, prices int }{
+		{200, 200, 4, 5}, // one window for each timeframe, and a price every 10 seconds
+		{503, 503, 1, 1}, // the first fault starts the pause of one minute
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			service := &dataService{status: c.status}
@@ -203,8 +207,8 @@ func TestQuickChangesOfTheTimeframeKeepTheRequestLimit(t *testing.T) {
 					time.Sleep(time.Second)
 				}
 			}
-			if bars, prices := service.count(); bars != c.bars || prices != 0 {
-				t.Errorf("status %d: %d windows and %d prices, want %d and 0", c.status, bars, prices, c.bars)
+			if bars, prices := service.count(); bars != c.bars || prices != c.prices {
+				t.Errorf("status %d: %d windows and %d prices, want %d and %d", c.status, bars, prices, c.bars, c.prices)
 			}
 		})
 	}

@@ -30,7 +30,7 @@ const (
 	tileWait    = 10 * time.Second // the longest wait of a tile for one of these reads
 
 	newSourceReads = 4                      // the window reads of all new sources at the same time
-	newSourceWait  = 900 * time.Millisecond // the longest wait of a route for a new source, so that it answers within 1 s
+	newSourceWait  = 900 * time.Millisecond // the longest wait of a route for a new source in all, so that it answers within 1 s
 )
 
 // tailCache keeps the newest provider bars per instrument and timeframe in memory only, so a restarted or
@@ -154,8 +154,8 @@ func (c *tailCache) read(ctx context.Context, e *tailEntry, instrument, granular
 	return bars
 }
 
-// getNew is get and getTile for a pair of a new source. The read runs apart from the caller, who waits at most
-// newSourceWait and then gets the bars of the last good read, if any. The next poll gets the result. Without bars, the
+// getNew is get and getTile for a pair of a new source. The read runs apart from the caller, who waits at most until ctx
+// ends and then gets the bars of the last good read, if any. The next poll gets the result. Without bars, the
 // error is errLoading while the read goes on, and else marketdata.ErrNoTimeframe or errNotLoaded.
 func (c *tailCache) getNew(ctx context.Context, instrument, granularity string, tile bool) ([]marketdata.Candle, error) {
 	e := c.entry(instrument, granularity)
@@ -176,7 +176,6 @@ func (c *tailCache) getNew(ctx context.Context, instrument, granularity string, 
 	e.mu.Unlock()
 	select {
 	case <-reading:
-	case <-time.After(newSourceWait):
 	case <-ctx.Done():
 	}
 	e.mu.Lock()
@@ -197,6 +196,64 @@ func (e *tailEntry) window(instrument, granularity string) ([]marketdata.Candle,
 	return nil, notLoaded(instrument, granularity)
 }
 
+// minutes returns the finished minutes of an instrument of a new source from the M1 window of its page. It returns none
+// after a failed read, and while a newer window still loads.
+func (c *tailCache) minutes(ctx context.Context, instrument string) []marketdata.Candle {
+	bars, err := c.getNew(ctx, instrument, "M1", false)
+	e := c.entry(instrument, "M1")
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err != nil || e.err != nil || e.reading != nil {
+		return nil
+	}
+	return bars
+}
+
+// unfinished returns the bars of a fund or a stock after its finished bars done: the bar before the running one while its
+// finished bar is late, and the running one. Each consists of its finished minutes and of the newest trade, whose time is
+// zero when there is none. done and minutes hold at least one bar.
+func unfinished(now time.Time, dur time.Duration, done, minutes []marketdata.Candle, price float64, traded time.Time) (out []marketdata.Candle) {
+	running := now.UTC().Add(-tileDelay).Truncate(dur) // tileDelay late, because the finished bar can be read only then
+	before, newest := running.Add(-dur), minutes[len(minutes)-1].Time
+	if _, ok := marketdata.SessionOpen(dur, before); !ok {
+		before = newest.Truncate(dur) // outside a session, the newest minute names the last bar
+	}
+	if traded.Before(newest.Add(time.Minute)) {
+		traded = time.Time{} // a finished minute holds it already
+	}
+	last := done[len(done)-1]
+	for _, start := range []time.Time{before, running} {
+		open, ok := marketdata.SessionOpen(dur, start)
+		if !ok || !start.After(last.Time) {
+			continue
+		}
+		bar := marketdata.Candle{Time: start}
+		for _, m := range minutes {
+			if !m.Time.Truncate(dur).Equal(start) {
+				continue
+			}
+			if bar.Open == 0 {
+				bar.Open, bar.Low = m.Open, m.Low
+			}
+			bar.High, bar.Low, bar.Close, bar.Volume = max(bar.High, m.High), min(bar.Low, m.Low), m.Close, bar.Volume+m.Volume
+		}
+		if traded.Truncate(dur).Equal(start) {
+			if bar.Open == 0 {
+				bar.Open = price
+				if !last.Time.Before(open) {
+					bar.Open = last.Close
+				}
+				bar.High, bar.Low = bar.Open, bar.Open
+			}
+			bar.High, bar.Low, bar.Close = max(bar.High, price), min(bar.Low, price), price
+		}
+		if bar.Open > 0 {
+			out, last = append(out, bar), bar
+		}
+	}
+	return out
+}
+
 // readNew fills e from a new source. A good read serves until the next bar is due by the calendar. An answer without a
 // usable bar is a failed read, because a session always lies before now. A failed read keeps the last good window. An
 // answer without the newest bar is asked again once after tileFailTTL, because a source can deliver a bar late.
@@ -210,8 +267,10 @@ func (c *tailCache) readNew(e *tailEntry, instrument, granularity string) {
 	bars, due, late, err := c.feeds.Window(ctx, c.clock().Add(-tileDelay), instrument, granularity, c.count)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.err = err
-	if err != nil || len(bars) == 0 {
+	if err == nil && len(bars) == 0 {
+		err = errNotLoaded
+	}
+	if e.err = err; err != nil {
 		now := c.clock()
 		e.page, e.tile = now.Add(tailTTL), now.Add(tileFailTTL)
 	} else {
@@ -226,7 +285,7 @@ func (c *tailCache) readNew(e *tailEntry, instrument, granularity string) {
 }
 
 // newerBars returns the closed provider bars of the cache after last and the current forming bar, in memory only. A new
-// source has no forming bar and gets no request.
+// source gets no request and no bar here; only liveFromStore adds its unfinished bars.
 func newerBars(ctx context.Context, c *tailCache, symbol, gran string, last time.Time) ([]marketdata.Candle, *marketdata.Candle) {
 	if marketdata.IsNewSource(symbol) {
 		return nil, nil
@@ -278,10 +337,24 @@ func notLoaded(symbol, gran string) error {
 
 // liveFromStore answers the live window from the store. For a pair without fresh stored bars it reads the window from
 // the provider and stores nothing, because the keeper refreshes every stored pair. tile applies the read rule and the
-// limit of the Desk tiles to that window.
+// limit of the Desk tiles to that window. For a new source, the answer without tile ends with its unfinished bars.
 func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, tile bool) (map[string]any, error) {
 	dur, granErr := domain.GranularityDuration(gran)
 	stored := marketdata.Owned(ctx, s.st.DB, symbol, gran, liveWindow, 3)
+	// one limit for all waits for a new source: the price, the window and the minutes
+	limited, cancel := context.WithTimeout(ctx, newSourceWait)
+	defer cancel()
+	current := marketdata.IsNewSource(symbol) && !tile && granErr == nil
+	var price marketdata.Price
+	var traded time.Time
+	if current {
+		// before the window, because after the end of the wait even a kept price can count as missing
+		if p, err := s.prices.Price(limited, symbol); err == nil {
+			at, _ := p.Time.(string)
+			price = p
+			traded, _ = time.Parse(time.RFC3339, at) // Feeds.Quote refuses a price without such a time
+		}
+	}
 	source := "store"
 	var merged []marketdata.Candle
 	var forming *marketdata.Candle
@@ -296,7 +369,7 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, tile bo
 		var err error
 		switch {
 		case marketdata.IsNewSource(symbol):
-			bars, err = s.windows.getNew(ctx, symbol, gran, tile)
+			bars, err = s.windows.getNew(limited, symbol, gran, tile)
 		case tile:
 			bars = s.windows.getTile(ctx, symbol, gran)
 		default:
@@ -313,10 +386,16 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, tile bo
 	if len(done) > liveWindow {
 		done = done[len(done)-liveWindow:]
 	}
-	win := slices.Clip(done)
+	var open []marketdata.Candle // the unfinished bars, oldest first
 	if forming != nil {
-		win = append(win, *forming)
+		open = []marketdata.Candle{*forming}
 	}
+	if current {
+		if minutes := s.windows.minutes(limited, symbol); minutes != nil {
+			open = unfinished(s.windows.clock(), dur, done, minutes, price.Mid, traded)
+		}
+	}
+	win := append(slices.Clip(done), open...)
 	if len(win) > liveWindow {
 		win = win[len(win)-liveWindow:]
 	}
@@ -324,7 +403,7 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, tile bo
 	for i, c := range win {
 		candles[i] = liveCandle{Time: c.Time.Format(marketdata.EngineTime), Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Volume: c.Volume, Complete: c.Complete}
 	}
-	// the window drops at most done[0], which lies in the Supertrend warm-up, so every point falls on a candle
+	// the window drops at most the first two bars, which lie in the Supertrend warm-up, so every point falls on a candle
 	st := indicator.SupertrendSeries(indicatorBars(done))
 
 	// the quote covers the newest day of stored bars, which for M1 is more than the window holds
@@ -335,21 +414,19 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, tile bo
 			recent = more
 		}
 	}
-	extra := slices.Clip(merged)
-	if forming != nil {
-		extra = append(extra, *forming)
-	}
-	for _, c := range extra {
+	for _, c := range append(slices.Clip(merged), open...) {
 		if c.Time.After(recent[len(recent)-1].Time) {
 			recent = append(recent, c)
 		}
 	}
 	q := indicator.Quote(indicatorBars(recent))
-	current := forming
-	if current == nil && source == "provider" {
-		current = &stored[len(stored)-1] // the newest close in the store is too old to be the current price
+	var tail *marketdata.Candle
+	if len(open) > 0 {
+		tail = &open[len(open)-1]
+	} else if source == "provider" {
+		tail = &stored[len(stored)-1] // the newest close in the store is too old to be the current price
 	}
-	if c := marketdata.Change24h(ctx, s.st.DB, symbol, current, time.Now()); c != nil {
+	if c := marketdata.Change24h(ctx, s.st.DB, symbol, tail, time.Now()); c != nil {
 		q.Change24hPct = c
 	}
 
