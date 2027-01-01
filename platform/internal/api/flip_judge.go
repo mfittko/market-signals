@@ -38,6 +38,23 @@ type FlipJudge struct {
 	Zone    *time.Location      // a named IANA zone, because the payload reports its name
 	Log     *slog.Logger
 	Now     func() time.Time // ends the news window
+
+	alpaca bool // the calls are for a flip of Alpaca; Decide sets it
+}
+
+// alpacaShare is the part of the daily model budget that the flips of Alpaca may use. The rest stays for oanda, the
+// copilot and the bots.
+const alpacaShare = 0.8
+
+// kindNote is the sentence about the instrument that ends the instructions of the filter and the recheck. An instrument of
+// oanda has none.
+func kindNote(ctx context.Context, d *sql.DB, inst string) (string, error) {
+	in, err := marketdata.LookupInstrument(ctx, d, inst)
+	name := map[string]string{"etf": "fund", "stock": "stock"}[in.Kind]
+	if name == "" {
+		return "", err
+	}
+	return " The instrument is a US " + name + " and no CFD. It trades from 9:30 to 16:00 New York time. Its volume comes from one exchange only, so ignore the volume.", err
 }
 
 // Decide is the alert.FlipJudge of the api. A failed read of the settings, memories, prompt or history returns its
@@ -47,8 +64,10 @@ func (j *FlipJudge) Decide(ctx context.Context, inst, gran string, closed []mark
 	if err != nil {
 		return alert.FlipDecision{}, err
 	}
+	own := *j
+	own.alpaca = settings.NoSignals(inst)
 	in := runtime.FlipInput{Instrument: inst, Granularity: gran, Candles: closed, Settings: snap.Values, Location: j.Zone,
-		Notes: j.notes(snap.Values), Providers: j.providers(snap.Values)}
+		Notes: j.notes(snap.Values), Providers: own.providers(snap.Values)}
 	if in.Memories, err = memory.Context(ctx, j.DB); err != nil {
 		return alert.FlipDecision{}, err
 	}
@@ -56,7 +75,11 @@ func (j *FlipJudge) Decide(ctx context.Context, inst, gran string, closed []mark
 	if err != nil {
 		return alert.FlipDecision{}, err
 	}
-	in.System, in.PromptVersion = gates["filter"].Prompt, gates["filter"].PromptVersion
+	note, err := kindNote(ctx, j.DB, inst)
+	if err != nil {
+		return alert.FlipDecision{}, err
+	}
+	in.System, in.PromptVersion = gates["filter"].Prompt+note, gates["filter"].PromptVersion
 	if in.History, err = alert.RecentFlips(ctx, j.DB, inst, gran, filterHistory); err != nil {
 		return alert.FlipDecision{}, err
 	}
@@ -171,6 +194,9 @@ func (j *FlipJudge) backend(name string, values map[string]any) runtime.Chatter 
 		spent, capUSD, err := spendToday(ctx, j.DB, time.Now())
 		if err != nil {
 			return runtime.ProviderConfig{}, err
+		}
+		if j.alpaca {
+			capUSD *= alpacaShare
 		}
 		base, key, model, ok := settings.OpenAIProvider(values)
 		return runtime.ProviderConfig{Configured: ok, BaseURL: base, APIKey: key, Model: model, CapReached: spend.CapReached(spent, capUSD)}, nil

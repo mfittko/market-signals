@@ -77,33 +77,30 @@ func InPhase(b int64, n int) (time.Time, bool) {
 // Granularities is the sorted distinct granularities of the watched pairs. Bot keys add none.
 func Granularities(vals map[string]any) []string {
 	set := map[string]bool{}
-	for _, p := range watched(vals) {
-		set[p[1]] = true
-	}
-	return slices.Sorted(maps.Keys(set))
-}
-
-// Watched is the sorted distinct instruments of the watchers whose granularity is gran.
-func Watched(vals map[string]any, gran string) []string {
-	set := map[string]bool{}
-	for _, p := range watched(vals) {
-		if p[1] == gran {
-			set[p[0]] = true
-		}
-	}
-	return slices.Sorted(maps.Keys(set))
-}
-
-// watched is the instrument and granularity of each pair of settings.WatchedPairs. A pair without signals, which only an
-// older store can hold, starts no cycle, flip, rule or bot.
-func watched(vals map[string]any) [][2]string {
-	var out [][2]string
 	for p := range settings.WatchedPairs(vals) {
-		if settings.NoSignals(p) {
-			continue
+		if _, gran, _ := strings.Cut(p, "|"); oandaPair(p) || settings.AlpacaPair(p) {
+			set[gran] = true
 		}
-		inst, gran, _ := strings.Cut(p, "|")
-		out = append(out, [2]string{inst, gran})
 	}
-	return out
+	return slices.Sorted(maps.Keys(set))
+}
+
+// Watched is the sorted distinct instruments of oanda among the watchers whose granularity is gran.
+func Watched(vals map[string]any, gran string) []string { return instruments(vals, gran, oandaPair) }
+
+// WatchedAlpaca is Watched for the instruments of Alpaca. They have an own list, so that no step of oanda waits for them.
+func WatchedAlpaca(vals map[string]any, gran string) []string {
+	return instruments(vals, gran, settings.AlpacaPair)
+}
+
+func oandaPair(pair string) bool { return !settings.NoSignals(pair) }
+
+func instruments(vals map[string]any, gran string, of func(pair string) bool) []string {
+	set := map[string]bool{}
+	for p := range settings.WatchedPairs(vals) {
+		if inst, g, _ := strings.Cut(p, "|"); g == gran && of(p) {
+			set[inst] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
 }

@@ -526,7 +526,7 @@ func TestARuleThatExpiresAfterTheCardIsStillDeletedOrChanged(t *testing.T) {
 	}
 }
 
-func TestARuleForAMarketWithoutBarsGetsNoCard(t *testing.T) {
+func TestARuleForAnInstrumentOfAlpacaGetsNoCard(t *testing.T) {
 	a := newCardServer(t)
 	id := a.rule("ALP/SPY") // a rule of an older store
 	before := a.tables()
@@ -534,7 +534,7 @@ func TestARuleForAMarketWithoutBarsGetsNoCard(t *testing.T) {
 		"create": toolCalls("draft_alert_rule", `{"instrument":"ALP/SPY","timeframe":"M5","conditions":[`+closeBelow+`]}`),
 		"change": toolCalls("draft_alert_rule", fmt.Sprintf(`{"rule":%d,"conditions":[%s]}`, id, closeBelow)),
 	} {
-		if events, _ := a.cards(call); len(events) != 0 || len(a.results) != 1 || !strings.Contains(a.results[0], errNoAlerts.Error()) {
+		if events, _ := a.cards(call); len(events) != 0 || len(a.results) != 1 || !strings.Contains(a.results[0], settings.ErrNoSignals.Error()) {
 			t.Errorf("%s: cards %v, the model got %q", name, events, a.results)
 		}
 		a.unchanged(name, before)
