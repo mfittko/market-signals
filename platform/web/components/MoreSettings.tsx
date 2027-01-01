@@ -40,14 +40,16 @@ export function WatchersCard({ reload }: { reload: Reload }) {
   // an Alpaca instrument has a row only while it is watched, so the table stays short
   for (const sym of [...symbols.filter((s) => !noSignals(s)), ...[...watched].map((c) => c.split('|')[0])]) rows.current.add(sym);
   const all = [...rows.current].sort();
+  // only Alpaca has alerts in M30 here, and it has none in H1
+  const grans = all.some(noSignals) ? ['M1', 'M5', 'M15', 'M30', 'H1'] : GRANS;
   return (
     <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per instrument"><Card title={`Signal alerts per instrument (${watched.size} watched)`}>
       <p className="small muted">A ticked box means that this instrument and timeframe are checked for flips, and you get an alert when the filter passes one. Clear a box to stop its flip and volume impulse alerts. While a paper bot is on or holds a position there, the pair stays watched: the bot keeps trading, and the signals are still stored and shown.</p>
       <div className="scroll"><table>
-        <thead><tr><th>Instrument</th>{GRANS.map((g) => <th key={g}>{g}</th>)}</tr></thead>
+        <thead><tr><th>Instrument</th>{grans.map((g) => <th key={g}>{g}</th>)}</tr></thead>
         <tbody>{all.map((sym) => (
-          <tr key={sym}><td>{sym}</td>{GRANS.map((g) => (
-            <td key={g} style={{ padding: 0 }}>{!(g === 'H1' && noSignals(sym)) && <label style={{ display: 'grid', placeItems: 'center start', minWidth: 40, minHeight: 40, paddingInline: 8 }}>
+          <tr key={sym}><td>{sym}</td>{grans.map((g) => (
+            <td key={g} style={{ padding: 0 }}>{g !== (noSignals(sym) ? 'H1' : 'M30') && <label style={{ display: 'grid', placeItems: 'center start', minWidth: 40, minHeight: 40, paddingInline: 8 }}>
               <input type="checkbox" checked={alerting?.has(`${sym}|${g}`) ?? false} disabled={!got || busy} onChange={(e) => void toggle(sym, g, e.target.checked)} aria-label={`${sym} ${g} alerts`} />
             </label>}</td>
           ))}</tr>

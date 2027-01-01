@@ -54,9 +54,19 @@ func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 	return flipHook("flips", scheduler.Watched, d, log, n)
 }
 
-// AlpacaFlipHook is FlipHook for the watched pairs of Alpaca, which have no volume impulse.
+// AlpacaFlipHook is FlipHook for the watched pairs of Alpaca, which have no volume impulse. It returns at once for a
+// catch-up bucket, whose end is not after the tick time of the cycle, because the current bucket of oanda waits for it.
 func AlpacaFlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
-	return flipHook("alpaca_flips", scheduler.WatchedAlpaca, d, log, n)
+	h := flipHook("alpaca_flips", scheduler.WatchedAlpaca, d, log, n)
+	run := h.Run
+	h.Run = func(ctx context.Context, c scheduler.Cycle) error {
+		if !c.End.After(c.At) {
+			log.Info("alpaca_flips skips a catch-up bucket", "granularity", c.Granularity, "bucket", c.Bucket)
+			return nil
+		}
+		return run(ctx, c)
+	}
+	return h
 }
 
 func flipHook(name string, watched func(vals map[string]any, gran string) []string, d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {

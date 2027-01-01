@@ -188,6 +188,8 @@ func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request, o setting
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "alpaca_timeframe"})
 	case errors.Is(err, settings.AlpacaPairLimit):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "alpaca_pair_limit"})
+	case errors.Is(err, settings.AlpacaMissing):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "alpaca_instrument_missing"})
 	case errors.As(err, &unusable):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "filter_model_unusable"})
 	case errors.As(err, &pe):

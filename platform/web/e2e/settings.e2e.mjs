@@ -3130,19 +3130,24 @@ await scenario('the table of the signal alerts holds a fund or a stock only whil
   await shows(watchersOf(page), ON_ITS_PAGE);
   await ready(pairBox(page, 'SMOKE/TEST M5'));
   assert.deepEqual(await rows(), [], 'the table offers an Alpaca instrument');
+  const columns = () => watchersOf(page).getByRole('columnheader').allTextContents();
+  assert.deepEqual(await columns(), ['Instrument', 'M1', 'M5', 'M15', 'H1']);
 
-  stack.watch('ALP/SPY|M5, ALP/T3|M15');
+  stack.watch('ALP/SPY|M5, ALP/T3|M30');
   await page.reload();
-  await ticked(pairBox(page, 'ALP/T3 M15'), true);
+  await ticked(pairBox(page, 'ALP/T3 M30'), true);
   assert.deepEqual(await rows(), ['ALP/SPY', 'ALP/T3']);
-  for (const symbol of ['ALP/SPY', 'ALP/T3']) assert.equal(await pairBox(page, `${symbol} H1`).count(), 0, `${symbol} has a box for H1`);
-  assert.equal(await pairBox(page, 'SMOKE/TEST H1').count(), 1);
+  assert.deepEqual(await columns(), ['Instrument', 'M1', 'M5', 'M15', 'M30', 'H1']);
+  for (const [symbol, m30, h1] of [['ALP/SPY', 1, 0], ['ALP/T3', 1, 0], ['SMOKE/TEST', 0, 1]]) {
+    assert.deepEqual([await pairBox(page, `${symbol} M30`).count(), await pairBox(page, `${symbol} H1`).count()], [m30, h1], `the boxes of ${symbol} for M30 and H1`);
+  }
   for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
     await page.setViewportSize({ width, height });
     await pairBox(page, 'ALP/SPY M5').scrollIntoViewIfNeeded();
     for (const colorScheme of ['light', 'dark']) {
       await page.emulateMedia({ colorScheme });
       await fits(page);
+      assert.equal(await watchersOf(page).locator('.scroll').evaluate((el) => el.scrollWidth <= el.clientWidth), true, `the table scrolls sideways at ${width} px`);
       await page.screenshot({ path: join(OUT, `settings-alpaca-table-${width}-${colorScheme}.png`) });
     }
   }
@@ -3162,7 +3167,7 @@ await scenario('the table of the signal alerts holds a fund or a stock only whil
 
   await page.goto(BASE + '/settings#alerts');
   await ticked(pairBox(page, 'ALP/SPY M5'), true);
-  for (const pair of ['ALP/SPY M5', 'ALP/T3 M15']) {
+  for (const pair of ['ALP/SPY M5', 'ALP/T3 M30']) {
     await pairBox(page, pair).click();
     await says(watchersOf(page), 'status', `Signal alerts for ${pair} are off.`);
   }
@@ -3242,6 +3247,13 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]
       const symbol = fund.symbol ?? 'ALP/SPY';
       const page = await open('/instruments/smoke-test');
       await page.setViewportSize({ width, height });
+      // the tab is older than the removal of the instrument
+      await ready(alertsBox(page));
+      await alertsBox(page).click();
+      await says(alertsOf(page), 'alert', 'Not saved. This Alpaca instrument does not exist or was removed. Add it again in Settings, tab Providers.');
+      await ticked(alertsBox(page), false);
+      await fits(page);
+      stack.addAlpaca(symbol.slice(4), fund.symbol ? 'stock' : 'etf');
       for (const on of [true, false]) {
         await ready(alertsBox(page));
         await alertsBox(page).click();

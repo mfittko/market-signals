@@ -320,7 +320,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | A split stores no bar on the new price basis and closes no position, also after a restart; a real jump reaches the stop after its session | `cmd/api/main_test.go` `TestOnlyARealJumpReachesTheStopOfAPosition`, `marketdata/keeper_session_test.go` `TestASplitStoresNoBarOnTheNewBasis` |
 | The removal of an instrument closes its open position once, deletes its bars and signals together or not at all, and a running sweep brings nothing back | `api/remove_test.go`, `marketdata/candles_test.go` `TestABarOfANewSourceNeedsItsInstrument` |
 | No bot, prediction or agent run starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundStartsNoStepOfOanda`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAnInstrumentOfAlpacaGetsNoBotAndIsNoDefaultPair` |
-| 20 Alpaca flips with a slow model delay no message and no bot of OANDA, in this cycle and in the next one | `cmd/api/alpaca_signals_test.go` `TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda` |
+| 20 Alpaca flips with a slow model delay no message and no bot of OANDA, in this cycle, in the next one and after a stop, and failed calls leave the filter of OANDA open | `cmd/api/alpaca_signals_test.go` `TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda`, `TestFailedFilterCallsOfAlpacaLeaveTheFilterOfOandaOpen` |
 | At most 20 Alpaca pairs are watched, also when two requests come at once | `api/sources_test.go` `TestTheSettingsRouteLimitsTheWatchedPairsOfAlpaca` |
 | A flip of the last bar of a session gives one message after the close and none in the next session | `alert/alpaca_flips_test.go` `TestAFlipOfTheLastBarOfASessionIsNoNewsInTheNextOne` |
 | A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
@@ -1736,19 +1736,26 @@ company that gets the old ticker. Remove the instrument and add it again with th
 
 Open the page of a fund or a stock, choose a timeframe and tick "Signal alerts". The keeper then stores the bars of this pair,
 and the program records each flip and sends its message after the alert filter. The card "Signal alerts per instrument" in
-Settings lists an instrument of Alpaca only while one of its pairs is watched. The signals also work while OANDA is switched
-off.
+Settings lists an instrument of Alpaca only while one of its pairs is watched, and has the column M30 only then. The signals
+also work while OANDA is switched off.
 
 | Refusal of `PATCH /api/v1/settings` | Status and code | Recovery |
 |---|---|---|
 | A timeframe other than M1, M5, M15 and M30 | 400 `alpaca_timeframe` | Choose one of these four. |
 | Pair 21 of Alpaca, counted over all instruments and timeframes | 409 `alpaca_pair_limit` | Stop watching another Alpaca pair first. |
+| A pair whose instrument is not stored, for example from a tab that is older than the removal | 409 `alpaca_instrument_missing` | Add the instrument again in Settings, tab Providers. |
 
-A store that already holds more than 20 pairs can remove them one by one.
+A store that already holds more than 20 pairs, or a pair of a missing instrument, can remove them one by one. While a
+[paper bot without a list](#price-sources) of an older store is on, a new Alpaca pair is refused with 409
+`market_without_signals`: name the pairs of this bot in `bot.watchers` or switch it off first.
 
 - OANDA comes first. The `alpaca_flips` hook is the last step of a [cycle](#cycle-runner), so a slow filter delays no message and
-  no bot of OANDA. The flips that do not fit into the deadline of the cycle wait for the next one. A flip that is too old
-  then is not stored.
+  no bot of OANDA. It asks the filter through breakers of its own, so its failed calls leave the filter of OANDA open. The
+  flips that do not fit into the deadline of the cycle wait for the next one. A flip that is too old then is not stored.
+- After a stop or a long cycle, the cycle runner catches up on the older buckets. The `alpaca_flips` hook skips them, because
+  the current bucket of OANDA waits for them. The current bucket then handles only the last flip of a pair, and only while
+  it is fresh. An older flip, an earlier one of two flips, and a flip of the last bar of a session whose bucket ended
+  before the program ran again give no message and are not stored.
 - A flip is fresh while its bar is at most `freshBars` timeframes older than the newest bar, measured in time. A flip of the
   last bar of a session gives its message after the close, and none on the next morning.
 - From 80% of the daily model budget on, the filter is not asked. The message still goes out, with the reason

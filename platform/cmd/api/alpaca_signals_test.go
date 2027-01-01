@@ -61,12 +61,31 @@ func twoFlips(start time.Time) (out []marketdata.Candle) {
 }
 
 // Each answer of the filter takes almost the 90 seconds of its limit, so the flips of 20 stocks fill each cycle. The message
-// and the bot step of oanda come at the same time as without these stocks.
+// and the bot step of oanda come at the same time as without these stocks. With a stop, the last cycle ran 20 minutes before
+// the start, and the buy flips belong to a bucket that the program catches up on.
 func TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda(t *testing.T) {
 	const slow = 89 * time.Second
-	for _, stocks := range []int{0, 20} {
+	regular, afterStop := []string{"3m19s 1", "8m19s 2"}, []string{"4m19s 2"}
+	for _, c := range []struct {
+		stocks   int
+		stop     bool
+		run      time.Duration // ends after the limit of the last cycle that counts and before the next one
+		want     []string
+		messages int // the least number of messages of the stocks
+	}{
+		{0, false, 11*time.Minute + 40*time.Second, regular, 0}, {20, false, 11*time.Minute + 40*time.Second, regular, 4},
+		{0, true, 6*time.Minute + 40*time.Second, afterStop, 0}, {20, true, 6*time.Minute + 40*time.Second, afterStop, 1},
+	} {
 		synctest.Test(t, func(t *testing.T) {
 			d, start, log := testutil.DB(t), time.Now(), slog.New(slog.DiscardHandler)
+			stocks, flips := c.stocks, start
+			if c.stop {
+				flips = start.Add(-5 * time.Minute)
+				if _, err := d.Exec(`INSERT INTO cycle_cursor (granularity, minutes, bucket, started_at, finished_at, outcome) VALUES ('M5', 5, ?, ?, ?, 'ok')`,
+					scheduler.Bucket(start, 5)-4, db.TS(start.Add(-19*time.Minute)), db.TS(start.Add(-18*time.Minute))); err != nil {
+					t.Fatal(err)
+				}
+			}
 			watchers := []string{"A/USD|M5"}
 			for i := range stocks {
 				ticker := "T" + string(rune('A'+i))
@@ -78,7 +97,7 @@ func TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, pair := range watchers {
-				if _, err := marketdata.Upsert(t.Context(), d, strings.TrimSuffix(pair, "|M5"), "M5", twoFlips(start)); err != nil {
+				if _, err := marketdata.Upsert(t.Context(), d, strings.TrimSuffix(pair, "|M5"), "M5", twoFlips(flips)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -99,10 +118,10 @@ func TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda(t *testing.T) {
 				}
 				return n
 			}
-			var got []string // the time of each bot step and the messages of oanda until then
+			var got []string // the time of each bot step that can decide and the messages of oanda until then
 			for i, h := range hooks {
 				hooks[i].Run = func(ctx context.Context, c scheduler.Cycle) error {
-					if h.Name == "bot" {
+					if h.Name == "bot" && c.End.After(c.At) {
 						got = append(got, fmt.Sprint(time.Since(start), " ", count(`SELECT count(*) FROM alert_deliveries WHERE event->>'$.instrument' = 'A/USD'`)))
 					}
 					return h.Run(ctx, c)
@@ -114,17 +133,48 @@ func TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda(t *testing.T) {
 				defer close(done)
 				(&scheduler.Runner{DB: d, Hooks: hooks, Log: log}).Run(ctx)
 			}()
-			time.Sleep(11*time.Minute + 40*time.Second) // after the limit of the second cycle and before the third one
+			time.Sleep(c.run)
 			cancel()
 			<-done
-			// the cycles start at 1m50s and 6m50s, and the flip of oanda itself needs one answer
-			if want := []string{"3m19s 1", "8m19s 2"}; !slices.Equal(got, want) {
-				t.Errorf("beside %d stocks: bot steps and messages %q, want %q", stocks, got, want)
+			// the cycles start at 1m50s and 6m50s, and the flip of oanda itself needs one answer. After a stop, the older buckets
+			// run from 50s on, where the buy flip of oanda needs one answer, so the current bucket starts at 2m50s
+			if !slices.Equal(got, c.want) {
+				t.Errorf("beside %d stocks, after a stop %v: bot steps and messages %q, want %q", stocks, c.stop, got, c.want)
 			}
-			if n := count(`SELECT count(*) FROM alert_deliveries WHERE event->>'$.instrument' LIKE 'ALP/%'`); (n >= 4) != (stocks > 0) {
-				t.Errorf("%d messages of %d stocks", n, stocks)
+			if n := count(`SELECT count(*) FROM alert_deliveries WHERE event->>'$.instrument' LIKE 'ALP/%'`); n < c.messages || stocks == 0 && n > 0 {
+				t.Errorf("%d messages of %d stocks, want at least %d", n, stocks, c.messages)
 			}
 		})
+	}
+}
+
+// Five failed calls in a row open a breaker. Those of Alpaca open only its own one.
+func TestFailedFilterCallsOfAlpacaLeaveTheFilterOfOandaOpen(t *testing.T) {
+	r, watchers := newFlipRig(t, map[string]any{"provider": "openai"}), "A/USD|M5"
+	start := flipStart.Add(500 * 5 * time.Minute) // the newest flip of the rig ends here
+	for _, ticker := range []string{"TA", "TB", "TC", "TD", "TE"} {
+		addAlpaca(t, r.d, ticker, "stock")
+		if _, err := marketdata.Upsert(t.Context(), r.d, "ALP/"+ticker, "M5", twoFlips(start)); err != nil {
+			t.Fatal(err)
+		}
+		watchers += ",ALP/" + ticker + "|M5"
+	}
+	r.set(t, settings.FromAPI, map[string]any{"watchers": watchers})
+	run := func(name string) int {
+		t.Helper()
+		h := r.hooks[slices.IndexFunc(r.hooks, func(h scheduler.Hook) bool { return h.Name == name })]
+		if err := h.Run(t.Context(), scheduler.Cycle{Granularity: "M5", Minutes: 5, Bucket: scheduler.Bucket(start, 5), Start: start, End: start.Add(5 * time.Minute), At: start}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return r.answer(http.StatusOK)
+	}
+	r.answer(http.StatusInternalServerError)
+	failed := run("alpaca_flips")
+	if asked := run("flips") - failed; failed < 5 || asked != 1 {
+		t.Errorf("%d failed calls of Alpaca, then %d of oanda, want at least 5 and 1", failed, asked)
+	}
+	if n := countRows(t, r.d, `SELECT count(*) FROM signals WHERE instrument = 'A/USD' AND verdict = 'alert' AND reason = 'volume'`); n != 1 {
+		t.Errorf("%d flips of oanda with the answer of the filter, want 1", n)
 	}
 }
 

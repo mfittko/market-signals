@@ -50,11 +50,13 @@ func (e AlpacaPairError) Error() string { return string(e) }
 const (
 	AlpacaTimeframe AlpacaPairError = "Alpaca instruments have no signal alerts in this timeframe. Choose M1, M5, M15 or M30."
 	AlpacaPairLimit AlpacaPairError = "20 pairs of Alpaca instruments are watched already, which is the limit. Stop watching another Alpaca pair first."
+	AlpacaMissing   AlpacaPairError = "This Alpaca instrument does not exist or was removed. Add it again in Settings, tab Providers."
 )
 
 // checkAlpacaPairs refuses a pair of another source than oanda that after watches and before does not, unless it is an
-// AlpacaPair within the limit. A store with more pairs can still remove one.
-func checkAlpacaPairs(before, after map[string]any) error {
+// AlpacaPair within the limit whose instrument is stored. A store with more pairs, or with a pair of a missing instrument,
+// can still remove one.
+func checkAlpacaPairs(ctx context.Context, tx *sql.Tx, before, after map[string]any) error {
 	added := slices.DeleteFunc(RemovedPairs(after, before), func(p string) bool { return !NoSignals(p) })
 	for _, pair := range added {
 		if !strings.HasPrefix(pair, "ALP/") {
@@ -68,6 +70,16 @@ func checkAlpacaPairs(before, after map[string]any) error {
 	maps.DeleteFunc(watched, func(p string, _ bool) bool { return !NoSignals(p) })
 	if len(added) > 0 && len(watched) > alpacaPairs {
 		return AlpacaPairLimit
+	}
+	for _, pair := range added {
+		symbol, _, _ := strings.Cut(pair, "|")
+		var stored bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM instruments WHERE symbol = $1)`, symbol).Scan(&stored); err != nil {
+			return err
+		}
+		if !stored {
+			return AlpacaMissing
+		}
 	}
 	return nil
 }
@@ -553,7 +565,7 @@ func WriteTx(ctx context.Context, tx *sql.Tx, o Origin, patch map[string]any, ba
 		if addsNoSignals(cur.Values, next) {
 			return fail(ErrNoSignals)
 		}
-		if err := checkAlpacaPairs(cur.Values, next); err != nil {
+		if err := checkAlpacaPairs(ctx, tx, cur.Values, next); err != nil {
 			return fail(err)
 		}
 		// The position rule comes before the bot rule: disabling the bot, the recovery of the bot rule, does not free the pair

@@ -293,7 +293,7 @@ func TestAnInstrumentOfAlpacaGetsNoBotAndIsNoDefaultPair(t *testing.T) {
 		{map[string]any{"watchers": "WTICO/USD|M5"}, nil},
 		{flat(true, ""), nil},
 		{map[string]any{"bot": nil}, nil},
-		{map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5"}, nil},
+		{map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5"}, settings.AlpacaMissing},
 	} {
 		if err := write(step.patch); !errors.Is(err, step.want) {
 			t.Errorf("%v: %v, want %v", step.patch, err, step.want)

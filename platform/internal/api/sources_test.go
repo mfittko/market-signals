@@ -456,6 +456,9 @@ func TestOneClickAddsTheFourFunds(t *testing.T) {
 func TestTheSettingsRouteLimitsTheWatchedPairsOfAlpaca(t *testing.T) {
 	d := testutil.DB(t)
 	s := stockServer(d, newStocks(), io.Discard)
+	for _, ticker := range []string{"T0", "T1", "T2", "T3", "T4", "NEW", "NEW0", "NEW1"} {
+		storedStock(t, d, ticker, "stock")
+	}
 	// one pair of oanda, n pairs of Alpaca in all four timeframes, and the others
 	pairs := func(n int, others ...string) string {
 		list := []string{"WTICO/USD|H1"}
@@ -502,9 +505,21 @@ func TestTheSettingsRouteLimitsTheWatchedPairsOfAlpaca(t *testing.T) {
 	}
 	patch(pairs(19, "ALP/NEW0|M5", "ALP/NEW1|M5"), limit, "Stop watching another Alpaca pair first.")
 
-	// a store with more pairs can remove one, and it can add one of oanda
+	// a store with more pairs, and with pairs of the missing T5 and T6, can remove one, and it can add one of oanda
 	testutil.StoreSettings(t, d, map[string]any{"watchers": pairs(25)})
 	patch(pairs(24), "200", "")
 	patch(pairs(23, "ALP/NEW|M5"), limit, "Stop watching another Alpaca pair first.")
 	patch(pairs(24, "XAU/USD|M5"), "200", "")
+
+	// an old tab adds a pair of an instrument that another tab removed, which changed no setting and so no revision
+	const missing, again = "409 alpaca_instrument_missing", "Add it again in Settings, tab Providers."
+	patch(pairs(1), "200", "")
+	base = revision()
+	want(t, s, "DELETE", addRoute+"/NEW", "", "200")
+	if got := want(t, s, "PATCH", "/api/v1/settings", body(base, pairs(1, "ALP/NEW|M30")), missing); !strings.Contains(got, again) || revision() != base {
+		t.Errorf("an old tab: no recovery in %s, or revision %d after %d", got, revision(), base)
+	}
+	patch(pairs(1, "ALP/t0|M5"), missing, again)
+	storedStock(t, d, "NEW", "stock")
+	patch(pairs(1, "ALP/NEW|M30"), "200", "")
 }

@@ -421,7 +421,7 @@ func TestACardWorksAboveTheLimitOfAlpacaPairs(t *testing.T) {
 	if got := b.values(); got["mutedPairs"] != "ALP/T20|M5" || got["watchers"] != watchers {
 		t.Errorf("stored %v", got)
 	}
-	for _, err := range []error{settings.AlpacaPairLimit, settings.AlpacaTimeframe} {
+	for _, err := range []error{settings.AlpacaPairLimit, settings.AlpacaTimeframe, settings.AlpacaMissing} {
 		if !refusedWrite(err) {
 			t.Errorf("a card shows no text for %q", err)
 		}
