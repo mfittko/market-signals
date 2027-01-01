@@ -23,11 +23,11 @@ Everything under `data/` is gitignored. The engine used these files, and `platfo
 
 ## Agent skills
 
-Each skill is a self-contained `SKILL.md` with Node scripts. You can run it from an agent or cron prompt, or directly with `node`. The console chat runs the scripts of two skills for its tools `sentinel_news` and `fxempire_articles` (`platform/cmd/api/chat_tools.go`), so the api needs `node`.
+Each skill is a self-contained `SKILL.md` with Node scripts. You can run it from an agent or cron prompt, or directly with `node`. The console chat runs a script of `fxempire-analysis` for its tool `fxempire_articles` (`platform/cmd/api/chat_tools.go`), so the api needs `node`. Its tool `sentinel_news` reads the free sources in Go (`platform/internal/news`).
 
 | Skill | What it does |
 |-------|--------------|
-| [`market-sentinel`](../skills/market-sentinel/SKILL.md) | Free breaking geopolitical and macro news, escalation-flagged. Backs the chat tool `sentinel_news` and the sentinel briefing digest. |
+| [`market-sentinel`](../skills/market-sentinel/SKILL.md) | Free breaking geopolitical and macro news, escalation-flagged. Backs the sentinel briefing digest. |
 | [`fxempire-analysis`](../skills/fxempire-analysis/SKILL.md) | Multi-asset rates and news or forecasts, turned into an in-depth markdown report. Also backs the chat tool `fxempire_articles`. |
 | [`fxempire-live-data`](../skills/fxempire-live-data/SKILL.md) | Near-real-time candles and rates (FXEmpire/Oanda) as JSON for automation. |
 | [`briefing-publisher`](../skills/briefing-publisher/SKILL.md) | Publishes a markdown briefing to a GitHub Pages repo. The recommended input is the market-sentinel digest, published as `--series sentinel`. The FXEmpire `--series market` input is deprecated, and `publish_briefing.mjs` still defaults `--series` to `market`. |
