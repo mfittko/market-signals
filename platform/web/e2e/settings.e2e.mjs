@@ -3658,7 +3658,7 @@ await scenario('the button for the first funds stays beside four stocks, and the
 }, BOTS_OFF);
 
 const IN_USE = 'This instrument cannot be removed now. ALP/BRKB, Paper bot M5: Switch the bot off.';
-for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
   await scenario(`the ticker field, the list and both dialogs are readable at a height of ${height} px`, width, async ({ open, context }) => {
     await prepareAlpaca(context, CONNECTED);
     const fake = await prepareSources(context, WORKS);
@@ -3841,7 +3841,7 @@ await scenario('a tile asks no more for a timeframe that its market does not hav
   await page.getByRole('img', { name: /^M15 candles, last / }).waitFor();
 });
 
-for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
   await scenario(`the card Alpaca prices is readable at a height of ${height} px`, width, async ({ open, context }) => {
     await prepareAlpaca(context, CONNECTED);
     const fake = await prepareSources(context, NO_KEY);
@@ -3866,7 +3866,8 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await says(pricesOf(page), 'status', ADDED);
     await picture('added');
     const [key, prices] = [await alpacaOf(page).boundingBox(), await pricesOf(page).boundingBox()];
-    assert.ok(key.y < prices.y, 'the prices stand above the key');
+    // a wide page has two columns
+    assert.ok(key.y < prices.y || (key.y === prices.y && key.x < prices.x), 'the prices stand before the key');
   });
 }
 
