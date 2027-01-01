@@ -58,8 +58,8 @@ node skills/market-sentinel/scripts/sentinel_briefing.mjs --output-file /tmp/sen
 
 ## Who runs this skill
 
-The chat tool `sentinel_news` of the console runs `sentinel_news.mjs --json` (`platform/cmd/api/chat_tools.go`).
-The control plane polls the free sources with its own Go code (`platform/internal/news`) for the alert filter,
+You run it from an agent or cron prompt, or directly with `node`. The control plane does not run it: its own Go code
+(`platform/internal/news`) reads the free sources for the chat tool `sentinel_news` of the console, the alert filter,
 the bots and the agents. News is advisory context.
 
 ## NewsAPI.ai preferred provider (issue #104)
@@ -77,7 +77,7 @@ the allowlist is empty or holds the `--instrument` value. A run without `--instr
 with more than 15 keywords makes no paid request, and `SENTINEL_NEWS_OFFLINE=1` stops all requests. No budget limits
 the paid requests.
 
-The script reads its config from the environment. The chat tool passes the values of the console's settings store:
+The script reads its config from the environment:
 
 - `NEWSAPI_AI_KEY` enables NewsAPI.ai.
 - `NEWSAPI_AI_MODE` is `auto` (default), `shadow` (fetch, but keep the articles out of the output) or `off`.

@@ -158,7 +158,7 @@ func TestModelStepsRejectBeforeDispatch(t *testing.T) {
 		"invalid enum":  toolRequest("2", "live_rates", `{"market":"bad","slugs":"dax"}`),
 		"fraction":      toolRequest("2", "sentinel_news", `{"hours":1.5}`),
 		"below minimum": toolRequest("2", "sentinel_news", `{"hours":0}`),
-		"above maximum": toolRequest("2", "sentinel_news", `{"hours":73}`),
+		"above maximum": toolRequest("2", "sentinel_news", `{"hours":337}`),
 		"wrong boolean": toolRequest("2", "save_strategy", `{"name":"test","prompt":"avoid chasing headlines","dedicated":"true"}`),
 
 		"array for text":     toolRequest("2", "save_memory", `{"content":["ok"]}`),
@@ -576,7 +576,7 @@ func slowTools(wait func(ctx context.Context, name string) error) *ToolGateway {
 		Articles: func(ctx context.Context, _, _ int) (string, error) {
 			return "articles", wait(ctx, "fxempire_articles")
 		},
-		Sentinel: func(ctx context.Context, instrument string, _, _ int) ([]byte, error) {
+		Sentinel: func(ctx context.Context, instrument string, _ int) ([]byte, error) {
 			return []byte(`{"items":[{"title":"marked headline of ` + instrument + `"}]}`), wait(ctx, "sentinel_news "+instrument)
 		},
 		Rates: func(ctx context.Context, _ string) ([]byte, error) {

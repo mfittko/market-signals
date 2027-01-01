@@ -5,6 +5,7 @@ import './designs.css';
 import { Copilot } from '@/components/Copilot';
 import { LoginPage } from '@/components/LoginPage';
 import { Notifier } from '@/components/Notifier';
+import { LANGUAGE_SCRIPT } from '@/lib/text';
 import { THEME_SCRIPT } from '@/lib/theme';
 
 export const metadata: Metadata = {
@@ -14,9 +15,9 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    // the script sets data-theme, data-design and data-desk before React runs
+    // the script sets lang, data-theme, data-design and data-desk before React runs
     <html lang="en" suppressHydrationWarning>
-      <head><script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} /></head>
+      <head><script dangerouslySetInnerHTML={{ __html: LANGUAGE_SCRIPT + THEME_SCRIPT }} /></head>
       <body>
         <LoginPage>
           <Notifier />

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/api"
+	"github.com/mfittko/market-signals/platform/internal/chat"
+	"github.com/mfittko/market-signals/platform/internal/news"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -37,7 +39,7 @@ func fakeNode(t *testing.T, script string) {
 func TestChatScriptDirectory(t *testing.T) {
 	fakeNode(t, "echo private")
 	t.Chdir(t.TempDir())
-	if _, err := chatNews(t.Context(), nil, 12, 6, "skills/fxempire-analysis/scripts/fxempire_articles.mjs"); err == nil {
+	if _, err := chatNews(t.Context(), 12, 6, "skills/fxempire-analysis/scripts/fxempire_articles.mjs"); err == nil {
 		t.Fatal("launched from unrelated directory")
 	}
 	if _, err := readSource(strings.NewReader("full"), 3); err == nil {
@@ -47,29 +49,15 @@ func TestChatScriptDirectory(t *testing.T) {
 
 func TestChatTools(t *testing.T) {
 	t.Chdir("../..")
-	for _, prefix := range []string{"NEWSAPI_AI_", "GNEWS_"} {
-		for _, suffix := range []string{"KEY", "MODE", "INSTRUMENTS", "REQUEST_BUDGET", "BACKGROUND"} {
-			t.Setenv(prefix+suffix, "")
-		}
-	}
 	t.Setenv("OPENAI_API_KEY", "private")
 	t.Setenv("MS_WORKER_TOKEN", "private")
 	t.Setenv("GNEWS_KEY", "private")
-	t.Setenv("GNEWS_MODE", "auto")
-	t.Setenv("NEWSAPI_AI_MODE", "OFF")
-	t.Setenv("GNEWS_BACKGROUND", "true")
-	t.Setenv("NEWSAPI_AI_BACKGROUND", "false")
 	fakeNode(t, `
 [ -z "$OPENAI_API_KEY$MS_WORKER_TOKEN" ] || exit 1
 case "$*" in
   *fxempire_articles.mjs\ --db\ \ --cache\ \ --hours\ 12\ --max-items\ 6\ --json)
     [ -z "$GNEWS_KEY" ] || exit 1
     echo '{"articles":[{"title":"FX story"}]}' ;;
-  *sentinel_news.mjs\ --instrument\ EUR/USD\ --hours\ 12\ --max-items\ 15\ --json)
-    [ "$GNEWS_MODE" = off ] && [ "$GNEWS_KEY" = fixture-news ] || exit 1
-    [ "$NEWSAPI_AI_MODE" = off ] && [ "$NEWSAPI_AI_KEY" = fixture-ai ] || exit 1
-    [ "$GNEWS_BACKGROUND" = 1 ] && [ "$NEWSAPI_AI_BACKGROUND" = 0 ] || exit 1
-    echo '{"items":[{"title":"Breaking story"}],"observed":["private"]}' ;;
   *) exit 1 ;;
 esac`)
 	st := queue.NewDB(testutil.DB(t))
@@ -128,8 +116,8 @@ esac`)
 	defer provider.Close()
 	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromImport, map[string]any{
 		"provider": "openai-compatible", "OPENAI_BASE_URL": provider.URL, "OPENAI_API_KEY": "fixture", "model": "local",
-		"TYPESAFE_API_KEY": "fixture", "predictionEnabled": "1", "GNEWS_MODE": "off", "GNEWS_KEY": "fixture-news",
-		"NEWSAPI_AI_KEY": "fixture-ai",
+		"TYPESAFE_API_KEY": "fixture", "predictionEnabled": "1", "GNEWS_MODE": "auto", "GNEWS_KEY": "fixture-news",
+		"NEWSAPI_AI_MODE": "auto", "NEWSAPI_AI_KEY": "fixture-ai",
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +127,12 @@ esac`)
 	}
 	cfg := api.Config{}
 	configureChat(&cfg, st.DB, "", slog.Default())
-	cfg.ChatTools = chatTools(st.DB, client)
+	cfg.ChatTools = chatTools(client)
+	if _, err := news.Store(t.Context(), st.DB, "EUR/USD", []news.Item{{Source: "yahoo", Title: "Breaking story", URL: "https://news.test/a", Time: time.Now()}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	poller := &news.Poller{DB: st.DB, Queries: map[string]news.Query{"EUR/USD": {Query: "euro"}}} // it does not run, so the answer is from the store
+	cfg.ChatTools.Sentinel = sentinelNews(poller)
 	if out := sendChat(t.Context(), api.New(cfg, st, slog.Default()).Handler()); !strings.Contains(out, `"type":"done"`) {
 		t.Fatal(out)
 	}
@@ -148,10 +141,18 @@ esac`)
 		(SELECT count(*) FROM prompt_versions WHERE NOT active), (SELECT count(*) FROM standing_rules)`).Scan(&strategies, &prompts, &rules); err != nil || strategies != 0 || prompts != 0 || rules != 0 {
 		t.Fatal(strategies, prompts, rules, err)
 	}
-	t.Setenv("GNEWS_BACKGROUND", "invalid")
-	fakeNode(t, "echo unexpected")
-	if _, err := cfg.ChatTools.Sentinel(t.Context(), "EUR/USD", 12, 15); err != errChatSource {
-		t.Fatal("invalid background flag reached Sentinel", err)
+}
+
+func TestNewsWithoutAQueryNamesTheInstruments(t *testing.T) {
+	for want, queries := range map[string]map[string]news.Query{
+		"no news for it, expected one of: BCO/USD, WTICO/USD": {"WTICO/USD": {Query: "oil"}, "BCO/USD": {Query: "oil"}},
+		"the list of the news queries did not load":           nil,
+	} {
+		g := &chat.ToolGateway{Sentinel: sentinelNews(&news.Poller{Queries: queries})}
+		out, failed, err := g.Call(t.Context(), "sentinel_news", []byte(`{"instrument":"ALP/GLD"}`))
+		if err != nil || !failed || !strings.Contains(out, want) {
+			t.Errorf("%s, %v; want %q", out, err, want)
+		}
 	}
 }
 
@@ -159,8 +160,7 @@ func TestChatSourceFailure(t *testing.T) {
 	t.Chdir("../..")
 	fakeNode(t, `echo private
 exit 1`)
-	d := testutil.DB(t)
-	g := chatTools(d, &http.Client{Transport: chatTransport(func(r *http.Request) (*http.Response, error) {
+	g := chatTools(&http.Client{Transport: chatTransport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader("private"))}, nil
 	})})
 	for _, name := range []string{"fxempire_articles", "truthsocial_posts"} {
@@ -168,13 +168,6 @@ exit 1`)
 		if err != nil || !failed || !strings.Contains(out, runtime.UntrustedOpen) || strings.Contains(out, "private") {
 			t.Fatal(out, failed, err)
 		}
-	}
-	if _, err := d.Exec("ALTER TABLE settings RENAME TO gone"); err != nil {
-		t.Fatal(err)
-	}
-	// errChatSource would come from the script, which must not run
-	if _, err := g.Sentinel(t.Context(), "EUR/USD", 12, 15); err == nil || err == errChatSource {
-		t.Fatal("Sentinel ran without readable settings", err)
 	}
 	fakeNode(t, "/bin/sleep 20 & wait")
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)

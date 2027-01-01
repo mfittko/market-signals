@@ -333,7 +333,7 @@ func TestChatWithoutInstrument(t *testing.T) {
 		}
 		return chatAnswer
 	})
-	s.cfg.ChatTools.Sentinel = func(context.Context, string, int, int) ([]byte, error) { t.Error("read the news"); return nil, nil }
+	s.cfg.ChatTools.Sentinel = func(context.Context, string, int) ([]byte, error) { t.Error("read the news"); return nil, nil }
 	if _, err := memory.Save(t.Context(), s.st.DB, "Wait for close", nil, nil); err != nil {
 		t.Fatal(err)
 	}
