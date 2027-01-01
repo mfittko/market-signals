@@ -72,9 +72,7 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
         {unread && !pauses && <p className="msg err" role="alert" style={{ marginTop: 0 }}>The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>}
         <PaidDecisions health={health} opened={paidOpened} changed={paidChanged} />
       </>} fields={(combo, name, bot) => bot && <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
-        save={(field, done) => save(combo, field, done)} />} control={(combo, name, bot) => {
-        const pair = pairOf(combo);
-        return <div className="bot-control">
+        save={(field, done) => save(combo, field, done)} />} control={(combo, name, bot) => <div className="bot-control">
           {bot && <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 24, minHeight: 24 }}>
             <input type="checkbox" checked={!!bot.enabled} disabled={loading} aria-label={`${name} paper bot`}
               onChange={(e) => {
@@ -82,10 +80,9 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
                 void save(combo, { enabled: e.target.checked }, `Saved. The ${name} paper bot is ${e.target.checked ? 'on' : 'off'}.`);
               }} />
           </label>}
-          {pauses?.has(pair) ? <PausedBot name={name} off={isOff(bot)} pause={pauses.get(pair)} unread={!!unread} readAgain={readAgain}
-            ended={() => setPauses((old) => new Map(old).set(pair, null))} /> : unread && <div className="small"><strong>State unknown</strong></div>}
-        </div>;
-      }}>
+          {pauses?.has(pairOf(combo)) ? <PausedBot name={name} off={isOff(bot)} pause={pauses.get(pairOf(combo))} unread={!!unread} readAgain={readAgain}
+            ended={() => setPauses((old) => new Map(old).set(pairOf(combo), null))} /> : unread && <div className="small"><strong>State unknown</strong></div>}
+        </div>}>
         {strategies === null && <p className="msg err" role="alert">The strategies could not be read. Reload the page to try again.</p>}
         <SaveNote saving={saving} reload={reload} card={card} />
         <AddBot loading={loading} add={(pair) => {
