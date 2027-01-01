@@ -4481,16 +4481,16 @@ for (const view of ['slim', ...TILES]) PAGE_CHECKS[`an answer of the search afte
   await page.clock.install();
   await storeView(page, view);
   const state = splitState(isTiles(view) ? { 'ALP/USO': { trades: 4, wins: 1, realized: -10, agents: THREE_AGENTS } } : {});
+  state['/positions'].positions = [agentPosition(7, 'ALP/USO', 'open', true)];
   if (isTiles(view)) { // the late tile is much higher than the others
     state['/portfolio'].portfolio.positions = [paper('ALP/USO')];
-    state['/positions'].positions = [agentPosition(7, 'ALP/USO', 'open', true)];
     state['/health'].bots = [{ combo: 'ALP/USO|M15', pause: { id: 1, reason: 'loss' } }];
   }
   await openSplit(page, state);
-  for (const text of isTiles(view) ? [paperText(view), attentionText(view), 'Bot paused · M15'] : [CALM]) await seesText(page, text);
+  for (const text of [attentionText(view), ...(isTiles(view) ? [paperText(view), 'Bot paused · M15'] : [])]) await seesText(page, text);
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
-  const places = () => page.locator(ITEM).evaluateAll((els) => els.map((el) => { const { x, y, width, height } = el.getBoundingClientRect(); return { name: el.querySelector('strong').textContent, x, y, width, height }; }));
-  const lateMatch = async (text, own) => {
+  const places = (part) => page.locator(part).evaluateAll((els) => els.map((el) => { const { x, y, width, height } = el.getBoundingClientRect(); return { name: el.querySelector('strong').textContent, x, y, width, height }; }));
+  const lateMatch = async (text, own, part = ITEM) => {
     const held = await holdFirst(page, /\/api\/v1\/search\?/);
     await searchBox(page).fill(text);
     await page.clock.runFor(200);
@@ -4498,18 +4498,23 @@ for (const view of ['slim', ...TILES]) PAGE_CHECKS[`an answer of the search afte
     await page.clock.runFor(300);
     await seesText(page.locator('.found'), own.length === 1 ? '1 match' : `${own.length} matches`);
     await priced(page);
-    const before = await places();
+    const before = await places(part);
     expect(before.map((p) => p.name).join() === own.join() && before.every((p, i) => p.y === before[0].y && (!i || p.x > before[i - 1].x)), `"${text}": without an answer the list shows ${JSON.stringify(before)}`);
     await page.clock.runFor(700);
     await route.fulfill(symbolsOf(...(own.length > 1 ? ['WTICO/USD'] : []), 'BCO/USD', 'ALP/USO'));
     await seesText(page.locator('.found'), `${own.length + 1} matches`);
     await priced(page);
-    const after = await places(), late = after.at(-1);
+    const after = await places(part), late = after.at(-1);
     expect(after.length === own.length + 1 && late.name === 'USO' && JSON.stringify(after.slice(0, -1)) === JSON.stringify(before), `"${text}": the answer changes ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
     return { late, first: after[0] };
   };
   const wide = await lateMatch('crude', ['Brent Crude', 'WTI Crude']);
-  if (!isTiles(view)) return;
+  if (!isTiles(view)) { // the line beside the late one gets its height, and the name in it stays at its place
+    const { late, first } = await lateMatch('brent', ['Brent Crude'], `${ITEM} .split-name`);
+    await seesText(splitRow(page, 'USO'), attentionText(view));
+    expect(late.y === first.y, `the late name is ${JSON.stringify(late)}, the first one ${JSON.stringify(first)}`);
+    return;
+  }
   await page.setViewportSize(VIEWPORTS.phone);
   const narrow = await lateMatch('brent', ['Brent Crude']);
   // the late tile stands in the line of the others, except in the one column of "Big tiles" on a phone
