@@ -3862,12 +3862,18 @@ Object.assign(PAGE_CHECKS, {
       });
       const wide = viewport.width >= 900, want = view === 'slim' ? { low: wide ? 28 : 44, columns: wide ? 2 : 1, chart: undefined } : { low: viewport.height === 340 ? 48 : 66, columns: 1, chart: viewport.width === 740 || wide ? 56 : 40 };
       expect(Math.floor(found.low) >= want.low && found.columns === want.columns && found.chart === want.chart && (view === 'rows' ? !wide || found.plain <= 70 : !wide || found.plain === 28), `${when}: the rows are ${JSON.stringify(found)}`);
-      if (view === 'rows' && viewport.width === 390) for (const slug of ['de30-eur', 'btc-usd']) { // an old price and its time stand on one line
-        const price = page.locator(`.split-row a[href^="/instruments/${slug}"] .split-price`);
-        await price.scrollIntoViewIfNeeded();
-        await price.locator('.small').waitFor({ timeout: SETTLE_CAP_MS });
-        const { height } = await price.boundingBox();
-        expect(height <= 20, `${when}: the old price of ${slug} is ${height} px high`);
+      if (view === 'rows' && viewport.width === 390) { // an old price and its time stand on one line and take no more width than a current price
+        const priceBox = async (slug, shown) => {
+          const price = page.locator(`.split-row a[href^="/instruments/${slug}"] .split-price`);
+          await price.scrollIntoViewIfNeeded();
+          await shown(price).waitFor({ timeout: SETTLE_CAP_MS });
+          return price.boundingBox();
+        };
+        const current = await priceBox('xau-usd', (price) => price.filter({ hasText: /^93\.02$/ }));
+        for (const slug of ['de30-eur', 'btc-usd']) {
+          const { width, height } = await priceBox(slug, (price) => price.locator('.small'));
+          expect(height <= 20 && Math.abs(width - current.width) <= 1, `${when}: the old price of ${slug} is ${width} by ${height} px, a current price is ${current.width} px wide`);
+        }
       }
       await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
       await priced(page);
