@@ -363,7 +363,7 @@ a:is(.bot-on, .chip), a.chips > *, label.chip { border-radius: var(--radius); } 
 .save-note { scroll-margin-bottom: 72px; } /* the message of a save scrolls into view above the bubble */
 /* the message of a save stays at the lower edge of the window beside the bubble, so that a tick at the top of the list does not scroll the page */
 :is(details[open]:has(.source-choice) + div, .scroll:has(> .bot-table) ~ .save-note) { position: sticky; bottom: 8px; scroll-margin-bottom: 0; margin-right: 36px; background: var(--surface); box-shadow: 0 8px var(--surface); }
-.source-choice input, .bot-table :is(a, button, input, select) { scroll-margin-bottom: 148px; } /* the message covers no focused control */
+.source-choice input, .bot-table :is(a, button, input, select) { scroll-margin-bottom: 148px; } /* the message covers no focused control */ .bot-control strong { display: inline-block; margin-right: -24px; white-space: nowrap; } /* one line that does not widen the column at 320 px */
 /* a label and its unit share one line above the field */
 .settings-page .filter-form label { display: block; } .settings-page .filter-form label > :is(input, select) { display: block; width: 100%; margin-top: 3px; }
 @media (min-width: 561px) {

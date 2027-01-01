@@ -224,9 +224,9 @@ function PausedBot({ name, off, pause, unread, readAgain, ended }: { name: strin
     void readAgain();
   };
   return (
-    <div ref={place} tabIndex={-1} role="group" aria-label={`${name} pause`} className="small" style={{ flex: '1 1 140px' }}>
-      {/* this line stands in each state, so a late failure of the read does not push the rows below down */}
-      <strong>{unread ? 'State unknown' : !pause ? '\u00a0' : off ? 'Off, loss limit reached' : 'Paused'}</strong>
+    <div ref={place} tabIndex={-1} role="group" aria-label={`${name} pause`} className="small" style={{ flex: '1 1 140px', minWidth: 0 }}>
+      {/* one line in each state, so a late failure of the read does not move the rows below; the reason names the loss limit */}
+      <strong>{unread ? 'State unknown' : !pause ? '\u00a0' : off ? 'Off, paused' : 'Paused'}</strong>
       {pause && <>
         <div>{pause.reason}</div>
         <button type="button" className={off ? 'ghost' : undefined} style={{ marginTop: 4 }} onClick={() => void resume(pause.id)}

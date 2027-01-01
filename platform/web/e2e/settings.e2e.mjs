@@ -1187,7 +1187,7 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   await toBots(page);
   await botBox(page, 'XAU/USD H1').click();
   await botBox(page, 'BTC/USD M5').click();
-  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per instrument" in the tab Alerts of Settings, then repeat your change\. A pair without a box there cannot be added in the console\. If the instrument is hidden, show it first in the tab Providers of Settings, under OANDA prices\.$/);
+  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per instrument" in the tab Alerts of Settings, then repeat your change\. Show a hidden instrument first in the tab Providers\. Other pairs without a box cannot be added\.$/);
   const { settings } = await stack.stored();
   assert.deepEqual([settings.maxCompletionTokens, settings.noTradeGateEnabled, settings.GNEWS_MODE], [77, false, 'off']);
   assert.deepEqual(Object.values(settings.bot.bots).map((b) => b.enabled).sort(), [false, true, true]);
@@ -1692,7 +1692,7 @@ for (const width of [1280, 390]) {
     await shows(smoke, 'closed trades lost 690.00, limit 666.67');
     await shows(card, '1 of 4 on, 2 paused'); // without the bot that is off
     assert.equal(await pausedBot(page, 'SMOKE/TEST H1').count(), 0);
-    await shows(pausedBot(page, 'XAU/USD H1'), 'Off, loss limit reached');
+    await shows(pausedBot(page, 'XAU/USD H1'), 'Off, paused');
     await ticked(botBox(page, 'XAU/USD H1'), false);
     await shows(pausedBot(page, 'BTC/USD M5'), 'closed trades lost 710.00, limit 666.67');
     assert.equal(await botBox(page, 'BTC/USD M5').count(), 0, 'a pair without a bot entry has a switch');
@@ -2139,7 +2139,7 @@ await scenario('the pause of a bot that is off is cleared, and the bot stays off
   stack.pause('XAU/USD', 'H1');
   const page = await open();
   const [card, bot, button] = [cardOf(page), pausedBot(page, 'XAU/USD H1'), clearOf(page, 'XAU/USD H1')];
-  await shows(bot, 'Off, loss limit reached');
+  await shows(bot, 'Off, paused');
   await shows(card, '2 of 3 on');
   assert.equal(await resumeOf(page, 'XAU/USD H1').count(), 0);
   const refuse = (route) => route.fulfill({ status: 500, json: { error: 'database is locked' } });
@@ -2367,7 +2367,8 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
   for (const part of [box, saved]) await inView(part);
   assert.equal(await page.evaluate(() => scrollY), 0, 'the tap scrolls the page');
   // the read after Resume fails late
-  const late = Promise.withResolvers(), places = () => card.locator('.bot-table td > a').evaluateAll((all) => all.map((el) => [el.innerText, el.getBoundingClientRect().top]));
+  const late = Promise.withResolvers(), rowTops = () => card.locator('.bot-table td > a').evaluateAll((all) => all.map((el) => [el.innerText, el.getBoundingClientRect().top]));
+  const places = async () => { const all = {}; for (const width of [721, 1440, 1728, 390]) { await page.setViewportSize({ width, height: 844 }); all[width] = await rowTops(); } return all; };
   answer = async (route) => { await late.promise; await route.fulfill({ status: 500, json: { error: 'store down' } }); };
   await resumeOf(page, order[0]).click();
   await says(pausedBot(page, order[0]), 'status', 'Resumed.');
