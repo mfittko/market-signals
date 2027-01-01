@@ -1596,10 +1596,12 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   `unreachable`, `server_error`, `bad_answer` or `unknown_symbol`, and its text is only this reason. `Feeds` turns each
   other error of a source into `timeout` or `bad_answer`, so no text of a provider reaches a route or a log. A request ends
   after 10 s, also for the chart, and after 5 s for the price.
-- An instrument page and a Desk tile show the last complete bars and no forming bar. After a good read, they ask again 5 s after
+- A Desk tile shows the last complete bars. An instrument page also shows the [unfinished bar](#unfinished-bar-of-an-alpaca-instrument),
+  for which it reads the M1 window too. After a good read, they ask again 5 s after
   the next bar is due by the calendar, so a closed market costs one read per pair after a start of the api. After a failed
   read, the page asks again after 8 s and the tile after 2 minutes, and the last good window stays. An answer without a
-  usable bar counts as a failed read.
+  usable bar counts as a failed read. Only for M1, the page then asks again 5 s after the next minute is due, at the latest
+  after 2 minutes.
 - A source can deliver a bar late. When the newest bar that has ended is missing in a good answer, the page and the tile
   show the other bars and ask once more after 2 minutes, or when the next bar is due if that is earlier. An interval
   without a trade therefore costs at most one extra read.
@@ -1609,7 +1611,7 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   the screen or at most 200 px above or below it asks for its price. While the market is closed, no request leaves, and the
   price route answers 502 with the code `market_closed`. The page then shows "market closed" with the time of the last
   candle, and the Desk tile shows "Market closed" in the place of the price.
-- The live and price routes wait at most 0.9 s for a source. After this wait, the price route answers 502 with `timeout`,
+- The live and price routes wait at most 0.9 s in all for a source. After this wait, the price route answers 502 with `timeout`,
   and the live route shows the last good window, if any. The read goes on, and the next poll gets its result. At most 4
   window reads of all new sources run at the same time, apart from the 4 places for the tiles of `oanda`.
 - While the first window of a pair is still read, the live route answers 503 with the code `candles_loading`. The page and
@@ -1774,6 +1776,24 @@ It asks for the key ID and the secret, sends up to 19 requests and stores nothin
 | Each line with `sip` or `delayed_sip`: HTTP 403 or 422 | Normal for an account without these feeds. The program does not use them yet, and the first funds need only the `iex` lines. |
 | HTTP 400 on any line | A field or value is wrong. Report the line before you add the funds. |
 
+#### Unfinished bar of an Alpaca instrument
+
+`GET /api/v1/instruments/{slug}/live` without `tile=1` ends with the unfinished bar, marked with `complete: false`. The chart
+draws it dashed and moves it with the live price. This also holds for a pair whose bars are stored. `liveFromStore` in
+`internal/api/live_store.go` builds the bar new for each answer and stores nothing:
+
+- The bar starts at the time of the answer minus 5 s, cut to the timeframe, and exists only when it lies fully inside a session.
+- It consists of its finished minutes from the M1 window in memory. The newest trade is added when it lies in the bar and no
+  finished minute holds it already.
+- Without a finished minute, as always on M1, it opens at the close of the bar before it in the same session, else at the
+  trade. Without a minute and a trade, there is no bar.
+- While the finished bar before it is late, that bar stays in the chart as a second dashed candle. After the close, the last
+  bar of the session stays in the same way.
+- When the newest read of the minutes failed, was empty or still goes on, the answer has no unfinished bar.
+
+The browser keeps the highest and the lowest price that it saw in the bar. After a reload, only the finished minutes and the
+newest trade count. Signals, alerts, agents, predictions and bots never get this bar.
+
 #### Add a stock or fund by its ticker
 
 While the source works, the card "Alpaca prices" has the field "Ticker". Enter for example AAPL and press "Find". A dialog
@@ -1834,8 +1854,9 @@ removal, the positions that it closed before stay closed.
 
 At most 16 instruments can be added beside SPY, QQQ, GLD and USO. A visible instrument needs at most 6 prices and one
 window in M1 per minute, which is 7 requests. The 20 instruments together need 140 requests per minute, and 160 in the first
-minute, which has one more window for each. The keeper adds at most 20 for the watched pairs. The free plan of Alpaca allows
-200.
+minute, which has one more window for each. The keeper adds at most 20 for the watched pairs. An open page on M5, M15 or M30
+adds at most one window in M1 per minute, beside the window of its own timeframe. With 20 watched pairs and one open page,
+`TestTwentyAlpacaMarketsKeepTheRequestLimit` counts at most 182 requests in 60 seconds. The free plan of Alpaca allows 200.
 
 A name with the word ETF, ETN or Fund puts the instrument into the market "funds" of the Desk, and each other one stands
 under "stocks", or "US stocks" with "Split". When a company changes its ticker, its instrument shows no price any more, or later the prices of another
