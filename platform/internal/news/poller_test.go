@@ -349,6 +349,26 @@ func TestAQuestionDoesNotWaitForAHangingSource(t *testing.T) {
 	}
 }
 
+func TestGDELTIsNotMissingDuringAReadAfterAGoodOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var q *questions
+		q = newQuestions(t, func(_ *http.Request, source string) (time.Duration, bool) {
+			if source == "gdelt" && q.count("gdelt") > 1 {
+				return never, true
+			}
+			return 0, true
+		})
+		q.ask(t, "A/USD")
+		synctest.Wait()
+		time.Sleep(3 * time.Minute)
+		missing, _ := q.ask(t, "A/USD")
+		synctest.Wait()
+		if n := q.count("gdelt"); missing != "" || n != 2 {
+			t.Errorf("during the second read %q is missing after %d requests to GDELT, want none and 2", missing, n)
+		}
+	})
+}
+
 func TestQuestionsShareOneRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := newQuestions(t, func(*http.Request, string) (time.Duration, bool) { return time.Second, true })
