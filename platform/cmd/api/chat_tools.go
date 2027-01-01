@@ -30,35 +30,76 @@ func readSource(r io.Reader, limit int64) ([]byte, error) {
 	return out, nil
 }
 
+// getSource returns the body and its ETag, or no body when the source still has the one of the given ETag.
+func getSource(ctx context.Context, client *http.Client, url, etag string, limit int64) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && etag != "" {
+		return nil, etag, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", errChatSource
+	}
+	data, err := readSource(resp.Body, limit)
+	return data, resp.Header.Get("ETag"), err
+}
+
 // chatTools has no news before start gives it the poller.
 func chatTools(client *http.Client) *chat.ToolGateway {
-	get := func(ctx context.Context, url string, limit int64) ([]byte, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return nil, errChatSource
-		}
-		return readSource(resp.Body, limit)
+	return &chat.ToolGateway{Rates: func(ctx context.Context, url string) ([]byte, error) {
+		data, _, err := getSource(ctx, client, url, "", 2<<20)
+		return data, err
+	}}
+}
+
+// keepSlowSources lets p read FXEmpire and Truth Social, and g answer from its memory.
+func keepSlowSources(g *chat.ToolGateway, p *news.Poller, client *http.Client) {
+	const fxEmpire, truthSocial = "fxempire", "truth-social"
+	etag := "" // of the last good read; p never runs two reads of one source at the same time
+	p.Slow = map[string]func(context.Context) ([]byte, error){
+		fxEmpire: func(ctx context.Context) ([]byte, error) {
+			// Keep chat read-only. The script otherwise writes the engine's archive and cache. 72 and 20 are the maximum of the tool.
+			data, err := chatNews(ctx, 72, 20, "skills/fxempire-analysis/scripts/fxempire_articles.mjs", "--db", "", "--cache", "")
+			if err != nil {
+				return nil, err
+			}
+			return chat.ReadArticles(data)
+		},
+		truthSocial: func(ctx context.Context) ([]byte, error) {
+			data, next, err := getSource(ctx, client, "https://ix.cnn.io/data/truth-social/truth_archive.json", etag, 32<<20)
+			if err != nil || data == nil {
+				return nil, err
+			}
+			posts, err := chat.ReadPosts(data, time.Now())
+			if err == nil {
+				etag = next
+			}
+			return posts, err
+		},
 	}
-	return &chat.ToolGateway{
-		Archive: func(ctx context.Context) ([]byte, error) {
-			return get(ctx, "https://ix.cnn.io/data/truth-social/truth_archive.json", 32<<20)
-		},
-		Rates: func(ctx context.Context, url string) ([]byte, error) {
-			return get(ctx, url, 2<<20)
-		},
-		Articles: func(ctx context.Context, hours, maxItems int) (string, error) {
-			// Keep chat read-only. The script otherwise writes the engine's archive and cache.
-			data, err := chatNews(ctx, hours, maxItems, "skills/fxempire-analysis/scripts/fxempire_articles.mjs", "--db", "", "--cache", "")
-			return string(data), err
-		},
+	g.Articles = func(ctx context.Context, hours, maxItems int) (string, error) {
+		kept, err := p.Kept(ctx, fxEmpire)
+		if err != nil {
+			return "", err
+		}
+		return chat.ChooseArticles(kept, hours, maxItems, time.Now())
+	}
+	g.Archive = func(ctx context.Context) ([]byte, error) {
+		kept, err := p.Kept(ctx, truthSocial)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(kept)
 	}
 }
 
@@ -79,7 +120,7 @@ func sentinelNews(p *news.Poller) func(context.Context, string, int) ([]byte, er
 	}
 }
 
-// ToolGateway sets the deadline. Keep the scripts' environment separate from API credentials.
+// The caller sets the deadline. Keep the scripts' environment separate from API credentials.
 func chatNews(ctx context.Context, hours, maxItems int, args ...string) ([]byte, error) {
 	// dev.sh and the LaunchAgent run the API from platform/. Refuse other launch directories.
 	dir, err := os.Getwd()
@@ -96,6 +137,9 @@ func chatNews(ctx context.Context, hours, maxItems int, args ...string) ([]byte,
 	cmd := exec.CommandContext(ctx, "node", args...)
 	cmd.Dir = root
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	if proxy := os.Getenv("HTTPS_PROXY"); proxy != "" { // as the requests of the api; the browser checks cut both off with it
+		cmd.Env = append(cmd.Env, "HTTPS_PROXY="+proxy, "NODE_USE_ENV_PROXY=1")
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second

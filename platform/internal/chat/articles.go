@@ -1,25 +1,78 @@
 package chat
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"time"
+	"unicode/utf16"
 
-// fxEmpireArticles mirrors the chat wrapper in scripts/signal-server.mjs.
-// The source applies the lookback and cap before returning its JSON.
-func fxEmpireArticles(hours, maxItems any, source func(hours, maxItems int) (string, error)) (string, error) {
-	out, err := source(articleLimit(hours, 72, 12), articleLimit(maxItems, 20, 6))
-	if err != nil {
+	"github.com/mfittko/market-signals/platform/internal/news"
+)
+
+const articleText = 300 // characters
+
+type article struct {
+	Title      string    `json:"title"`
+	Time       time.Time `json:"time"`
+	URL        string    `json:"url"`
+	Instrument string    `json:"instrument"`
+	Text       string    `json:"text"`
+}
+
+// ReadArticles returns the articles in the output of fxempire_articles.mjs without the fields that hold the same thing
+// twice. The script also ends well when FXEmpire did not answer, so an output without an article is an error.
+func ReadArticles(output []byte) ([]byte, error) {
+	var script struct {
+		Articles []struct {
+			Title, FullURL, Commodity, TextSnippet string
+			ISO                                    time.Time
+		}
+	}
+	if err := json.Unmarshal(output, &script); err != nil {
+		return nil, err
+	}
+	if len(script.Articles) == 0 {
+		return nil, errors.New("no articles")
+	}
+	var out []article
+	for _, a := range script.Articles {
+		text := []rune(a.TextSnippet)
+		out = append(out, article{a.Title, a.ISO, a.FullURL, a.Commodity, string(text[:min(len(text), articleText)])})
+	}
+	return json.Marshal(out)
+}
+
+// ChooseArticles returns the newest whole articles of the last hours as JSON that the gateway does not cut. The script
+// gives the newest first.
+func ChooseArticles(kept news.Kept, hours, maxItems int, now time.Time) (string, error) {
+	var all []article
+	if err := json.Unmarshal(kept.Items, &all); err != nil {
 		return "", err
 	}
-	var result map[string]json.RawMessage
-	if json.Unmarshal([]byte(out), &result) != nil || result == nil {
-		return out, nil
+	chosen, since := []article{}, now.Add(-time.Duration(hours)*time.Hour)
+	answer, err := withItems(kept, chosen)
+	for _, a := range all {
+		if err != nil || len(chosen) == maxItems {
+			break
+		}
+		if a.Time.Before(since) {
+			continue
+		}
+		var next []byte
+		if next, err = withItems(kept, append(chosen, a)); len(utf16.Encode([]rune(string(next)))) <= resultUnits {
+			chosen, answer = append(chosen, a), next
+		}
 	}
-	var articles []json.RawMessage
-	if raw := result["articles"]; raw != nil && (json.Unmarshal(raw, &articles) != nil || len(articles) > 0) {
-		return out, nil
+	return string(answer), err
+}
+
+func withItems(kept news.Kept, items any) ([]byte, error) {
+	data, err := json.Marshal(items)
+	if err != nil {
+		return nil, err
 	}
-	result["note"] = json.RawMessage(`"No articles in the window from either the live SSR source or the legacy hub. Use web search for current market news instead of retrying."`)
-	data, err := json.Marshal(result)
-	return string(data), err
+	kept.Items = data
+	return json.Marshal(kept)
 }
 
 func articleLimit(value any, upper, fallback int) int {

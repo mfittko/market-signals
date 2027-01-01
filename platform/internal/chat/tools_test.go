@@ -152,10 +152,9 @@ func TestToolNewsAndRates(t *testing.T) {
 		{"slug":"gold","name":"Gold","symbol":"XAU","last":0,"change":2,"percentChange":3,"lastUpdate":"now","currency":"USD","vendor":"v"},
 		{"slug":"silver","name":"silver","symbol":null,"last":null,"change":null,"percentChange":null,"lastUpdate":null,"currency":null,"vendor":null}]}`)
 	synctest.Test(t, func(t *testing.T) {
-		g.Archive = func(context.Context) ([]byte, error) {
-			return []byte(`[{"id":1,"created_at":"2000-01-01T00:00:00Z","content":"<b>Hello</b>"}]`), nil
-		}
-		checkTool(t, g, "truthsocial_posts", "{}", `[{"id":"1","createdAtISO":"2000-01-01T00:00:00.000Z","text":"Hello","url":null,"engagement":{"replies":0,"reblogs":0,"favourites":0}}]`)
+		const posts = `{"missing":["truth-social"],"items":[{"id":"1","createdAtISO":"2000-01-01T00:00:00.000Z","text":"a < b","url":null,"engagement":{"replies":1,"reblogs":0,"favourites":0}}]}`
+		g.Archive = func(context.Context) ([]byte, error) { return []byte(posts), nil }
+		checkTool(t, g, "truthsocial_posts", "{}", posts)
 	})
 }
 

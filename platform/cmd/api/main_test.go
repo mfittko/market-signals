@@ -1048,6 +1048,7 @@ const (
 
 // The api starts in platform/ with the list of the repository, and in a directory without the list.
 func TestStartFillsAnEmptyDatabaseAndStartsWithoutAList(t *testing.T) {
+	fakeNode(t, "exit 1") // in platform/, the api runs the script of FXEmpire after its start
 	for _, k := range []string{"MS_PULLBACK_JOURNAL", "MS_PULLBACK_START", "MS_LOGIN"} {
 		t.Setenv(k, "")
 	}
