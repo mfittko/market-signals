@@ -620,8 +620,8 @@ Do not revert the handoff change, and do not deploy a commit from before it. The
 
 - `notesFile`, `piBin`, `claudeBin`, `notifierBin` and `sttBin` keep their stored values. No route changes them, because
   `PATCH /api/v1/settings` refuses file and executable paths.
-- The **Paper bots** card on the page Bots changes the enabled state, the strategy and the allocation of a bot, and its button **Add bot**
-  adds a bot that is off. Change the risk and leverage of a bot with `PATCH /api/v1/settings`, as in step 4 of the
+- The **Paper bots** card on the page Bots changes the enabled state, the strategy and the allocation of a bot and the signal alerts
+  of its pair, and its button **Add bot** adds a bot that is off. Change the risk and leverage of a bot with `PATCH /api/v1/settings`, as in step 4 of the
   [live switch](#live-switch). Send the whole `bot` block.
 - No console field changes `consoleUrl`. Change it with `PATCH /api/v1/settings`. `switch-launchd.sh up` does not set it.
 

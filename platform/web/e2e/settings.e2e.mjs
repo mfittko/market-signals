@@ -287,7 +287,8 @@ for (const width of [1280, 390]) {
     const card = cardOf(page);
     assert.match(await card.innerText(), /A bot that is off opens nothing\. Its open position keeps its stop and target\. A strategy can exclude a pair, and then the bot opens nothing there\./);
     assert.doesNotMatch(await card.innerText(), /PATCH/);
-    for (const role of ['status', 'alert']) assert.equal(await card.getByRole(role).count(), 2, `a region ${role} is not mounted before a save`);
+    // of both saves and of a failed read of the settings
+    for (const role of ['status', 'alert']) assert.equal(await card.getByRole(role).count(), 3, `a region ${role} is not mounted before a save`);
     await box.focus();
     await page.keyboard.press('Space');
     await says(card, 'status', 'The WTICO/USD M5 paper bot is on.');
@@ -2570,7 +2571,7 @@ await scenario('the box in the row of a bot mutes a pair in use and ends any oth
   assert.deepEqual(await lists(), [GO_SETTINGS.watchers, 'WTICO/USD|M5, XAU/USD|H1']);
 
   const sent = patchesOf(page);
-  await m30.press('Enter');
+  await signalsBox(page, 'WTICO/USD M5').press('Enter'); // this bot has a stored allocation, so its form is valid
   await m30.click();
   await says(card, 'status', 'Saved. Signal alerts for SMOKE/TEST M30 are on.');
   assert.equal(sent.length, 1, 'Enter on the box saves the allocation');

@@ -1854,10 +1854,21 @@ scenario('an open page Bots shows a bot and an open Settings page the messages o
   // the read after the next click fails, and its error shows once, beside the message of the paid decisions
   down = true;
   const failedRead = async () => {
-    await expect(main.getByText('The settings could not be read: store down', { exact: true })).toHaveCount(1, { timeout: WAIT_MS });
-    await expect(main.getByText('Paid decisions are on.', { exact: true })).toBeVisible();
+    const failed = main.getByText('The settings could not be read: store down', { exact: true }), reload = main.getByRole('button', { name: 'Reload', exact: true });
+    const held = [main.getByText('Paid decisions are on.', { exact: true }), main.getByText(/^Not saved\. One pair stays watched\./)];
+    await expect(failed).toHaveCount(1, { timeout: WAIT_MS });
+    await expect(held[0]).toBeVisible();
+    // the box of the only watched pair gets its message without a request, so both notes hold one when the next read fails
+    await main.getByRole('checkbox', { name: `Signal alerts ${object}`, exact: true }).click();
+    await expect(held[1]).toBeVisible();
+    await Promise.all([page.waitForResponse(BASE + '/api/v1/settings'), reload.click()]);
+    for (const part of [...held, failed, reload]) await expect(part, 'both messages, the error and its button, each once').toHaveCount(1);
     down = false;
-    await main.getByRole('button', { name: 'Reload', exact: true }).click();
+    await reload.click();
+    await expect(failed).toHaveCount(0, { timeout: WAIT_MS });
+    await expect(reload).toHaveCount(0);
+    await expect(main.getByRole('group', { name: 'Paper bots', exact: true })).toBeFocused();
+    for (const part of held) await expect(part).toBeVisible();
   };
   for (const [n, name, path, control, step] of [[2, 'Bots page', '/bots', box, { ...bot('off', { status: 500, json: { error: 'internal error' } }, 'The result is unknown. Check the Bots page.', ['The bot has no open position.']), failedRead }],
     [3, 'Settings page', '/settings#alerts', alerts, messages('off', { status: 502, body: 'Bad Gateway' }, 'The result is unknown. Check the Settings page.')]]) {
