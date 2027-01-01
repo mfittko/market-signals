@@ -140,6 +140,7 @@ const holdChats = async (page) => {
   };
 };
 const FIRST_ANSWER = [{ type: 'thread', id: 'go:thread:e2e', title: 'First question' }, { type: 'turn', id: 'go:message:1' }, { type: 'delta', text: 'Part one' }];
+const BROKE_OFF = 'The answer broke off, so its text was removed. Ask again.'; // the error after visible text
 
 scenario('an answer continues over two quick page changes, and each question carries only the chart of its own page', async (page) => {
   const chats = await holdChats(page);
@@ -252,7 +253,7 @@ scenario('the text of an answer shows while it is written, disappears with a cal
   await expect(text('Gold is')).toBeVisible({ timeout: WAIT_MS });
   await chats.send(1, { type: 'error', error: 'chat failed' });
   const alert = copilot(page).getByRole('alert');
-  await expect(alert).toHaveText('The answer broke off, so its text was removed. Ask again.', { timeout: WAIT_MS });
+  await expect(alert).toHaveText(BROKE_OFF, { timeout: WAIT_MS });
   await expect(text('Gold is')).toHaveCount(0);
   await expect(last).toContainText('Opened Runs');
   await expect(log).toHaveAttribute('aria-busy', 'false');
@@ -276,7 +277,7 @@ scenario('the text of an answer shows while it is written, disappears with a cal
   // text before a call counts too, and without any text the reason of the error stays
   await ask(page, 'And silver?');
   await chats.send(4, part('Let me look.'), { type: 'tool', name: 'sentinel_news', state: 'running' }, { type: 'error', error: 'chat failed' });
-  await expect(alert).toHaveText('The answer broke off, so its text was removed. Ask again.', { timeout: WAIT_MS });
+  await expect(alert).toHaveText(BROKE_OFF, { timeout: WAIT_MS });
   await ask(page, 'And copper?');
   await chats.send(5, part('\n'), { type: 'error', error: 'chat failed' });
   await expect(alert).toHaveText('chat failed Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.', { timeout: WAIT_MS });
@@ -398,7 +399,7 @@ scenario('after a broken connection the question and the typed text stay, and th
   await see(conversation(page).getByText('Part one', { exact: true }), 'Part one', 'console.log');
   await messageField(page).fill('Next question');
   await chats.fail(0);
-  await see(copilot(page).getByRole('alert').filter({ hasText: 'Load failed' }), 'Load failed', 'console.log');
+  await see(copilot(page).getByRole('alert').filter({ hasText: BROKE_OFF }), BROKE_OFF, 'console.log');
   await see(conversation(page).getByText('First question', { exact: true }), 'First question', 'console.log');
   await holds(messageField(page), 'Next question', 'console.log');
   await sendButton(page).click();
@@ -568,7 +569,7 @@ scenario('the copilot shows its fixed questions first, then the suggestions of t
   await ask(page, 'This fails');
   await chats.send(3, { type: 'turn', id: 'go:message:4' }, { type: 'delta', text: 'Broken' });
   await chats.fail(3);
-  await see(copilot(page).getByRole('alert').filter({ hasText: 'Load failed' }), 'Load failed', 'console.log');
+  await see(copilot(page).getByRole('alert').filter({ hasText: BROKE_OFF }), BROKE_OFF, 'console.log');
   await asks.none(7, 'after a failed answer');
   await shows(threeOf('Answer'), 'after a stopped and a failed answer');
 
