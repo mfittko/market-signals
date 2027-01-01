@@ -145,7 +145,7 @@ You supply the rest:
 2. `MS_LOGIN` and an authenticator, when the api listens on an address that is not loopback (see [Login](#login)).
 3. A model provider with its key, on the Settings page. The provider `claude-code` needs no key. Pushover keys are optional.
    From then on, the alert filter makes paid calls for the watched pairs ([provider table](../docs/job-owners.md#alerts)).
-4. The watched pairs, in the card "Signal alerts per instrument" on the Settings page, which has a box for each timeframe
+4. The watched pairs, in the card "Signal alerts per instrument" on the Alerts page, which has a box for each timeframe
    of each instrument of OANDA, and a first strategy on the Strategies page. The pair of a bot has a box in step 5. You
    switch the signal alerts of an Alpaca instrument on with the box on its own page (see
    [Signal alerts of Alpaca](#signal-alerts-of-alpaca)).
@@ -596,7 +596,7 @@ has no effect. The command that copied `data/settings.json` into the store exist
   Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
   (`docs/write-preconditions.md`).
-- The checkbox under **Settings → Alerts and notifications** saves `noTradeGateEnabled` through this Go
+- The checkbox in the card "Alerts and notifications" under **Settings → Notifications** saves `noTradeGateEnabled` through this Go
   `PATCH` with `baseRevision`. It defaults to on. If you disable the gate, check the box again to restore suppression
   for Go alerts and new paper entries.
 - The operator routes need `Authorization: Bearer $MS_OPERATOR_TOKEN`. Without `MS_OPERATOR_TOKEN` they answer 401.
@@ -1956,8 +1956,8 @@ or removes.
 #### Signal alerts of Alpaca
 
 Open the page of a fund or a stock, choose a timeframe and tick "Signal alerts". The keeper then stores the bars of this pair,
-and the program records each flip and sends its message after the alert filter. The card "Signal alerts per instrument" in
-Settings lists an instrument of Alpaca only while one of its pairs is watched, and has the column M30 only then. The signals
+and the program records each flip and sends its message after the alert filter. The card "Signal alerts per instrument" on
+the Alerts page lists an instrument of Alpaca only while one of its pairs is watched, and has the column M30 only then. The signals
 also work while OANDA is switched off.
 
 | Refusal of `PATCH /api/v1/settings` | Status and code | Recovery |

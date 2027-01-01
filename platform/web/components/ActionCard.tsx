@@ -84,7 +84,7 @@ const ACTIONS: Record<Action['action'], (next: string, object: string) => Pick<F
   switch_bot: (next) => ({ name: `Switch a bot ${next}`, title: `Switch this bot ${next}?`, button: `Switch ${next}`, done: () => `The bot is ${next}.`, ...inSettings('/bots', 'Bots page') }),
   switch_pair_messages: (next) => ({
     name: `Switch flip and impulse messages ${next}`, title: `Switch the flip and impulse messages of this pair ${next}?`, button: `Switch ${next}`,
-    done: () => `The flip and impulse messages are ${next}.`, ...inSettings('/settings#alerts', 'Settings page'),
+    done: () => `The flip and impulse messages are ${next}.`, ...inSettings('/alerts#signal-alerts', 'Alerts page'),
   }),
   activate_strategy: (next, name) => ({
     name: 'Activate a strategy version', title: 'Activate this version?', button: 'Activate', done: () => `${next} is the active version now.`,

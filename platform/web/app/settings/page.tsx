@@ -5,7 +5,7 @@ import { api } from '@/lib/api';
 import { LABELS } from '@/lib/settings';
 import { activeProvider, DEFAULT_MODEL, llmPatch, withFlatModel, type StoredModel } from '@/lib/llm-patch';
 import { Card } from '@/components/ui';
-import { AlertsCard, CardSave, DesignCard, FilterCard, FilterModelCard, ModelPrice, PredictionCard, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
+import { AlertsCard, CardSave, DesignCard, FilterCard, FilterModelCard, ModelPrice, PredictionCard, unlessEdited, VoiceCard, type Run } from '@/components/MoreSettings';
 import { AlpacaKey } from '@/components/AlpacaKey';
 import { AlpacaPrices } from '@/components/AlpacaPrices';
 import { OandaPrices } from '@/components/OandaPrices';
@@ -38,11 +38,10 @@ export default function SettingsPage() {
         ['providers', <AlpacaKey changed={keyChanged} />],
         ['providers', <AlpacaPrices keyChange={keyChange} />],
         ['providers', <OandaPrices reload={reloadAll} />],
-        ['alerts', <WatchersCard reload={reloadAll} />],
         ['theme', <DesignCard />],
         ['models', <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>],
         ['models', <FilterModelCard s={s} reload={reloadAll} epoch={epoch} />],
-        ['alerts', <CardSave name="Alerts and notifications" reload={reloadAll}>{(save) => <AlertsCard s={s} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>],
+        ['notifications', <CardSave name="Alerts and notifications" reload={reloadAll}>{(save) => <AlertsCard s={s} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>],
         ['filter', <CardSave name="Signal filter and news" reload={reloadAll}>{(save) => <FilterCard key={epoch} s={s} {...save} />}</CardSave>],
         ['models', <CardSave name="Prediction model" reload={reloadAll}>{(save) => <PredictionCard key={epoch} s={s} {...save} />}</CardSave>],
         ['models', <CardSave name="Voice" reload={reloadAll}>{(save) => <VoiceCard key={epoch} s={s} {...save} />}</CardSave>],
