@@ -90,9 +90,10 @@ export const DesignCard = () => <Card title="Theme"><div className="form">
 
 type Reload = () => Promise<boolean>;
 // The result of a Go save, beside the control that saved. Both regions stay mounted, so a screen reader announces a change.
-export function SaveNote({ saving: { note: saved, setNote, saves }, reload, card }: { saving: ReturnType<typeof useGoSave>; reload: Reload; card: RefObject<HTMLDivElement | null> }) {
+// ownOnly: another note beside this one shows the shared read error.
+export function SaveNote({ saving: { note: saved, setNote, saves }, reload, card, ownOnly }: { saving: ReturnType<typeof useGoSave>; reload: Reload; card: RefObject<HTMLDivElement | null>; ownOnly?: boolean }) {
   const { error } = useSettings();
-  const note = saved ?? (error ? { ok: false, text: `The settings could not be read: ${error}`, conflict: true } : null);
+  const note = saved ?? (error && !ownOnly ? { ok: false, text: `The settings could not be read: ${error}`, conflict: true } : null);
   const button = useRef<HTMLButtonElement>(null);
   const region = useRef<HTMLDivElement>(null);
   useEffect(() => {

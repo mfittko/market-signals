@@ -168,7 +168,7 @@ Run the live commands from `platform/` of the main checkout. Check these points 
 - The console notifications are on, if you want them after the handover. Open Settings in each browser that you use.
   Under "Alerts and notifications", allow notifications and tick "Signals sent as alerts, new alert rule fires, and
   follow-through watches". The console raises a notification only while one of its tabs is open. Tick the pairs that you
-  want alerts for under "Signal alerts per instrument". When no pair is stored, Go still watches the default pair, which is
+  want alerts for under "Signal alerts per instrument". The pair of a bot has the same box in its row on the page Bots. When no pair is stored, Go still watches the default pair, which is
   `instrument` and `granularity` of the settings, else `BCO/USD` on M5 (`platform/internal/scheduler/cadence.go`), and
   the console shows its signals.
 - The filter provider has a Go backend. This query prints `provider` and `llmFallbackProvider` from the Go store:
@@ -623,8 +623,8 @@ Do not revert the handoff change, and do not deploy a commit from before it. The
 
 - `notesFile`, `piBin`, `claudeBin`, `notifierBin` and `sttBin` keep their stored values. No route changes them, because
   `PATCH /api/v1/settings` refuses file and executable paths.
-- The **Paper bots** card on the page Bots changes the enabled state, the strategy and the allocation of a bot, and its button **Add bot**
-  adds a bot that is off. Change the risk and leverage of a bot with `PATCH /api/v1/settings`, as in step 4 of the
+- The **Paper bots** card on the page Bots changes the enabled state, the strategy and the allocation of a bot and the signal alerts
+  of its pair, and its button **Add bot** adds a bot that is off. Change the risk and leverage of a bot with `PATCH /api/v1/settings`, as in step 4 of the
   [live switch](#live-switch). Send the whole `bot` block.
 - No console field changes `consoleUrl`. Change it with `PATCH /api/v1/settings`. `switch-launchd.sh up` does not set it.
 
