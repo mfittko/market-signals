@@ -142,7 +142,7 @@ After that start, the account exists and keeps its own balance.
 You supply the rest:
 
 1. `MS_WORKER_TOKEN`, `MS_INGEST_TOKEN` and `MS_OPERATOR_TOKEN` in the env file. `dev.sh` creates only the first two.
-2. `MS_LOGIN`, when the api listens on an address that is not loopback (see [Login](#login)).
+2. `MS_LOGIN` and an authenticator, when the api listens on an address that is not loopback (see [Login](#login)).
 3. A model provider with its key, on the Settings page. The provider `claude-code` needs no key. Pushover keys are optional.
    From then on, the alert filter makes paid calls for the watched pairs ([provider table](../docs/job-owners.md#alerts)).
 4. The watched pairs, in the card "Signal alerts per instrument" on the Settings page, which has a box for each timeframe
@@ -160,10 +160,11 @@ No further switch starts the jobs. With a restored store, read
 
 ### Login
 
-`MS_LOGIN=<name>:<password>` makes the api ask for a login. One copy has one login. While `MS_LOGIN` is unset or empty,
-the api asks for none and refuses to start on an address that is not loopback (`MS_API_ADDR`, `-addr`).
-When a session is missing or ends, the console shows only a login page. After the login, the same address opens again.
-The Settings page has a "Log out" button.
+`MS_LOGIN=<name>:<password>` makes the api ask for a name, a password and a code. The code comes from an authenticator, an
+app that shows a new code of six digits every 30 seconds. No setting turns the code off. One copy has one login. While
+`MS_LOGIN` is unset or empty, the api asks for none and refuses to start on an address that is not loopback (`MS_API_ADDR`,
+`-addr`). When a session is missing or ends, the console shows only a login page. After the login, the same address opens
+again. The Settings page has a "Log out" button.
 
 `scripts/dev.sh` passes `MS_LOGIN` to the api, but not to the worker or the console.
 
@@ -171,10 +172,11 @@ The Settings page has a "Log out" button.
   and restart the api. The name has 1 to 40 characters of `a-z`, `0-9`, `.`, `_` and `-`, and `local` is not allowed. The
   password has at least 16 characters. The shell reads the env file, so put a value with other characters in single
   quotes. The api refuses to start with an invalid value.
+- Set up the authenticator before the first login, as described [below](#set-up-the-authenticator).
 - Log in with `POST /api/v1/session`. It returns `{"login": true, "user": "<name>"}`, or 404 while no login is configured.
   The answer sets the cookie `ms_session`, which is valid for 30 days and survives an api restart. This stores it in the
   file `ms-cookie` and reads the settings with it. curl reads the body from the terminal, so the password does not reach
-  the shell history. Type `{"user": "<name>", "password": "<password>"}`, press Enter and then Ctrl-D:
+  the shell history. Type `{"user": "<name>", "password": "<password>", "code": "<code>"}`, press Enter and then Ctrl-D:
 
   ```sh
   curl -c ms-cookie -d @- http://127.0.0.1:8081/api/v1/session
@@ -184,24 +186,84 @@ The Settings page has a "Log out" button.
 - `GET /api/v1/session` returns the user name and whether a login is configured: `{"login": true, "user": "<name>"}`.
   Without a login it returns `{"login": false, "user": "local"}`.
 - `DELETE /api/v1/session` logs out one browser by removing its cookie. It returns `{"ok": true}`.
-- To end all sessions, set a new password and restart the api.
-- To remove the login, delete the line and restart the api. The api must then listen on loopback.
+- To end all sessions, set a new password and restart the api. The authenticator stays. A new authenticator and a new
+  recovery code also end all sessions.
+- To remove the login, delete the line and restart the api. The api must then listen on loopback. It does not read the
+  authenticator then.
 
-A request without a valid session gets 401 with the code `login_required`, also for an unknown path. A wrong name or
-password gets 401 with `login_failed`, and the api logs one warning without the entered values. The routes with a worker,
-ingest or operator token need that token and no session. `GET /api/v1/health` without a session returns only `ok` and
-`build`. A direct call from the same machine without a proxy header gets the full answer, because the watchdog needs it.
+A request without a valid session gets 401 with the code `login_required`, also for an unknown path. A wrong name, password
+or code gets 401 with `login_failed`, and the api logs one warning without the entered values. The answer does not say which
+value is wrong.
+
+#### Set up the authenticator
+
+1. Create a recovery code on the machine of the api. This works while the api runs and while it is stopped. In a container,
+   see [Create a recovery code](deploy/README.md#create-a-recovery-code). In a checkout, run this in `platform/`. The name is
+   the one of `MS_LOGIN`:
+
+   ```sh
+   go run ./cmd/api -db <database file> -recovery-code <name>
+   ```
+
+   The command prints 16 characters: letters and the digits 2 to 7. It also removes the present authenticator and ends all sessions.
+2. Log in on the phone with the name, the password and the recovery code in the field "Code". Small letters, spaces and
+   dashes do not matter.
+3. Press "Open the authenticator". When no app opens, or when the authenticator is on another device, enter the key there as
+   text. The type is "time-based".
+4. Write the next recovery code down. Do not take a screenshot.
+5. Enter the first code of the authenticator and press "Finish the setup". This browser is then logged in, and the old
+   authenticator, the used recovery code and all other sessions stop working.
+
+Steps 2 to 4 change nothing. When the page closes before step 5, log in with the same recovery code again. It shows the same
+key until the api restarts, and then a new key. After a restart, reload the page, log in with the recovery code again and
+replace the entry in the app. When the connection fails in step 5, reload the page and log in with the name, the password and
+the next code of the new authenticator; when this is refused, the setup is not complete, so log in with the same recovery code
+again. When you lost the next recovery code, run the command and set up again.
+
+Each time a recovery code opens the setup, the api logs the warning "the setup of an authenticator was opened". When you did
+not open the setup, run the command and set up again. Set a new password as well, which ends all sessions: a stranger
+who opened a setup knows the password. Until the api restarts, an open setup keeps its key. A person who saw the key
+before you therefore keeps access when you finish that setup.
+
+- Lost phone: log in with your recovery code and set up the new phone. Without the recovery code, run the command first.
+- Stolen phone: run the command first. Then restart the api, which ends an open voice session. Then set up a new phone.
+- A code works once. The api takes the present code, the one before and the one after. For logins on two devices in the same
+  30 seconds, wait for the next code.
+- After 10 wrong codes with the right password within 24 hours, each further code gets 429 with `login_limited`, and
+  `Retry-After` holds the seconds until 24 hours after the first wrong one. Open sessions and the recovery code still work.
+  A wrong name or password does not count. When you did not enter these codes yourself, somebody knows the password: set a
+  new one.
+- The clocks of the server and the phone must be right to about 30 seconds. With a wrong clock no code works, also not the
+  first one of a setup. Correct the clock first.
+- The database and its backups hold the key of the authenticator and the session key as plain text, and the recovery code only
+  as a hash value. The session key signs the sessions together with the password.
+
+With `POST /api/v1/session`, a recovery code in `code` returns `setup` with `secret`, `link` and `recoveryCode`, and no
+cookie. The same body with the first code in `newCode` completes the setup.
+
+#### Ways without the authenticator
+
+- The routes below `/api/v1/operator/` and the two routes for engine events need their token and no session.
+- The routes below `/api/v1/runtime/` need the token of the worker and a direct call from the same machine. A request through
+  the console or from another machine gets 404.
+- `GET /api/v1/health` without a session returns only `ok` and `build`. A direct call from the same machine without a proxy
+  header gets the full answer, because the watchdog needs it.
+- Who can open a shell on the machine or read the database file needs no login.
 
 Known limits:
 
-- A logout removes the cookie from one browser only. A copied cookie works until its 30 days end or the password changes.
-- An open event stream continues until it reconnects.
-- An open [voice session](#voice-conversation) continues after a logout or an expired login until it ends, at most 10 minutes
-  after its start. In that time it still answers questions and can switch an alert rule or store an inactive draft.
+- A logout removes the cookie from one browser only. A copied cookie works until its 30 days end or until all sessions end.
+- An open event stream ends at most 15 seconds after its session.
+- An open [voice session](#voice-conversation) is the exception. It continues after the end of its login until it ends, at
+  most 10 minutes after its start, or until a restart of the api. In that time it still answers questions and can switch an
+  alert rule or store an inactive draft.
+- A false login page can catch the password and a fresh code. Check the address before you log in.
 - The browser also sends the cookie to other programs on the same host name with another port. Give a public copy its own
   host name.
+- The origin check of the api compares the host and the port and ignores the scheme. An
+  [ingress](deploy/README.md#open-a-copy) must therefore redirect HTTP to HTTPS.
 - When a session ends while you type in the console, the login loses the text. This can happen once in 30 days.
-- The api does not limit login attempts.
+- The api does not limit attempts with a wrong name or password, because it cannot tell a stranger from you.
 - `scripts/smoke.sh` does not work on a stack with a login.
 
 ## Engine events
@@ -240,6 +302,8 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | Instrument scope comes from the snapshot and ignores model arguments | `api_test.go` |
 | Forming candles never reach an agent | `api_test.go` |
 | With a login, every registered route except the login, health and the token routes answers 401 without a session | `api/login_test.go` `TestEveryRouteWithoutASessionNeedsALogin` |
+| The password alone opens and signs no session, a code works once, and 10 wrong codes in 24 hours stop further codes | `api/factor_test.go` |
+| Each worker route answers only a direct call from the same machine | `api/factor_test.go` `TestEachRuntimeRouteAnswersOnlyADirectLocalCall` |
 | Failure, malformed output, exhausted attempts and expiry all end in a recorded hold | `queue_test.go`, `runtime_test.go` |
 | An invalid proposal (wrong-side stop, halted, stale, foreign position) is rejected and stays uncommitted | `domain/decision_test.go`, `queue_test.go` |
 | Timed follow-up releases the worker and resumes with a fresh attempt | `queue_test.go` |
@@ -288,7 +352,7 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 | Awaiting approval state | present in the schema, unused because nothing executes |
 | Pi runtime | not built; see the spike findings |
 | Checkpoint and resume | reported as unsupported; an interrupted attempt is recorded and a bounded replacement starts fresh |
-| Auth | loopback only without a [login](#login), one login per copy, bearer tokens for worker, engine event and operator endpoints, origin guard on browser writes |
+| Auth | loopback only without a [login](#login), one login with an authenticator per copy, bearer tokens for worker, engine event and operator endpoints, origin guard on browser writes |
 | Go port of the portfolio engine | the Go paper ledger is built; see [Paper ledger](#paper-ledger) |
 
 ## Console contract
