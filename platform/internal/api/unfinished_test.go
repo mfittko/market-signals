@@ -166,7 +166,8 @@ func TestTheLastBarOfASessionStaysUntilItsFinishedBarCanBeRead(t *testing.T) {
 			for _, step := range []struct {
 				hour, minute, second int
 				want                 string
-			}{{21, 0, 3, last}, {21, 0, 6, c.at210006}, {21, 2, 6, c.at210206}, {22, 0, 0, c.at22}, {38, 35, 6, "14:30"}} { // the next session
+			}{{21, 0, 3, last}, {21, 0, 6, c.at210006}, {21, 2, 6, c.at210206}, {22, 0, 0, c.at22},
+				{38, 31, 6, c.at22 + " | 14:30 100 103 98 101 1"}, {38, 35, 6, "14:30"}} { // the next session
 				sleepUntil(step.hour, step.minute, step.second)
 				source.expect(t, get, "M5", step.want)
 			}

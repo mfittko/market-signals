@@ -216,7 +216,11 @@ func unfinished(now time.Time, dur time.Duration, done, minutes []marketdata.Can
 	running := now.UTC().Add(-tileDelay).Truncate(dur) // tileDelay late, because the finished bar can be read only then
 	before, newest := running.Add(-dur), minutes[len(minutes)-1].Time
 	if _, ok := marketdata.SessionOpen(dur, before); !ok {
-		before = newest.Truncate(dur) // outside a session, the newest minute names the last bar
+		for _, m := range minutes { // outside a session, the newest minute before the running bar names the last bar
+			if m.Time.Before(running) {
+				before = m.Time.Truncate(dur)
+			}
+		}
 	}
 	if traded.Before(newest.Add(time.Minute)) {
 		traded = time.Time{} // a finished minute holds it already
