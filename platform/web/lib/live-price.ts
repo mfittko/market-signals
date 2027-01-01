@@ -20,12 +20,14 @@ function useNear() {
 // Green or red shows the direction of the last change; the first colour compares with the api's previous different mid. A failed poll hides the price.
 // shortcut: one poll per near card, and the others ask nothing; the api caches 1 s per instrument, add a batch endpoint if many are near at once.
 const PRICE_POLL_MS = 2000;
-export type Tick = { mid: number; dir: number; time: string | null };
-export const liveTitle = ({ time }: Tick) => (time ? `Live price, ${when(time)}` : 'Live price');
+export type Tick = { mid: number; dir: number; time: string | null; closed?: boolean };
+export const liveTitle = ({ time, closed }: Tick) => `${closed ? 'Market closed, last price' : 'Live price'}${time ? `, ${when(time)}` : ''}`;
+// `last` is the last price of a closed market. It stays apart from the live price `p`, because only that one moves a candle.
 export function useLivePrice(slug: string) {
   const { ref, near } = useNear();
   const [p, setP] = useState<Tick | null>(null);
   const [closed, setClosed] = useState(false); // only a market with a calendar says so
+  const [last, setLast] = useState<Tick | null>(null);
   useEffect(() => {
     if (!near) return;
     setP(null); // the price from before the return can be old, and a request that hangs would leave it there
@@ -39,8 +41,15 @@ export function useLivePrice(slug: string) {
         // the first colour comes from the api's previous different mid; later ones from this card's own last mid
         if (dead || !Number.isFinite(r.mid)) return;
         setClosed(false);
+        setLast(null);
         setP((o) => ({ mid: r.mid, time: r.time ?? null, dir: Math.sign(r.mid - (o?.mid ?? r.prevMid ?? r.mid)) || (o?.dir ?? 0) }));
-      } catch (e) { if (!dead) { setP(null); setClosed((e as ApiError).code === 'market_closed'); } }
+      } catch (e) {
+        if (dead) return;
+        const { code, body } = e as ApiError, shut = code === 'market_closed', old = body?.last as { mid: number; time: string } | undefined;
+        setP(null);
+        setClosed(shut);
+        setLast(shut && old ? { ...old, dir: 0, closed: true } : null);
+      }
       finally { busy = false; }
     };
     void pull();
@@ -48,5 +57,5 @@ export function useLivePrice(slug: string) {
     document.addEventListener('visibilitychange', pull); // a returning tab refreshes at once instead of showing the old mid
     return () => { dead = true; clearInterval(t); document.removeEventListener('visibilitychange', pull); };
   }, [slug, near]);
-  return { ref, near, p, closed };
+  return { ref, near, p, closed, last };
 }

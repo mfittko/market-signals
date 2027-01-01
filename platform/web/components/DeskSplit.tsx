@@ -24,14 +24,14 @@ const spanText = (gran: string, bars: number) => { const hours = bars * barMs(gr
 
 // One instrument in each view: globals.css arranges the same parts. One tick gives the price and moves the last candle.
 function Row({ r, href, title, star, facts, details, warnings, heading, gran, display }: { r: DeskRow; href: string; title: string; gran: string; display: Display } & Record<'star' | 'facts' | 'details' | 'warnings' | 'heading', ReactNode>) {
-  const { ref, near, p, closed } = useLivePrice(r.slug), now = Date.now(), { lead, second } = shortName(r);
+  const { ref, near, p, closed, last } = useLivePrice(r.slug), shown = p ?? last, now = Date.now(), { lead, second } = shortName(r);
   // an old OANDA price also shows its time, because the api gives the last one at any time; only a fund or a stock says that its market is closed
-  const old = p && (noSignals(r.symbol) ? oldTrade(r.symbol, p.time, now) : oldPrice(p.time, now));
+  const old = shown && (shown.closed ? oldPrice(shown.time, Infinity) : noSignals(r.symbol) ? oldTrade(r.symbol, shown.time, now) : oldPrice(shown.time, now));
   const link = <Link href={href} title={title} className={display.tiles ? 'card inst' : undefined}>
     <span className="split-name"><strong>{lead}</strong><span className="comma">, </span><span className="muted">{second}</span></span>
     <span className="split-foot">
-      <span ref={ref} className={`num split-price${display.id === 'big-tiles' ? ' price' : ''}${p && !old ? '' : ' muted'}`} title={p && !old ? liveTitle(p) : undefined}>
-        {p ? p.mid : closed ? 'Market closed' : '–'}{old && <span className="small">{old}</span>}</span>
+      <span ref={ref} className={`num split-price${closed && !shown ? ' small' : display.id === 'big-tiles' ? ' price' : ''}${shown && !old ? '' : ' muted'}`} title={shown && (shown.closed || !old) ? liveTitle(shown) : undefined}>
+        {shown ? shown.mid : closed ? 'Market closed' : '–'}{old && <span className="small">{old}</span>}{shown?.closed && <span className="sr-only"> Market closed</span>}</span>
       <span className="split-facts small">{facts}</span>
     </span>
     {display.bars > 0 && <div className="split-chart"><MiniCandles join slug={r.slug} gran={gran} near={near} height={display.height} bars={display.bars} price={p} /></div>}

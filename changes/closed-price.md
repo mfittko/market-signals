@@ -1,0 +1,1 @@
+- Console: while its market is closed, a fund or a stock shows its last price in grey with the weekday and time in each view of the Desk, as an old OANDA price in "Split" does. The tooltip says "Market closed, last price" with the full time. Only without a last price, "Market closed" stands there in small letters
