@@ -36,6 +36,7 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
     try {
       const now = await api<Health>('/health', { signal: AbortSignal.timeout(READ_LIMIT_MS) });
       if (n !== reads.current) return;
+      if (typeof now.ok !== 'boolean') throw new Error('the answer holds no state'); // api() gives {} for a body that is not JSON
       setHealth(now);
       setPauses((old) => new Map([...[...(old?.keys() ?? [])].map((pair) => [pair, null] as const), ...pausesOf(now)]));
       setUnread('');
@@ -136,7 +137,7 @@ function PaidDecisions({ health, opened, changed }: { health?: Health; opened: (
         <label className="field" style={{ gridTemplateColumns: 'auto 1fr', alignItems: 'center', columnGap: 12 }}><span>Operator token</span><input ref={token} type="password" autoComplete="off" /></label>
         {refusal && <p className="msg err" role="alert">{refusal}</p>}
       </>}>
-      {ask.on ? `Each bot that is on then makes at most one paid model call for each event of its pair. Bots use the OpenAI key from Chat and model. The provider claude-code does not work for bots. Calls stop at the daily limit of $${ask.cap}.`
+      {ask.on ? `Each bot that is on then makes at most one paid model call for each event of its pair. Bots use the OpenAI key from Chat and model in Settings. The provider claude-code does not work for bots. Calls stop at the daily limit of $${ask.cap}.`
         : 'The bots then make no new decision. Open positions keep their stop and target.'}
     </ConfirmDialog>
   </>;

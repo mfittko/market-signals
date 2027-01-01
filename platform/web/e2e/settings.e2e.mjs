@@ -1187,7 +1187,7 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   await toBots(page);
   await botBox(page, 'XAU/USD H1').click();
   await botBox(page, 'BTC/USD M5').click();
-  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per instrument" in the tab Alerts of Settings, then repeat your change\. Show a hidden instrument first in the tab Providers\. Other pairs without a box cannot be added\.$/);
+  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per instrument" in the tab Alerts of Settings, then repeat your change\. Show a hidden instrument first in the tab Providers, then reload the page\. Other pairs without a box cannot be added\.$/);
   const { settings } = await stack.stored();
   assert.deepEqual([settings.maxCompletionTokens, settings.noTradeGateEnabled, settings.GNEWS_MODE], [77, false, 'off']);
   assert.deepEqual(Object.values(settings.bot.bots).map((b) => b.enabled).sort(), [false, true, true]);
@@ -2390,7 +2390,7 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
 
   // the body of the stalled answer never ends, and its server ends with the suite
   const url = `http://127.0.0.1:${await listen(createServer((_, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"ok":true,'); }).unref())}/`;
-  for (const [state, next] of [['failed', (route) => route.fulfill({ status: 500, json: { error: 'store down' } })], ['hanging', () => {}], ['stalled', (route) => route.continue({ url })]]) {
+  for (const [state, next] of [['failed', (route) => route.fulfill({ status: 500, json: { error: 'store down' } })], ['hanging', () => {}], ['stalled', (route) => route.continue({ url })], ['unreadable', (route) => route.fulfill({ status: 200, body: 'not JSON' })]]) {
     answer = next;
     await page.reload();
     const alert = card.getByRole('alert').filter({ hasText: 'The state of the paper bots could not be read' });
