@@ -138,7 +138,7 @@ func TestAStockIsStoredOnlyAfterTheConfirmationAndWorksAsAFund(t *testing.T) {
 		sleepUntil(15, 0, 10)
 		for _, frame := range []string{"M1", "M5", "M15", "M30"} {
 			for _, tile := range []string{"", "&tile=1"} {
-				if got := want(t, s, "GET", "/api/v1/instruments/alp-aapl/live?granularity="+frame+tile, "", "200"); !strings.Contains(got, `"close":501`) {
+				if got := want(t, s, "GET", "/api/v1/instruments/alp-aapl/live?granularity="+frame+tile, "", "200"); !strings.Contains(got, `"close":501`) || strings.Contains(got, `"complete":false`) != (tile == "") {
 					t.Errorf("%s%s: %.200s", frame, tile, got)
 				}
 			}
@@ -224,7 +224,7 @@ func onlyATicker(t *testing.T) {
 	}
 	want(t, s, "GET", "/api/v1/instruments/alp-brkb/live?granularity=M5", "", "200")
 	if got, asked := storedFunds(t, d), n.requests(); !strings.Contains(got, "ALP/BRKB alpaca BRK.B stock") ||
-		!slices.Equal(asked, []string{"paper-api.alpaca.markets/v2/assets/AAPL", "paper-api.alpaca.markets/v2/assets/BRK.B", "data.alpaca.markets/v2/stocks/bars BRK.B"}) {
+		!slices.Equal(asked, []string{"paper-api.alpaca.markets/v2/assets/AAPL", "paper-api.alpaca.markets/v2/assets/BRK.B", "data.alpaca.markets/v2/stocks/bars BRK.B", "data.alpaca.markets/v2/stocks/bars BRK.B"}) { // M5 and M1, and no price on a Saturday
 		t.Errorf("stored %s, asked %v", got, asked)
 	}
 	for _, path := range []string{"/api/v1/sources/oanda/instruments", "/api/v1/sources/none/instruments"} {
@@ -492,7 +492,7 @@ func TestASymbolThatIsUsedAgainShowsNothingOfTheOldMarket(t *testing.T) {
 		time.Sleep(11 * time.Second) // the next price is due
 		n.delay = time.Second        // a price and a window of the old market still load during the removal
 		var reads sync.WaitGroup
-		for _, path := range []string{"live?granularity=M15", "price"} {
+		for _, path := range []string{"live?granularity=M15&tile=1", "price"} { // a page would first wait for the price
 			reads.Go(func() { send(s, "GET", at+path, "") })
 		}
 		synctest.Wait()
@@ -507,6 +507,14 @@ func TestASymbolThatIsUsedAgainShowsNothingOfTheOldMarket(t *testing.T) {
 				}
 			}
 			time.Sleep(6 * time.Second) // the old reads have ended, and the first new price is still kept
+		}
+		synctest.Wait()
+		n.delay = 0
+		time.Sleep(10 * time.Second) // a new price is due
+		for _, frame := range []string{"M5", "M15"} {
+			if got := want(t, s, "GET", at+"live?granularity="+frame, "", "200"); !strings.Contains(got, `"open":21,"high":21,"low":20.5,"close":20.5,"volume":0,"complete":false`) {
+				t.Errorf("%s has no unfinished bar of the new market", frame)
+			}
 		}
 	})
 }
