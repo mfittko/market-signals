@@ -1108,6 +1108,14 @@ The model can make tool calls in seven of the at most eight rounds of an answer 
     item has the flag.
   - `newest` and `oldest` are the times of the listed items, and `lastRead` is the start of the last read of the sources.
     `missing` names each source that failed or did not answer in time. GDELT is in it only when its last finished read failed.
+- `fxempire_articles` and `truthsocial_posts` answer from the memory of the api and ask for the latest items at the same time
+  (see [News poll](#news-poll)). A question waits at most 3.5 seconds.
+  - `missing` names the source, `fxempire` or `truth-social`, when its last read failed or is late. `lastRead` is the start of
+    the read that gave the items. After a restart, a question before the first good read gets no items and no `lastRead`.
+  - An article has the title, the time, the link, the instrument and at most 300 characters of its text. The answer has only
+    whole articles, the newest first, within the 8,000 characters of a result. `hours` goes up to 72.
+    `maxItems` counts the articles of the whole answer over all instruments. It goes up to 20 and is 20 by default.
+  - `truthsocial_posts` goes back up to 336 hours. A result above 8,000 characters is cut at its end, as for each tool.
 - In the script `sentinel_news.mjs` of the skill, GDELT, NewsAPI.ai and GNews start with the other sources and have 3.5 seconds
   each. The other sources have 15 seconds. The sentinel briefing uses the same limits.
 - The log has one line `chat step` for each round and each call that ran: `kind` (`round` or `call`), `name` (the tool, or `chat` or
@@ -1981,6 +1989,15 @@ api ticks it one minute after the previous tick returned.
 - A read takes at most 10 items of each source, and each of its two stores takes at most 30. The items above these limits are
   not stored, and a later read finds them only while they are in its window.
 - A stop of the api ends the running reads, and the poller waits for them. A question that stops does not end its read.
+- The poller also keeps the articles of FXEmpire of the last 72 hours and the posts of Truth Social of the last 14 days. They
+  stay in memory only, and never go into the table `news`. It reads both after the start and every 30 minutes, apart from the
+  ticks, also when the queries file does not load.
+  - A read that ended less than 5 minutes ago counts as the latest. A read has at most 2 minutes. A failed read writes the log
+    line `news source failed` and keeps the last good items. A read without any article or post counts as failed.
+  - FXEmpire is read with `skills/fxempire-analysis/scripts/fxempire_articles.mjs`, so the api needs `node`. The script gets
+    only `PATH` and, when the api has `HTTPS_PROXY` or else `https_proxy`, that proxy as `HTTPS_PROXY`
+    together with `NODE_USE_ENV_PROXY=1`. Node follows `HTTPS_PROXY` with this variable from version 22.21 on.
+  - The archive of Truth Social is asked with `If-None-Match`, so an unchanged archive is not loaded again.
 - `/api/v1/instruments/{slug}/news` and the news notice of the event stream read the dated rows from the store, in
   the item shape of the removed Node engine with a millisecond `time`. An empty store answers 200 with no items; a failed store read
   answers 500.

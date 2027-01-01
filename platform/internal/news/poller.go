@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -36,6 +37,13 @@ const (
 	answerChars = 7000 // of the JSON; the gateway cuts a result after 8,000
 )
 
+// The rules of the sources that stay in memory.
+const (
+	slowEvery   = 30 * time.Minute
+	slowLatest  = 5 * time.Minute // a read that ended less long ago is the latest
+	slowTimeout = 2 * time.Minute // the script of FXEmpire reads the pages of its articles one after another
+)
+
 // LoadQueries reads the per-instrument queries file, config/news-queries.json.
 func LoadQueries(path string) (map[string]Query, error) {
 	b, err := os.ReadFile(path)
@@ -58,12 +66,25 @@ type Poller struct {
 	Log     *slog.Logger
 	Now     func() time.Time // nil means time.Now
 	GDELT   *Throttle        // shared by the poll and all questions; nil means no throttle
+	// Slow reads the sources that are too slow for a question, by name. Each returns its items as a JSON array, or nil when
+	// they did not change since its last good read. They stay in memory and never go into the table news.
+	Slow map[string]func(ctx context.Context) ([]byte, error)
 
 	mu    sync.Mutex
 	run   context.Context // of Run, which owns each read; nil before and after it, and then no read starts
 	reads map[string]*read
+	slow  map[string]*slowRead
 	wg    sync.WaitGroup
 	save  func(ctx context.Context, instrument string, items []Item, at time.Time, last bool) error // nil means put
+}
+
+// slowRead is the running or the last read of one slow source. Poller.mu guards it.
+type slowRead struct {
+	done   chan struct{}
+	ended  time.Time
+	failed bool
+	items  []byte    // of the last good read
+	good   time.Time // the start of that read
 }
 
 // read is the running or the last read of one instrument.
@@ -323,11 +344,105 @@ func (f Feed) Choose(about string, maxItems int) Feed {
 	return f
 }
 
-// Run ticks one minute after the previous tick returned, until ctx ends. It then waits for the reads that still run.
+// startSlow is start for a slow source.
+func (p *Poller) startSlow(source string) *slowRead {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	old, now := p.slow[source], p.now()
+	if old != nil && (old.ended.IsZero() || now.Sub(old.ended) < slowLatest) || p.run == nil || p.run.Err() != nil {
+		return old
+	}
+	r := &slowRead{done: make(chan struct{})}
+	if old != nil {
+		r.items, r.good = old.items, old.good
+	}
+	if p.slow == nil {
+		p.slow = map[string]*slowRead{}
+	}
+	p.slow[source] = r
+	ctx := p.run
+	p.wg.Go(func() {
+		items, err := p.load(ctx, source)
+		if err != nil && ctx.Err() == nil {
+			p.Log.Warn("news source failed", "source", source, "err", err)
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if r.failed = err != nil; !r.failed {
+			r.good = now
+			if items != nil {
+				r.items = items
+			}
+		}
+		r.ended = p.now()
+		close(r.done)
+	})
+	return r
+}
+
+// load returns a panic as an error, because in this goroutine it would end the api.
+func (p *Poller) load(ctx context.Context, source string) (items []byte, err error) {
+	ctx, cancel := context.WithTimeout(ctx, slowTimeout)
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
+		}
+	}()
+	return p.Slow[source](ctx)
+}
+
+// Kept is the answer of a slow source. The items stand last, because the gateway cuts the end of a long result.
+type Kept struct {
+	Missing  []string        `json:"missing"`            // the source, when its last read failed or is late
+	LastRead string          `json:"lastRead,omitempty"` // the start of the read that gave the items
+	Items    json.RawMessage `json:"items"`
+}
+
+// Kept returns the items of the last good read of a slow source. It waits at most earlyLimit for the latest read.
+func (p *Poller) Kept(ctx context.Context, source string) (Kept, error) {
+	kept := Kept{Missing: []string{source}, Items: json.RawMessage("[]")}
+	r := p.startSlow(source)
+	if r == nil {
+		return kept, nil
+	}
+	select {
+	case <-ctx.Done():
+		return kept, ctx.Err()
+	case <-r.done:
+	case <-time.After(earlyLimit):
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !r.ended.IsZero() && !r.failed {
+		kept.Missing = []string{}
+	}
+	if r.items != nil {
+		kept.Items, kept.LastRead = r.items, r.good.UTC().Format(time.RFC3339)
+	}
+	return kept, nil
+}
+
+// pollSlow reads the slow sources now and then every 30 minutes, until ctx ends.
+func (p *Poller) pollSlow(ctx context.Context) {
+	for ctx.Err() == nil {
+		for source := range p.Slow {
+			p.startSlow(source)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(slowEvery):
+		}
+	}
+}
+
+// Run ticks one minute after the previous tick returned, until ctx ends. It then waits for the reads that still run. The
+// slow sources have their own loop, so they hold up no tick.
 func (p *Poller) Run(ctx context.Context) {
 	p.mu.Lock()
 	p.run = ctx
 	p.mu.Unlock()
+	p.wg.Go(func() { p.pollSlow(ctx) })
 	defer func() {
 		p.mu.Lock()
 		p.run = nil // no read starts from here on
