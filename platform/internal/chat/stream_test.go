@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"iter"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -302,5 +304,75 @@ func TestStreamReplyStopsClaudeCode(t *testing.T) {
 	}
 	if history, err := Messages(t.Context(), d, thread); err != nil || len(history) != 1 {
 		t.Fatalf("history: %+v %v", history, err)
+	}
+}
+
+// streamedModel answers each round with the next list of chunks.
+func streamedModel(t *testing.T, rounds ...[]string) *runtime.Gateway {
+	g := scriptedModel(t, nil)
+	g.Record = func(context.Context, runtime.SpendCall) error { return nil }
+	g.HTTP.Transport = modelTransport(func(*http.Request) (*http.Response, error) {
+		if len(rounds) == 0 {
+			t.Fatal("one more round")
+		}
+		body := strings.Join(rounds[0], "\n\n")
+		rounds = rounds[1:]
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	return g
+}
+
+var (
+	lookFirst = []string{`data: {"choices":[{"delta":{"content":"Let me "}}]}`, `data: {"choices":[{"delta":{"content":"look."}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"1","function":{"name":"price_distance","arguments":"{\"from\":1,"}}]}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"to\":2}"}}]},"finish_reason":"tool_calls"}]}`, "data: [DONE]"}
+	thenAnswer = []string{`data: {"choices":[{"delta":{"content":"It is "}}]}`, `data: {"choices":[{"delta":{"content":"1."},"finish_reason":"stop"}]}`, "data: [DONE]"}
+	brokenText = []string{`data: {"choices":[{"delta":{"content":"It is "}}]}`}
+)
+
+func TestStreamedTextBeforeACallIsNotStored(t *testing.T) {
+	d, thread, user := newTurn(t)
+	err := StreamReply(t.Context(), d, thread, user, ModelSteps(streamedModel(t, lookFirst, thenAnswer), &ToolGateway{}, "", ""), func(Event) error { return nil })
+	if rows, readErr := Messages(t.Context(), d, thread); err != nil || readErr != nil || len(rows) != 2 || rows[1].Content != "It is 1." {
+		t.Fatalf("messages: %+v read=%v err=%v", rows, readErr, err)
+	}
+}
+
+func TestABrokenStreamStoresNothing(t *testing.T) {
+	d, thread, user := newTurn(t)
+	err := StreamReply(t.Context(), d, thread, user, ModelSteps(streamedModel(t, lookFirst, brokenText), &ToolGateway{}, "", ""), func(Event) error { return nil })
+	if rows, readErr := Messages(t.Context(), d, thread); err == nil || readErr != nil || len(rows) != 1 {
+		t.Fatalf("messages: %+v read=%v err=%v", rows, readErr, err)
+	}
+}
+
+// Without a database, an attempt to store the answer would end the test.
+func TestFailedStreamedRoundsSendEachPartOnce(t *testing.T) {
+	looked := []string{"delta Let me ", "delta look.", "price_distance running", "price_distance done"}
+	for name, c := range map[string]struct {
+		rounds [][]string
+		stopAt string // the event whose send fails
+		want   []string
+	}{
+		"broken answer":  {[][]string{lookFirst, brokenText}, "", append(slices.Clone(looked), "delta It is ")},
+		"broken call":    {[][]string{lookFirst[:3]}, "", looked[:2]},
+		"refused answer": {[][]string{{`data: {"choices":[{"delta":{"content":"No"}}]}`, `data: {"choices":[{"delta":{"refusal":"no"},"finish_reason":"stop"}]}`}}, "", []string{"delta No"}},
+		"stop":           {[][]string{lookFirst}, looked[0], looked[:1]},
+		"stop later":     {[][]string{lookFirst, thenAnswer}, "delta It is ", append(slices.Clone(looked), "delta It is ")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var events []string
+			note := func(event string) error {
+				if events = append(events, event); event == c.stopAt {
+					return errors.New("connection closed")
+				}
+				return nil
+			}
+			g := &ToolGateway{Progress: func(name, state string) error { return note(name + " " + state) }}
+			err := StreamReply(t.Context(), nil, "", "", ModelSteps(streamedModel(t, c.rounds...), g, "", ""), func(e Event) error { return note(e.Type + " " + e.Text) })
+			if err == nil || (c.stopAt != "") != (err.Error() == "connection closed") || !slices.Equal(events, c.want) {
+				t.Errorf("events %q, err %v", events, err)
+			}
+		})
 	}
 }

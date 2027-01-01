@@ -661,7 +661,7 @@ has no effect. The command that copied `data/settings.json` into the store exist
   the first source in [Model prices](#model-prices) that knows the model. A non-200
   answer writes no row, and neither does a call cancelled before its request was sent. A reply without usage, a
   reply with empty or all-zero usage, a 200 reply whose body cannot be read, a 200 reply that does not parse or
-  has no choices, or a call that timed out or was cancelled after its request was sent, is recorded as estimated
+  has no choices, a broken stream, or a call that timed out or was cancelled after its request was sent, is recorded as estimated
   at `max_tokens`.
   The worker records through `POST /api/v1/runtime/spend`, with the same worker token and loopback guard as
   `llm-config`. When the spend of the current UTC day reaches `llmDailyCapUsd` (default 5 USD), `capReached` is
@@ -1158,6 +1158,25 @@ The model can make tool calls in seven of the at most eight rounds of an answer 
 - The log has one line `chat step` for each round and each call that ran: `kind` (`round` or `call`), `name` (the tool, or `chat` or
   `voice` for a round), `ms`, `size` (the bytes of the text) and, for a round, `calls`. It holds no question, argument, result
   or error text. After a stop of a typed answer, the calls that still run write no line.
+
+### Text of an answer while it is written
+
+With an OpenAI or OpenAI-compatible model, the text of a typed answer shows while the model writes it (`Gateway.Stream` in
+`internal/runtime/gateway.go`). Claude Code and voice give the complete answer. All other model calls ask for no stream.
+
+- The gateway sends `stream` and `stream_options.include_usage` and passes each part of the text on as a `delta` event. It
+  collects the parts to one message, and the checks see this message. So no tool call runs from an incomplete answer.
+  Fields that a provider adds to a tool call, for example `extra_content`, go back to it unchanged in the next round.
+- When a tool call follows, the panel removes the text before it. The stored answer is the text of the last round.
+- A stream is complete with `[DONE]` or with a finish reason. For a broken, cut, filtered or refused answer, the panel
+  removes the text and shows the error, and nothing is stored. The deadline of 120 seconds covers the complete stream.
+- When the provider answers a stream request with HTTP 400, the gateway sends the same request once more without the stream.
+  Only the second request can write a row in `model_spend`. A provider that answers with plain JSON works too.
+- The token counts come from the last chunk. Without them, and for a stopped or broken stream, the call is recorded as
+  estimated at the output limit.
+- The collected message and each line of the stream have a limit of 4 MB.
+- The conversation scrolls with the text only while the operator is at its end. A new question scrolls to the end again. The
+  log has `aria-busy` while the text grows, and a screen reader gets the complete answer once.
 
 ### Map of the pages
 

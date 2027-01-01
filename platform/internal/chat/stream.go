@@ -19,12 +19,13 @@ type Event struct {
 }
 
 // A Step runs one model round or tool call. It must honor ctx, yield only
-// reply deltas, report incomplete streams as errors and stop on false.
+// text of the model, report incomplete streams as errors and stop on false.
 type Step func(context.Context) iter.Seq2[string, error]
 
 // StreamReply dispatches steps synchronously. The iterator must defer work
-// to each Step. A deleted user message supersedes the reply (sql.ErrNoRows).
-// If sending done fails, the reply is already stored.
+// to each Step. The reply is the text of the last step, because text before
+// a tool call is no answer. A deleted user message supersedes the reply
+// (sql.ErrNoRows). If sending done fails, the reply is already stored.
 func StreamReply(ctx context.Context, d *sql.DB, thread, user string, steps iter.Seq[Step], send func(Event) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -33,6 +34,7 @@ func StreamReply(ctx context.Context, d *sql.DB, thread, user string, steps iter
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		reply.Reset()
 		for text, err := range step(ctx) {
 			if err != nil {
 				cancel()
