@@ -1,5 +1,5 @@
 import type { DeskRow, Health } from './api.ts';
-import { timeMs, when } from './time.ts';
+import { inTradingHours, timeMs, when } from './time.ts';
 
 // The state of the pipeline in plain words, from the health answer. The fault names are those of degradedConditions
 // and calendar_ends in internal/api/server.go. Any other fault, such as filter_failing, shows the detail of the api.
@@ -12,6 +12,7 @@ const symbolsIn = (detail: string) => [...new Set([...detail.matchAll(/([^\s,|]+
 // The api joins the causes of a feed fault with "; ". A changed price basis is no stopped feed, and its sentence names the recovery.
 const isBasis = (cause: string) => cause.includes('have changed their basis');
 const withoutBasis = (detail: string) => detail.split('; ').filter((c) => !isBasis(c)).join('; ');
+const isLate = (detail: string) => detail.includes('has not finished a sweep');
 
 function feedText(detail: string, rows: Named[], now: number): string {
   const stopped = withoutBasis(detail);
@@ -20,7 +21,7 @@ function feedText(detail: string, rows: Named[], now: number): string {
 
 function stoppedText(detail: string, rows: Named[], now: number): string {
   const symbols = symbolsIn(detail);
-  if (!symbols.length || detail.includes('has not finished a sweep')) return 'The price feed has stopped for all instruments.';
+  if (!symbols.length || isLate(detail)) return 'The price feed has stopped for all instruments.';
   return symbols.map((symbol, i) => {
     const row = rows.find((r) => r.symbol === symbol);
     const last = row?.dataThrough;
@@ -56,6 +57,15 @@ export function systemStatus(lost: boolean, health: Pick<Health, 'degraded' | 'h
   return lines.length ? { ok: false, lines: [...new Set(lines)] } : { ok: true, lines: ['All systems working'] };
 }
 
-// The api also marks a row as stale while its market is closed, so stale alone is no fault.
-export const priceStopped = (row: Pick<DeskRow, 'symbol' | 'stale'>, degraded?: Fault[] | null) => !!degraded?.some(({ name, detail }) =>
-  (name === 'feed_unreachable' && !!row.stale && withoutBasis(detail) !== '') || ((name === 'feed_unreachable' || name === 'feed_age') && symbolsIn(detail).includes(row.symbol)));
+// The api also marks a row as stale while its market is closed, so stale alone is no fault. The candle keeper checks each
+// watched Alpaca pair against the trading calendar, so when a finished sweep names other instruments only, an Alpaca row
+// has no fault. While a sweep is unfinished, the names can be old, so the row then counts during the trading hours.
+// shortcut: inTradingHours knows no holiday, so with an unfinished sweep the row counts on one; use the calendar of the api if that matters.
+export function priceStopped(row: Pick<DeskRow, 'symbol' | 'stale'>, degraded?: Fault[] | null, now = Date.now()) {
+  const feed = (degraded ?? []).filter(({ name }) => name === 'feed_unreachable' || name === 'feed_age');
+  const named = feed.flatMap(({ detail }) => symbolsIn(detail));
+  if (named.includes(row.symbol)) return true;
+  const late = feed.some(({ detail }) => isLate(detail));
+  if (row.symbol.startsWith('ALP/') && named.length && !(late && inTradingHours(now))) return false;
+  return !!row.stale && feed.some(({ name, detail }) => name === 'feed_unreachable' && withoutBasis(detail) !== '');
+}
