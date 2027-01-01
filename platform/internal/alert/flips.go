@@ -43,7 +43,8 @@ type Notify struct {
 }
 
 // FlipHook records fresh flips and volume impulses of the watched pairs of oanda. It reads
-// candles from the store only, so a pair whose last closed bar is not stored yet waits for a later cycle. Skips
+// candles from the store only, so a pair whose last closed bar is not stored yet waits for a later cycle. A pair of
+// Alpaca waits only once its last stored bar is more than freshBars bars older than that bar, see closedWindow. Skips
 // are logged and return nil. After a store or judge error of one pair the later pairs still run, and the hook returns
 // the joined errors with their pair names. An ended context starts no further pair.
 //
@@ -260,7 +261,8 @@ func judgeFlip(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, inst
 }
 
 // closedWindow loads the settings and the pair's closed bars through the cycle's last bar. It returns no bars while
-// the last closed bar is not stored yet.
+// the last closed bar is not stored yet. After the close of a session no newer bar comes, so the last stored bar of an
+// Alpaca pair can also be up to freshBars bars older than the last closed bar. A later cycle then still handles its flip.
 func closedWindow(ctx context.Context, tx *sql.Tx, log *slog.Logger, inst, gran string, bar time.Duration, start time.Time) (map[string]any, []marketdata.Candle, error) {
 	// The settings can change between pairs and during a judge. Read them again in each transaction.
 	snap, err := settings.Load(ctx, tx)
@@ -272,7 +274,11 @@ func closedWindow(ctx context.Context, tx *sql.Tx, log *slog.Logger, inst, gran 
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(cs) == 0 || !cs[len(cs)-1].Time.Add(2*bar).After(start) {
+	oldest := time.Duration(1) // in whole bars before start; a product with freshBars can overflow
+	if settings.NoSignals(inst) {
+		oldest += time.Duration(FreshBars(snap.Values))
+	}
+	if len(cs) == 0 || start.Sub(cs[len(cs)-1].Time)/bar > oldest {
 		log.Debug("flip hook skips a pair without its last closed bar", "instrument", inst, "granularity", gran, "bars", len(cs))
 		return nil, nil, nil
 	}
@@ -304,7 +310,7 @@ func freshFlip(ctx context.Context, tx *sql.Tx, inst, gran string, bar time.Dura
 	}
 	c := &flipCandidate{f: flips[len(flips)-1], winRate: indicator.WinRate(flips)}
 	c.at = cs[c.f.Index].Time
-	if settings.NoSignals(inst) && cs[len(cs)-1].Time.Sub(c.at) > time.Duration(fresh)*bar {
+	if settings.NoSignals(inst) && cs[len(cs)-1].Time.Sub(c.at)/bar > time.Duration(fresh) {
 		return nil, nil
 	}
 	through := cs

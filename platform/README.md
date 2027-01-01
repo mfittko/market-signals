@@ -1775,8 +1775,9 @@ A store that already holds more than 20 pairs, or a pair of a missing instrument
   is too old then is not stored.
 - After a stop or a long cycle, the cycle runner catches up on the older buckets. The `alpaca_flips` hook skips them, because
   the current bucket of OANDA waits for them. The current bucket then handles only the last flip of a pair, and only while
-  it is fresh. An older flip, an earlier one of two flips, and a flip of the last bar of a session whose bucket ended
-  before the program ran again give no message and are not stored.
+  it is fresh. An older flip and an earlier one of two flips give no message and are not stored. The same applies to a flip
+  of the last bar of a session when more than `freshBars` further timeframes have passed since the first bucket after the
+  close.
 - A flip is fresh while its bar is at most `freshBars` timeframes older than the newest bar, measured in time. A flip of the
   last bar of a session gives its message after the close, and none on the next morning.
 - From 80% of the daily model budget on, the filter is not asked. The message still goes out, with the reason

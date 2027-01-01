@@ -3,6 +3,7 @@ package alert
 import (
 	"context"
 	"database/sql"
+	"math"
 	"testing"
 	"time"
 
@@ -52,17 +53,28 @@ func TestAFlipOfTheLastBarOfASessionIsNoNewsInTheNextOne(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		bars    [2]time.Time
-		evening bool // the program runs in the evening
-		want    int  // messages of SPY
-	}{{"a night", night, true, 1}, {"a weekend", weekend, true, 1}, {"off over a night", night, false, 0}, {"off over a weekend", weekend, false, 0}} {
+		evening []int   // the cycles after the close that run, 0 is the first one
+		fresh   float64 // freshBars
+		want    int     // messages of SPY
+	}{
+		{"a night", night, []int{0, 1}, 1, 1},
+		{"a weekend", weekend, []int{0, 1}, 1, 1},
+		{"off over a night", night, nil, 1, 0},
+		{"off over a weekend", weekend, nil, 1, 0},
+		{"only the second cycle after the close", night, []int{1}, 1, 1},
+		{"only the third cycle after the close", night, []int{2}, 1, 0},
+		{"the largest freshBars", night, []int{0}, math.MaxInt32, 1},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := sessionStore(t, c.bars[0], c.bars[1])
+			setFlipSettings(t, d, map[string]any{"freshBars": c.fresh})
 			fund, oanda := &notifyJudge{}, &notifyJudge{}
 			closed, next := c.bars[0].Add(5*time.Minute), c.bars[1].Add(5*time.Minute)
-			starts := []time.Time{next, next.Add(5 * time.Minute), next.Add(10 * time.Minute)}
-			if c.evening {
-				starts = append([]time.Time{closed, closed.Add(5 * time.Minute)}, starts...)
+			var starts []time.Time
+			for _, i := range c.evening {
+				starts = append(starts, closed.Add(time.Duration(i)*5*time.Minute))
 			}
+			starts = append(starts, next, next.Add(5*time.Minute), next.Add(10*time.Minute))
 			for _, start := range starts {
 				cycle := scheduler.Cycle{Granularity: "M5", Minutes: 5, Start: start, End: start.Add(5 * time.Minute)}
 				for _, h := range []scheduler.Hook{notifyHook(d, discard, oanda), AlpacaFlipHook(d, discard, &Notify{Judge: fund.judge, Location: time.UTC})} {
