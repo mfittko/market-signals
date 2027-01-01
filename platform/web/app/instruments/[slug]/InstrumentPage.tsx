@@ -167,10 +167,11 @@ function InstrumentView() {
   // The chart card keeps its height while another timeframe loads, so that nothing below it moves.
   const aside = useRef<HTMLSpanElement>(null);
   const chartCard = () => aside.current?.closest('section');
+  const release = useRef(0); // the frame that ends the limit
   useEffect(() => {
     if (connecting || gran !== d?.granularity) return; // the page of the chosen timeframe still loads
     // in the next frame the new chart has its final height
-    const frame = requestAnimationFrame(() => chartCard()?.style.removeProperty('min-height'));
+    const frame = release.current = requestAnimationFrame(() => chartCard()?.style.removeProperty('min-height'));
     return () => cancelAnimationFrame(frame);
   }, [connecting, liveData, liveErr, gran, d?.granularity]);
 
@@ -179,7 +180,10 @@ function InstrumentView() {
   useEffect(() => {
     // Set on the element, before the old chart leaves: a height from the same render comes too late, and the browser scrolls up.
     const card = chartCard();
-    if (card && (liveData || liveErr)) card.style.minHeight = `${card.getBoundingClientRect().height}px`;
+    if (card && (liveData || liveErr)) {
+      cancelAnimationFrame(release.current); // the effect above can request it in the same pass, and its cleanup can run after the frame
+      card.style.minHeight = `${card.getBoundingClientRect().height}px`;
+    }
     if (!gran) return;
     let dead = false, soon: ReturnType<typeof setTimeout> | undefined;
     const pull = async () => {

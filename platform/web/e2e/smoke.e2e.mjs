@@ -1759,6 +1759,21 @@ Object.assign(PAGE_CHECKS, {
       await (await late()).fallback();
       await drawn();
       await stays('after the new chart that follows an error');
+      // the live read of M1 fails before its page answers, and the operator goes back to M5
+      await page.route(/\/instruments\/smoke-test\/live\?granularity=M1$/, (route) => route.fulfill({ status: 502, json: { error: 'no live data' } }));
+      await holdFirst(page, /\/instruments\/smoke-test\?granularity=M1$/);
+      const back = await holdFirst(page, /\/instruments\/smoke-test\/live\?granularity=M5$/);
+      const twoFrames = () => page.evaluate(async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); });
+      await choose('M1');
+      await page.getByText('Live data unavailable: no live data.').waitFor({ timeout: SETTLE_CAP_MS });
+      await twoFrames();
+      before = await place(); // with the message, the card can be higher than before
+      await choose('M5');
+      await page.locator('.chart-wait').waitFor({ timeout: SETTLE_CAP_MS });
+      await twoFrames();
+      await stays('while the live candles load after a failed live read and the way back');
+      await (await back()).fallback();
+      await drawn();
       for (const size of [...Object.values(VIEWPORTS).filter((v) => v !== viewport), viewport]) {
         await page.setViewportSize(size);
         await page.waitForFunction((height) => {
