@@ -239,25 +239,60 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .split-views button { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 3px 10px; background: transparent; color: var(--text); font-weight: 500; text-align: left; }
 .split-views button.sub { padding-left: 24px; } .split-views small { display: block; font-size: 12px; font-weight: 600; }
 .split-views button[aria-pressed=true] { background: var(--info-bg); color: var(--info); font-weight: 650; }
-.split-tools, .split-title { display: flex; align-items: center; gap: 8px 12px; } .split-tools > * { flex: 1 1 0; min-width: 0; } .split-tools select { height: 44px; }
-.split-title { flex-wrap: wrap; padding: 8px 0; } .split-title h2 { flex: 1; font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--text); } .split-title > :is(button, .switch) { min-height: 44px; }
-.split-notice { margin: 0; font-weight: 600; } .split-notice:not(:empty) { margin-bottom: 12px; }
-.split-list h3 { margin: 16px 0 6px; font-size: 13px; color: var(--muted); } .split-list section:first-of-type h3 { margin-top: 0; }
+/* the head in one row: the search takes the free width, so the view control has the same place with and without "Candles" */
+.split-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 10px; }
+.split-title h2 { font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--text); } .split-title .category { flex: 0 1 180px; } .split-title .find { flex: 1 1 100px; min-width: 0; }
+.split-title select { height: 44px; } .split-title :is(.ghost, .switch) { min-height: 44px; } .split-title :is(label, .ghost) { white-space: nowrap; } .split-title .seg button { font-size: 13px; }
+.split-notice { margin: 0; font-weight: 600; } .split-notice:not(:empty) { margin-bottom: 8px; }
+.split-list h3 { margin: 12px 0 4px; font-size: 13px; color: var(--muted); } .split-list section:first-of-type h3 { margin-top: 0; } .split-list .needy { color: var(--warn); }
 .split-lines, .split-swing { list-style: none; margin: 0; padding: 0; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-card); } .split-swing { padding: 8px 12px; }
 .split-row { display: grid; grid-template-columns: 44px minmax(0, 1fr); } .split-row + .split-row { border-top: 1px solid var(--border); } .split-row:hover { background: var(--surface-2); color: var(--text); }
 .split-row .fav { width: 44px; height: 44px; } :is(.split-row, .split-views) :focus-visible { outline-offset: -2px; }
-.split-row > a { display: grid; grid-template: 'name facts price' auto / minmax(0, 280px) minmax(0, 1fr) auto; gap: 2px 16px; align-items: center; min-height: 44px; padding: 4px 12px 4px 4px; color: inherit; overflow-wrap: anywhere; } .split-row > a:hover { text-decoration: none; }
+.split-row > a { align-content: center; align-items: center; min-height: 44px; padding: 4px 12px 4px 4px; color: inherit; overflow-wrap: anywhere; } .split-row > a:hover { text-decoration: none; }
 .split-row > :is(a, span):first-child { grid-column: 1 / -1; padding-left: 12px; } /* a line without a star */
-.split-name { grid-area: name; } .split-facts { grid-area: facts; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; } .split-facts:empty { display: none; }
-.split-price { grid-area: price; display: grid; min-width: 86px; line-height: 18px; text-align: right; font-weight: 600; white-space: nowrap; } .split-price.muted { font-weight: 400; } /* the time of an old price has room in the lowest row, so nothing moves */
+.split-name { grid-area: name; } .split-facts { grid-area: facts; display: flex; flex-wrap: wrap; align-items: center; gap: 1px 10px; } .split-facts:empty { display: none; }
+.split-price { grid-area: price; line-height: 18px; text-align: right; font-weight: 600; white-space: nowrap; } .split-price.muted { font-weight: 400; }
+.split-desk :is(.chip, .pill, .bot-on) { border-radius: min(var(--radius), 5px); } .split-row :is(.chip, .pill, .bot-on) { padding-block: 0; }
 .split-row .warnings { grid-column: 2; padding-left: 4px; } .split-row .warnings:empty { display: none; }
-@container page (max-width: 699px) { .split-row > a { grid-template: 'name price' auto 'facts facts' auto / minmax(0, 1fr) auto; align-content: center; } }
+/* Rows: a wide chart between the facts and the price. The columns beside it have fixed widths, so that all charts stand in one line; only a very long price takes more. */
+.rows { --chart: 56px; }
+.rows .split-row > a { display: grid; grid-template: 'name chart price' auto 'facts chart price' auto / 268px minmax(0, 1fr) minmax(96px, auto); gap: 1px 16px; min-height: 66px; }
+.rows .split-name { align-self: end; line-height: 19px; } .rows .split-facts { align-self: start; } .rows .split-price { display: grid; } .rows .fav { height: 100%; min-height: 44px; }
+.rows a:first-child .split-facts { grid-column: 1 / -1; } /* a line without a star has no chart, so its text takes the free width */
+.split-chart { grid-area: chart; height: var(--chart); pointer-events: none; } .split-chart svg { height: var(--chart); } /* without the field with the values of a candle, which would cover the next row */
+.split-chart > :is(.mini-spin, .muted) { display: grid; align-content: center; height: 100% !important; min-height: 0 !important; } /* also the inline sizes of MiniCandles */
+.split-chart:has(> .muted) { display: grid; height: auto; min-height: var(--chart); } /* a sentence can need more height than a chart */
+/* Slim: lines without candles in as many columns as fit. The list draws its border over the lines, so that no column moves. */
+.slim { columns: 520px auto; column-gap: 0; column-rule: 1px solid var(--border); position: relative; border: 0; overflow: hidden; }
+.slim::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--border); border-radius: inherit; pointer-events: none; }
+.slim .split-row { break-inside: avoid; border-top: 1px solid var(--border); } .slim .split-row > a { display: flex; gap: 0 12px; }
+/* the first name is always whole, and a second name without room wraps to a line that is cut off */
+.slim .split-name { flex: 1 0 0; display: flex; flex-wrap: wrap; gap: 0 8px; min-width: min-content; height: 20px; line-height: 20px; overflow: hidden; } .slim strong { white-space: nowrap; } .slim .comma { display: none; }
+.slim .signal { order: 1; min-width: 97px; } .slim .split-price { order: 1; display: flex; flex-direction: row-reverse; gap: 8px; min-width: 66px; }
+@container page (min-width: 900px) { /* a mouse needs no 44 px */
+  .slim .split-row { grid-template-columns: 32px minmax(0, 1fr); } .slim .fav { width: 32px; height: 27px; min-height: 0; font-size: 17px; } .slim .split-row > a { min-height: 27px; padding-block: 0; } .split-list .notice { min-height: 26px; }
+}
+@container page (max-width: 1179px) { .split-title h2 { display: none; } }
+@container page (max-width: 1099px) { .split-title .seg, .bars-note { display: none; } } @container page (min-width: 1100px) { .view-select { display: none; } }
+@container page (min-width: 700px) and (max-width: 899px) { /* beside the counter the category and the search give way, so that the head stays in one row */
+  .split-title:has(> .ghost) > :is(.category, .find) { flex: 1 1 80px; } .split-title:has(> .ghost) > .category { flex-grow: 2; max-width: 180px; } .split-title > .ghost { padding-inline: 8px; }
+}
+@container page (max-width: 699px) {
+  /* the controls stand in a second row, and the view control at its right side */
+  .split-title { gap: 4px 10px; } .split-title > :is(.category, .find) { flex: 1 1 0; } .split-title:has(> .ghost) .category { flex-grow: 2; } .split-title > .ghost { padding-inline: 8px; } .split-title::after { content: ''; flex-basis: 100%; order: 1; } .split-title > label { order: 2; } .split-title .view-select { margin-left: auto; }
+  .rows { --chart: 40px; } .rows .split-row > a { grid-template: 'name price' auto 'chart chart' auto 'facts facts' auto / minmax(0, 1fr) auto; gap: 3px 12px; } .rows .fav { height: 44px; margin-top: -6px; }
+  .rows .split-price { display: flex; flex-direction: row-reverse; gap: 8px; min-width: 146px; } /* room for an old price such as "98920.55 Wed 22:59" on one line, so that no line grows when it arrives; only a longer price takes room from the name */
+  .slim .split-row > a { display: grid; grid-template: 'name price' auto 'facts facts' auto / minmax(0, 1fr) auto; gap: 0 10px; padding-block: 2px; } .slim .split-facts { font-size: 12px; line-height: 17px; } .slim .signal { min-width: 0; } .slim .bot-on { padding: 0; background: none; box-shadow: none !important; /* the outline of the design Ledger */ }
+}
 @container page (min-width: 1180px) {
   .split-desk { grid-template-columns: 200px minmax(0, 1fr); column-gap: 24px; } .split-top { grid-column: 1 / -1; }
   .split-side { position: sticky; top: var(--menu); align-self: start; max-height: calc(100dvh - var(--menu)); overflow-y: auto; }
-  .split-account { display: grid; justify-items: start; gap: 4px; padding: 4px 10px 8px; } .split-views { display: block; } .split-desk .split-tools select, .split-title > button { display: none; }
+  .split-account { display: grid; justify-items: start; gap: 4px; padding: 4px 10px 8px; } .split-views { display: block; } .split-title > :is(.category, .ghost) { display: none; }
 }
-@media (max-height: 500px) { @container page (max-width: 1179px) { .split-side { order: 1; margin-top: 8px; } } } /* on a phone that is held sideways the list comes first */
+@media (max-height: 500px) { /* on a phone that is held sideways the list comes first, its rows are low, and it ends before the bubble of the copilot */
+  .split-list { padding-right: 52px; } @container page (max-width: 1179px) { .split-side { order: 1; margin-top: 8px; } }
+  @container page (min-width: 700px) { .rows { --chart: 40px; } .rows .split-row > a { grid-template-columns: 322px minmax(0, 1fr) minmax(96px, auto); min-height: 48px; padding-block: 3px; } }
+}
 .good-t { color: var(--good); } .bad-t { color: var(--bad); }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .seg button { border: 0; background: transparent; color: var(--muted); padding: 4px 12px; cursor: pointer; font: inherit; }
