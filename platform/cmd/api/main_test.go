@@ -212,7 +212,7 @@ func TestOnlyARealJumpReachesTheStopOfAPosition(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// the settings still leave a fund out of this step, so WindowFlips below judges its bars as well
+			// this step handles only the pairs of oanda, so WindowFlips below judges the bars of the fund
 			judged := 0
 			flips := alert.FlipHook(d, log, &alert.Notify{Location: time.UTC, Judge: func(context.Context, string, string, []marketdata.Candle) (alert.FlipDecision, error) {
 				judged++
