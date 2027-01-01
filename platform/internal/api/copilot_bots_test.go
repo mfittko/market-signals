@@ -158,6 +158,18 @@ func TestASwitchedOnBotOpensAPositionWhenNothingBlocksIt(t *testing.T) {
 	}
 }
 
+func TestTheCardOfAnAlpacaBotNamesItsPartOfTheDailyLimit(t *testing.T) {
+	b := newBotChat(t)
+	addInstrument(t, b.st.DB, spy)
+	b.write(settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5", "bot": map[string]any{"bots": map[string]any{
+		"ALP/SPY|M5": map[string]any{"enabled": false, "strategyName": "trend"}}}})
+	event, _ := b.chat.card(switchPair("switch_bot", "ALP/SPY M5", true))
+	want := []any{"The bot can open paper positions from the next completed bar. Strategy: trend v1. Each event of the pair makes at most one paid model call. Calls of an Alpaca bot stop at 80% of the daily limit of $5."}
+	if !reflect.DeepEqual(event["notes"], any(want)) {
+		t.Errorf("card %v, want the notes %v", event, want)
+	}
+}
+
 // A new store has no account, which means not halted.
 func TestABotIsSwitchedOnWithoutAPaperAccount(t *testing.T) {
 	b := newBotChat(t)
@@ -297,10 +309,10 @@ func TestARefusedSwitchOfAPairGivesNoCard(t *testing.T) {
 		"messages without a timeframe":  {nil, messages("WTICO/USD", false), "pair: not watched, expected one of: WTICO/USD M5 on. For another pair, tell the operator: watch the pair in Settings"},
 		"messages without a direction":  {nil, toolCalls("run_action", `{"action":"switch_pair_messages","pair":"WTICO/USD M5"}`), "on: expected true or false"},
 		"messages that are on":          {nil, messages("WTICO/USD M5", true), "the messages of WTICO/USD M5 are already on, so nothing changed"},
-		"a fund of an older store": {func(b *botChat) {
-			testutil.StoreSettings(t, b.st.DB, map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5", "bot": map[string]any{"bots": map[string]any{
-				"ALP/SPY|M5": map[string]any{"enabled": false, "strategyName": "trend"}}}})
-		}, bot("ALP/SPY M5", true), settings.ErrNoSignals.Error()},
+		"a fund in M1 of an older store": {func(b *botChat) {
+			testutil.StoreSettings(t, b.st.DB, map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M1", "bot": map[string]any{"bots": map[string]any{
+				"ALP/SPY|M1": map[string]any{"enabled": false, "strategyName": "trend"}}}})
+		}, bot("ALP/SPY M1", true), "choose M5, M15 or M30, or choose another instrument."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBotChat(t)

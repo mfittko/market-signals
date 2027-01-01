@@ -1,9 +1,9 @@
 'use client';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { RULES_CHANGED } from '@/lib/alerts';
 import { readChat, type Action, type Change, type Draft, type Fill, type Progress, type Target } from '@/lib/chat-stream';
-import Markdown from 'react-markdown';
+import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, askLogin, type ApiError } from '@/lib/api';
 import { ActionCard } from '@/components/ActionCard';
@@ -26,6 +26,9 @@ type Msg = {
 };
 
 const STOPPED = '(stopped)'; // in place of an answer that the operator ended
+
+// outside the panel, because a new function on each render would mount every link again, which loses its focus and its click
+const MARKDOWN: Components = { a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" /> };
 
 const failure = (e: unknown) => e instanceof Error ? e.message : String(e);
 
@@ -92,6 +95,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   const [notice, setNotice] = useState(''); // about a voice conversation that goes on
   const abort = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null);
+  const away = useRef(new Map<Element, number>()); // the containers in which the operator scrolled away from the end, with their position
   const input = useRef<HTMLTextAreaElement>(null);
   const historyButton = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -117,6 +121,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   const open = async (id: string | null) => {
     voice.end();
     abort.current?.abort();
+    away.current.clear();
     setThreadId(id); setStart(id); setBusy(false); setError(null);
     setMsgs([]); setHistory(id === null ? 'ready' : 'loading');
     if (threadId !== id) setText('');
@@ -193,12 +198,18 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     return () => { clearTimeout(wait); ctl.abort(); };
   }, [shown, held, point]);
 
-  // A hidden conversation cannot scroll, so it scrolls again when it shows. In a low panel its parent scrolls, up to the end of
-  // the last answer, and the questions follow below it.
-  useEffect(() => {
-    const el = log.current!, body = el.parentElement!;
-    el.scrollTo({ top: el.scrollHeight });
-    body.scrollTo({ top: el.offsetHeight + 8 - body.clientHeight }); // with the padding
+  // In a low panel the parent of the conversation scrolls, up to the end of the last answer, and the questions follow below it.
+  const endOf = (el: Element) => Math.max(0, (el === log.current ? el.scrollHeight : log.current!.offsetHeight + 8) - el.clientHeight); // with the padding
+  const scrolled = ({ currentTarget: el }: React.UIEvent) => {
+    if (endOf(el) - el.scrollTop > 2) away.current.set(el, el.scrollTop); // 2 px for rounding
+    else away.current.delete(el);
+  };
+  const writing = busy && !!msgs.at(-1)?.content; // the text of the answer is not complete yet
+  useLayoutEffect(() => away.current.clear(), [shown, listed]); // a hidden conversation cannot scroll, so it scrolls again when it shows
+  useLayoutEffect(() => away.current.forEach((top, el) => el.scrollTo({ top })), [writing]); // the new element of the complete answer can move it
+  // before the next scroll event, which would otherwise find the old position in the longer text
+  useLayoutEffect(() => {
+    for (const el of [log.current!, log.current!.parentElement!]) if (!away.current.has(el)) el.scrollTo({ top: el === log.current ? el.scrollHeight : endOf(el) });
   }, [msgs, shown, listed]);
 
   const add = (words: string) => setText((draft) => draft ? `${draft} ${words}` : words); // behind the typed text
@@ -213,10 +224,16 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     return () => clearInterval(t);
   }, [busy]);
 
+  // Before the text of the last answer goes away. The focus on one of its links would otherwise fall to the page.
+  const keepFocus = () => {
+    if (log.current?.querySelector('.bubble:last-child .bubble-t')?.contains(document.activeElement)) log.current.focus({ preventScroll: true });
+  };
+
   // Adds a question, typed or spoken, with its empty answer. `at` is the page that the copilot sees. `show` applies an event of the answer.
   const begin = (message: string, at: Omit<Target, 'label'>, signal: AbortSignal) => {
     const n = ++asked.current, draftId = `draft:${n}`, questionId = `question:${n}`;
     const update = (patch: Partial<Msg>) => setMsgs(ms => ms.map(m => m.id === draftId ? { ...m, ...patch } : m));
+    away.current.clear();
     setMsgs(m => [...m, { id: questionId, role: 'user', content: message, unconfirmed: true }, { id: draftId, role: 'assistant', content: '' }]);
     let content = '';
     const tools: Tool[] = [];
@@ -232,10 +249,12 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
       } else if (ev.type === 'tool') {
         if (ev.state === 'running') tools.push(ev);
         else tools[tools.findIndex((t) => t.name === ev.name && t.state === 'running')] = ev; // calls can end in another order
-        update({ tools: [...tools] });
+        content = ''; // text before a call is no answer
+        keepFocus();
+        update({ content, tools: [...tools] });
       } else if (ev.type === 'delta') {
         content += ev.text;
-        update({ content });
+        update({ content: content.trim() && content }); // white space alone keeps the line with the seconds
       } else if (ev.type === 'change') {
         update({ change: ev });
         dispatchEvent(new Event(RULES_CHANGED));
@@ -289,10 +308,12 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
       }
       const { reply, card } = await readChat(res.body, ctl.signal, show);
       ctl.signal.throwIfAborted();
+      keepFocus();
       update({ content: reply, card });
     } catch (err) {
       if (ctl.signal.aborted) return;
       ctl.abort();
+      keepFocus();
       setError(`${failure(err)} Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.`);
       // the way back from an opened page, the Undo of a change and the lines about fields stay
       setMsgs(ms => ms.filter(m => m.id !== draftId || m.opened || m.change || m.fills).map(m => m.id === draftId ? { ...m, content: '', tools: [] } : m));
@@ -337,9 +358,9 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
         This removes “{doomed?.title}” and its messages. Importing the legacy source again can restore imported history.
       </ConfirmDialog>
       {/* only hidden behind the list, because a card keeps its own state */}
-      <div className="copilot-body" hidden={listed}>
+      <div className="copilot-body" hidden={listed} onScroll={scrolled}>
         {/* while voice is on, the conversation announces nothing, because the answer is spoken */}
-        <div className="chat-log" ref={log} tabIndex={0} role="log" aria-live={voice.state ? 'off' : 'polite'} aria-label="Conversation">
+        <div className="chat-log" ref={log} tabIndex={0} role="log" aria-live={voice.state ? 'off' : 'polite'} aria-busy={writing} aria-label="Conversation" onScroll={scrolled}>
           {history === 'loading' && <p role="status">Loading conversation…</p>}
           {history === 'failed' && <button onClick={() => pick(threadId!)}>Retry conversation</button>}
           {history === 'ready' && msgs.length === 0 && <p className="muted small">Ask a question. The copilot cannot place trades.</p>}
@@ -365,8 +386,9 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
               {busy && i === msgs.length - 1 && !m.content && (
                 <div className="small muted think"><span className="dot pulse" aria-hidden="true" />{m.tools?.some((t) => t.state === 'running') ? 'Fetching data' : m.tools?.length ? 'Reading the results' : 'Thinking'}… {elapsed}s</div>
               )}
+              {/* the complete answer is a new element, because a screen reader can ignore what changed while the log was busy */}
               {m.role === 'assistant' && m.content
-                ? <div className="bubble-t md"><Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']} components={{ a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" /> }}>{m.content}</Markdown></div>
+                ? <div key={writing && i === msgs.length - 1 ? 'part' : 'whole'} className="bubble-t md"><Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']} components={MARKDOWN}>{m.content}</Markdown></div>
                 : m.content ? <div className="bubble-t">{m.content}</div> : null}
               {m.card && (m.card.action === 'draft_alert_rule' ? <RuleDraft card={m.card} threadId={threadId} /> : <ActionCard card={m.card} threadId={threadId} />)}
             </div>

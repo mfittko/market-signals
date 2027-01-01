@@ -277,7 +277,7 @@ function InstrumentView() {
         <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><GoBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}
           <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">
-            <label className="chip" style={{ minHeight: 40 }} title={`This instrument is checked for flips, and you get an alert when the filter passes one. Clear the box to stop the ${quiet ? 'alerts.' : 'flip and volume impulse alerts. A paper bot that is on or holds a position here keeps working.'}`}><input type="checkbox" checked={w.alerting?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
+            <label className="chip" style={{ minHeight: 40 }} title={`This instrument is checked for flips, and you get an alert when the filter passes one. Clear the box to stop the ${quiet ? 'alerts' : 'flip and volume impulse alerts'}. A paper bot that is on or holds a position here keeps working.`}><input type="checkbox" checked={w.alerting?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
             <SaveNote saving={w.saving} reload={w.reload} card={alerts} />
           </div></div>
         <div className="seg" role="group" aria-label="Granularity">
@@ -358,7 +358,7 @@ function InstrumentView() {
         </div>
 
         <div className="grid">
-          {quiet ? <p className="small muted" style={{ margin: 0 }}>Bots, agents, predictions and alert rules are not available yet for this instrument.</p> : <>
+          {quiet ? <p className="small muted" style={{ margin: 0 }}>Agents, predictions and alert rules are not available yet for this instrument.</p> : <>
             <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.candles.at(-1)?.time} />
             <AgentsPanel symbol={d.symbol} granularity={d.granularity} agents={d.agents} onChange={load} />
           </>}

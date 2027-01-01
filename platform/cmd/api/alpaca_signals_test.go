@@ -16,6 +16,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/api"
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
@@ -142,9 +143,9 @@ func TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda(t *testing.T) {
 	}
 }
 
-// Five failed calls in a row open a breaker. Those of Alpaca open only its own one.
-func TestFailedFilterCallsOfAlpacaLeaveTheFilterOfOandaOpen(t *testing.T) {
-	r, watchers := newFlipRig(t, map[string]any{"provider": "openai"}), "A/USD|M5"
+// Five failed calls in a row open a breaker. Those of the filter and of the bots of Alpaca open only their own ones.
+func TestFailedCallsOfAlpacaLeaveTheFilterAndTheBotsOfOandaOpen(t *testing.T) {
+	r, watchers, bots := newFlipRig(t, map[string]any{"provider": "openai"}), "A/USD|M5", map[string]any{}
 	start := flipStart.Add(500 * 5 * time.Minute) // the newest flip of the rig ends here
 	for _, ticker := range []string{"TA", "TB", "TC", "TD", "TE"} {
 		addAlpaca(t, r.d, ticker, "stock")
@@ -152,6 +153,7 @@ func TestFailedFilterCallsOfAlpacaLeaveTheFilterOfOandaOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 		watchers += ",ALP/" + ticker + "|M5"
+		bots["ALP/"+ticker+"|M5"] = map[string]any{"enabled": true, "strategyName": "trend"}
 	}
 	r.set(t, settings.FromAPI, map[string]any{"watchers": watchers})
 	run := func(name string) int {
@@ -169,6 +171,23 @@ func TestFailedFilterCallsOfAlpacaLeaveTheFilterOfOandaOpen(t *testing.T) {
 	}
 	if n := countRows(t, r.d, `SELECT count(*) FROM signals WHERE instrument = 'A/USD' AND verdict = 'alert' AND reason = 'volume'`); n != 1 {
 		t.Errorf("%d flips of oanda with the answer of the filter, want 1", n)
+	}
+
+	t.Chdir("../..") // the path of the spreads file starts in platform/
+	if err := ledger.Seed(t.Context(), r.d, 1000, flipStart); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.d.Exec(`INSERT INTO strategies (name, version, prompt, created_by, created_at, active, archived, dedicated) VALUES ('trend', 1, 'rules', 'test', ?, true, false, false)`, db.TS(flipStart)); err != nil {
+		t.Fatal(err)
+	}
+	r.set(t, settings.FromAPI, map[string]any{"bot": map[string]any{"bots": bots}})
+	r.set(t, settings.FromOperator, map[string]any{settings.BotModelCalls: true})
+	before := r.answer(http.StatusInternalServerError)
+	if failed := run("alpaca_bot") - before; failed < 5 {
+		t.Errorf("%d failed calls of the bots of Alpaca, want at least 5", failed)
+	}
+	if _, err := r.bot.Complete(t.Context(), []map[string]any{{"role": "user", "content": "x"}}); err != nil {
+		t.Errorf("the model of the bots of oanda: %v", err)
 	}
 }
 

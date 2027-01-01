@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
@@ -97,7 +98,8 @@ const pricesOffCode = "prices_off"
 const staleHint = "check the keeper in health"
 
 // price answers the near-live bid/ask for one instrument from the price provider, with no engine call. The
-// console polls it while the Desk or the instrument page is visible. A closed market of a new source answers 502.
+// console polls it while the Desk or the instrument page is visible. A closed market of a new source answers 502, with the
+// close and the end of the newest M5 bar that the small charts read, as far as it is there in time.
 func (s *Server) price(w http.ResponseWriter, r *http.Request) {
 	symbol, ok := s.lookupSymbol(r)
 	if !ok {
@@ -116,7 +118,12 @@ func (s *Server) price(w http.ResponseWriter, r *http.Request) {
 		err = marketdata.SourceError{Reason: "timeout"}
 	}
 	if errors.Is(err, marketdata.ErrClosed) {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "code": "market_closed"})
+		body := map[string]any{"error": err.Error(), "code": "market_closed"}
+		if bars, err := s.windows.getNew(ctx, symbol, "M5", true); err == nil {
+			last := bars[len(bars)-1] // a window without a bar is an error
+			body["last"] = map[string]any{"mid": last.Close, "time": last.Time.Add(5 * time.Minute).UTC().Format(time.RFC3339)}
+		}
+		writeJSON(w, http.StatusBadGateway, body)
 		return
 	}
 	if err != nil {

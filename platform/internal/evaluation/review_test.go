@@ -71,6 +71,8 @@ func TestReviewTakesTheStrategiesThatTheBotTrades(t *testing.T) {
 		{"no active version", map[string]any{"watchers": "X|M5", "bot": map[string]any{"bots": map[string]any{"X|M5": botFor("Inactive", true)}}}, nil},
 		{"default pair", map[string]any{"bot": map[string]any{"bots": map[string]any{"BCO/USD|M5": botFor("A", true)}}}, map[string][]string{"A": {"BCO/USD|M5"}}},
 		{"old single-bot settings", map[string]any{"watchers": "X|M5,Y|M5", "bot": map[string]any{"enabled": true, "watchers": "Y|M5"}}, map[string][]string{"A": {"Y|M5"}}},
+		{"a stock beside oanda", map[string]any{"watchers": "ALP/AAPL|M5,ALP/AAPL|M1,X|M5", "bot": map[string]any{"bots": map[string]any{
+			"ALP/AAPL|M5": botFor("A", true), "ALP/AAPL|M1": botFor("A", true), "X|M5": botFor("A", true)}}}, map[string][]string{"A": {"X|M5", "ALP/AAPL|M5"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := review(t, d, tc.vals)

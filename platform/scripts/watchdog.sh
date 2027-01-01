@@ -2,8 +2,10 @@
 # Watch the live stack from outside it. `switch-launchd.sh up` installs a launchd job that runs this every 5 minutes.
 # It uses only bash, git, curl, jq, sqlite3, find and osascript, so it still runs while the API is down.
 #
-#   backup: fails when no marked backup folder under backupDir (data/settings.json) is newer than 26 hours,
-#           or backupDir is unset or missing; it notifies at once
+#   backup: fails when the newest backup is older than 26 hours, or backupDir (data/settings.json) is unset or missing;
+#           it notifies at once. The age is backup.ageSeconds of the health answer, because macOS can refuse a launchd
+#           job the listing of backupDir. No health answer leaves the state unchanged.
+#   backup-age: fails when the health answer holds no such age; it notifies at once and leaves the backup state unchanged
 #   health: fails when http://127.0.0.1:8080/api/v1/health does not answer 2xx; it notifies once the failure
 #           has lasted 10 minutes in a row (a passing run resets the clock, and so does a gap of more than
 #           15 minutes since the last run, such as a Mac sleep or a stopped job, because no run saw that time)
@@ -26,10 +28,8 @@ SETTINGS="$MAIN/data/settings.json"
 DB="$MAIN/platform/.dev/ms.db"
 STATE="$WT/platform/.dev/watchdog"
 HEALTH_URL=http://127.0.0.1:8080/api/v1/health
-BACKUP_MAX_MIN=$((26 * 60)) # the daily job runs at 03:30, so 26 hours allows one late run
+BACKUP_MAX_S=$((26 * 3600)) # the daily job runs at 03:30, so 26 hours allows one late run
 HEALTH_GRACE_S=600
-STAMP='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' # the folder name backup.sh writes
-MARKER=.ms-backup
 
 now() { date +%s; }
 
@@ -63,16 +63,6 @@ notify() { # message
     curl -fsS -m 5 -d @- https://api.pushover.net/1/messages.json >/dev/null || echo "warning: the Pushover push failed" >&2
 }
 
-backup_ok() {
-  local root m
-  root="$(jq -r '.backupDir // empty' "$SETTINGS" 2>/dev/null || true)"
-  [ -n "$root" ] && [ -d "$root" ] || return 1
-  for m in "$root"/$STAMP/$MARKER; do
-    if [ -f "$m" ] && [ -n "$(find "$m" -mmin -"$BACKUP_MAX_MIN")" ]; then return 0; fi
-  done
-  return 1
-}
-
 # The state file holds "<failing since, epoch seconds> <alert sent, 0 or 1>"; a passing run removes it.
 # A missing, empty or malformed state file counts as a failure that starts now. Every failing run rewrites the
 # file, so a file older than 15 minutes means runs were missed: the failure restarts now and keeps its alert flag.
@@ -93,6 +83,24 @@ track() { # name failed(0|1) grace-seconds failure-message recovery-message
   if [ "$alerted" = 0 ] && [ $(($(now) - since)) -ge "$3" ]; then notify "$4"; alerted=1; fi
   echo "$since $alerted" >"$f.tmp"
   command mv -f "$f.tmp" "$f"
+}
+
+backup() { # health-failed(0|1) health-body
+  local root age old=0
+  root="$(jq -r '.backupDir // empty' "$SETTINGS" 2>/dev/null || true)"
+  if [ -z "$root" ] || [ ! -d "$root" ]; then
+    old=1
+  else
+    [ "$1" = 0 ] || return 0
+    age="$(jq -r '.backup.ageSeconds' <<<"$2" 2>/dev/null)" || age=""
+    if [[ ! "$age" =~ ^(0|[1-9][0-9]{0,11})$ ]]; then
+      track backup-age 1 0 "The age of the newest backup is not known, because the health answer of the platform API does not hold it. Look into the folder backupDir. After a change of backupDir, run MS_ALLOW_LIVE_SWITCH=1 platform/scripts/switch-launchd.sh up again." ""
+      return 0
+    fi
+    track backup-age 0 0 "" "The age of the newest backup is known again."
+    if [ "$age" -gt "$BACKUP_MAX_S" ]; then old=1; fi
+  fi
+  track backup "$old" 0 "No backup newer than 26 hours in backupDir, or backupDir is unset or missing. After a change of backupDir, run MS_ALLOW_LIVE_SWITCH=1 platform/scripts/switch-launchd.sh up again." "Backups are current again."
 }
 
 # A condition name becomes a state file name, so only [a-z_]{1,40} is accepted. The launchd job runs /bin/bash 3.2:
@@ -116,11 +124,10 @@ pipeline() { # health-body
 }
 
 run() {
-  local b=0 h=0 body
+  local h=0 body
   mkdir -p "$STATE"
-  backup_ok || b=1
   body="$(curl -fsS -m 5 "$HEALTH_URL" 2>/dev/null)" || h=1
-  track backup "$b" 0 "No backup newer than 26 hours in backupDir, or backupDir is unset or missing." "Backups are current again."
+  backup "$h" "$body"
   track health "$h" "$HEALTH_GRACE_S" "The platform API health check has failed for 10 minutes." "The platform API health check passes again."
   if [ "$h" = 0 ]; then pipeline "$body"; fi
 }

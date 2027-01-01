@@ -3331,11 +3331,11 @@ Object.assign(PAGE_CHECKS, {
     await seen(page.locator(`a[href^="/instruments/${slug}"]`).getByTitle('Live price'));
     expect(await page.evaluate(() => document.activeElement === window.kept), `${slug} loses the focus with its answer`);
   },
-  'a trade of an Alpaca instrument that is older than 15 minutes is grey with its weekday and time, and an old OANDA price is not': async (page) => {
+  'a trade of an Alpaca instrument that is older than 15 minutes and the last price of its closed market are grey with their weekday and time, and an old OANDA price is not': async (page) => {
     const local = (at, format) => page.evaluate(([t, f]) => new Date(t).toLocaleString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...f }), [at, format]);
-    let at;
+    let at, closed = false;
     const priceAt = (time) => { at = new Date(time).toISOString(); };
-    const priced = () => page.route(/\/api\/v1\/instruments\/[^/]+\/price$/, (route) => route.fulfill({ json: { mid: 1328.21, prevMid: 1300, spread: 4.79, time: at } }));
+    const priced = () => page.route(/\/api\/v1\/instruments\/[^/]+\/price$/, (route) => route.fulfill(closed ? closedMarket({ mid: 1328.21, time: at }) : { json: { mid: 1328.21, prevMid: 1300, spread: 4.79, time: at } }));
 
     const state = deskState(), name = 'Alphabet Inc. Class A (GOOGL, Alpaca, one exchange)';
     state['/desk'] = { instruments: [deskRow('ALP/GOOGL', name, 'stocks'), ...DESK_ROWS].map((r) => ({ ...r, lastSignal: undefined, lastSignalAt: undefined })) };
@@ -3359,7 +3359,8 @@ Object.assign(PAGE_CHECKS, {
       await item.getByTitle(`Live price, ${await local(at, { month: 'short', day: 'numeric' })}`, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       expect(await price.innerText() === '1328.21' && /\bgood-t\b/.test(await price.getAttribute('class')), `${what}: after 14 minutes the price is ${await price.innerText()}`);
       const before = await box();
-      for (const minutes of [16, 24 * 60]) {
+      for (const minutes of [16, 24 * 60, 5]) {
+        closed = minutes === 5;
         priceAt(Date.now() - minutes * 60_000);
         await price.getByText(await local(at, { weekday: 'short' }), { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
         const look = await price.evaluate((el) => {
@@ -3369,15 +3370,20 @@ Object.assign(PAGE_CHECKS, {
           probe.remove();
           const box = (e) => e.getBoundingClientRect(), text = document.createRange(), row = el.closest('.live, .line');
           text.selectNodeContents(el);
+          if (el.querySelector('.sr-only')) text.setEndBefore(el.lastChild); // nobody sees this text
           const symbol = document.createRange();
           symbol.selectNodeContents(row.querySelector('.symbol') ?? row.firstElementChild);
           const [a, b, r] = [text, symbol, row].map(box);
           return { grey: [el, el.querySelector('span')].every((e) => getComputedStyle(e).color === grey), title: el.title,
             fits: a.right <= r.right + 1 && a.left >= r.left && (a.left >= b.right || a.top >= b.bottom || a.bottom <= b.top) && document.documentElement.scrollWidth <= innerWidth, a, b, r };
         });
-        expect(look.grey && !look.title && look.fits, `${what}: after ${minutes} minutes the price looks like ${JSON.stringify(look)}`);
+        const title = closed ? `Market closed, last price, ${await local(at, { month: 'short', day: 'numeric' })}` : '';
+        expect(look.grey && look.title === title && look.fits, `${what}: after ${minutes} minutes the price looks like ${JSON.stringify(look)}`);
         expect(await box() === before, `${what}: after ${minutes} minutes the content moves from ${before} to ${await box()}`);
       }
+      closed = false;
+      await item.getByTitle(/^Live price, /).waitFor({ timeout: SETTLE_CAP_MS });
+      priceAt(Date.now() - 24 * 60 * 60_000);
       const euro = page.locator('.tile, .lines li').filter({ hasText: 'EUR/USD' });
       await euro.scrollIntoViewIfNeeded();
       await euro.getByTitle(/^Live price, /).waitFor({ timeout: SETTLE_CAP_MS });
@@ -3420,6 +3426,7 @@ const SPLIT_ROWS = [
   alpaca('AAPL', 'Apple Inc. Common Stock', 'stocks'), ...Array.from({ length: 41 }, (_, i) => alpaca(`S${10 + i}`, `Company ${10 + i} Inc.`, 'stocks')),
 ];
 const minutesAgo = (n) => new Date(Date.now() - n * 60_000).toISOString();
+const closedMarket = (last) => ({ status: 502, json: { error: 'the market is closed', code: 'market_closed', last } });
 const splitState = (more = {}) => ({
   ...deskState(), '/desk': { instruments: SPLIT_ROWS.map((r) => ({ ...r, ...more[r.symbol] })) }, '/settings': { revision: 1, settings: { bot: { bots: {} } } },
   '/health': { ok: true, mode: 'shadow', degraded: [], halted: false, bots: [] }, '/positions': { positions: [] }, '/portfolio': { portfolio: { equity: 10020.5, positions: [] } },
@@ -3673,20 +3680,37 @@ const LIST_CHECKS = {
       }
     }
   },
-  'the Desk "Split" shows an old OANDA price and an old Alpaca trade in grey with their time, and a closed fund as closed': async (page) => {
+  'the Desk "Split" shows an old OANDA price, an old Alpaca trade and the last price of a closed fund in grey with their time, until the fund opens': async (page, view) => {
     await page.clock.setFixedTime(new Date()); // so no price becomes old during the check
-    const times = { 'xau-usd': minutesAgo(14), 'xag-usd': minutesAgo(16), 'xpt-usd': null, 'alp-gld': minutesAgo(16), 'alp-aapl': minutesAgo(14) };
-    await openSplit(page, splitState(), { viewport: { width: 1440, height: 5000 }, price: (slug) => (slug === 'alp-spy' ? { status: 409, json: { error: 'closed', code: 'market_closed' } } : slug === 'alp-uso' ? { status: 502, json: { error: 'down' } }
+    const times = { 'xau-usd': minutesAgo(14), 'xag-usd': minutesAgo(16), 'xpt-usd': null, 'alp-gld': minutesAgo(16), 'alp-aapl': minutesAgo(14), 'alp-qqq': minutesAgo(5) };
+    let open = false;
+    await openSplit(page, splitState(), { viewport: { width: 1440, height: 5000 }, price: (slug) => (slug === 'alp-spy' ? closedMarket() : slug === 'alp-qqq' ? (open ? { json: { mid: 97, prevMid: 96, time: new Date().toISOString() } } : closedMarket({ mid: 336.95, time: times[slug] })) : slug === 'alp-uso' ? { status: 502, json: { error: 'down' } }
       : slug in times ? { json: { mid: 93.02, prevMid: 93, time: times[slug] } } : {}) });
     const local = (slug, format) => page.evaluate(([t, f]) => new Date(t).toLocaleString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...f }), [times[slug], format]);
-    const shown = await local('xag-usd', { weekday: 'short' }), traded = await local('alp-gld', { weekday: 'short' }), title = async (slug) => `Live price, ${await local(slug, { month: 'short', day: 'numeric' })}`;
+    const shown = await local('xag-usd', { weekday: 'short' }), traded = await local('alp-gld', { weekday: 'short' }), ended = await local('alp-qqq', { weekday: 'short' }), title = async (slug, what = 'Live price') => `${what}, ${await local(slug, { month: 'short', day: 'numeric' })}`;
     for (const [name, text, grey, tip] of [['Gold', '93.02', false, await title('xau-usd')], ['Silver', `93.02 ${shown}`, true, ''], ['Platinum', '93.02', false, 'Live price'], ['GLD', `93.02 ${traded}`, true, ''],
-      ['AAPL', '93.02', false, await title('alp-aapl')], ['SPY', 'Market closed', true, ''], ['USO', '–', true, '']]) {
+      ['AAPL', '93.02', false, await title('alp-aapl')], ['QQQ', `336.95 ${ended} Market closed`, true, await title('alp-qqq', 'Market closed, last price')], ['SPY', 'Market closed', true, ''], ['USO', '–', true, '']]) {
       const price = splitRow(page, name).locator('.split-price');
       await price.getByText(text.split(' ')[0]).first().waitFor({ timeout: SETTLE_CAP_MS });
       const got = (await price.innerText()).replace(/\s+/g, ' ');
       expect(got === text && (await colorOf(price) === (await colorVars(page)).muted) === grey && await price.evaluate((el) => el.title) === tip, `${name} shows "${got}" in ${await colorOf(price)}`);
     }
+    const fund = splitRow(page, 'QQQ'), price = fund.locator('.split-price'), size = (locator) => locator.evaluate((el) => getComputedStyle(el).fontSize);
+    const sizes = [await size(splitRow(page, 'SPY').locator('.split-price')), await size(price.locator('.small'))];
+    expect(sizes[0] === sizes[1], `"Market closed" has ${sizes[0]}, the time of a price has ${sizes[1]}`);
+    const last = async (close) => { if (BARS[view]) await fund.getByRole('img', { name: new RegExp(` to ${close}$`) }).waitFor({ timeout: SETTLE_CAP_MS }); };
+    await last(93.2); // the close of the last bar of the api
+    if (view === 'small-tiles') {
+      await page.setViewportSize(VIEWPORTS.phone);
+      await fund.scrollIntoViewIfNeeded();
+      await price.locator('.small').waitFor({ timeout: SETTLE_CAP_MS });
+      const { height } = await price.boundingBox(), faults = await page.evaluate(rowFaults);
+      expect(height <= 20 && !faults.length, `at 390 px the last price is ${height} px high: ${faults}`);
+    }
+    open = true;
+    await price.getByText('97', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await price.innerText() === '97' && /\bsplit-price(?: price)?$/.test(await price.getAttribute('class')), `after the market opens the price is "${await price.innerText()}"`);
+    await last(97);
   },
   'the search of the Desk "Split" covers categories and groups, and Enter opens the first match': async (page, view) => {
     const box = searchBox(page), select = page.locator('.category'), nowhere = 'No instrument matches.';
@@ -3782,7 +3806,7 @@ const frames = (page) => page.getByRole('combobox', { name: 'Candle resolution',
 const viewOf = async (page) => (await viewSelect(page).isVisible() ? viewSelect(page).evaluate((el) => el.value) : page.getByRole('group', { name: 'View', exact: true }).locator('[aria-pressed=true]').evaluate((el) => el.textContent.toLowerCase().replace(' ', '-')));
 // Runs in the page: each row or tile whose first name or price is cut or covered, and a page that scrolls sideways. The tap area of a star can lie over the chart of a tile, but its sign does not.
 const rowFaults = () => {
-  const box = (el) => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect(); };
+  const box = (el) => { const range = document.createRange(), unseen = el.querySelector('.sr-only'); range.selectNodeContents(el); if (unseen) range.setEndBefore(unseen); return range.getBoundingClientRect(); };
   const meet = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
   const faults = document.documentElement.scrollWidth > innerWidth ? [`the page is ${document.documentElement.scrollWidth} px wide`] : [];
   for (const row of document.querySelectorAll(':is(.split-row, .wall .tile):has(.split-name)')) {
@@ -4137,7 +4161,7 @@ Object.assign(PAGE_CHECKS, {
     state['/health'].bots = [{ combo: 'NAS100/USD|M15', pause: { id: 1, reason: 'loss' } }];
     state['/health'].degraded = [DESK_FAULT('feed_age', 'stored candles are more than 3 bars behind for NAS100/USD|M5')];
     state['/settings'].settings.bot.bots = { 'NAS100/USD|M15': { enabled: true }, 'NAS100/USD|H1': { enabled: true }, 'EU50/EUR|M5': { enabled: true } };
-    await openSplit(page, state, { price: (slug) => ({ 'de30-eur': { json: { mid: 24987.15, prevMid: 1, time: minutesAgo(600) } }, 'btc-usd': { json: { mid: 98920.55, prevMid: 1, time: minutesAgo(600) } }, 'alp-spy': { status: 409, json: { error: 'closed', code: 'market_closed' } } }[slug] ?? {}) });
+    await openSplit(page, state, { price: (slug) => ({ 'de30-eur': { json: { mid: 24987.15, prevMid: 1, time: minutesAgo(600) } }, 'btc-usd': { json: { mid: 98920.55, prevMid: 1, time: minutesAgo(600) } }, 'alp-spy': closedMarket(), 'alp-qqq': closedMarket({ mid: 1336.95, time: minutesAgo(600) }) }[slug] ?? {}) });
     for (const text of ['Agent position needs attention: open it', 'Bot paused · M15', 'Price data stopped', 'Paper short −1234.56', 'Bot on · M5']) await seesText(page, text);
     for (const design of ['', ...LOOKS.design]) for (const view of ['rows', 'slim', ...TILES]) for (const viewport of [...REVIEW_SIZES, { width: 740, height: 900 }, { width: 360, height: 800 }]) {
       const when = `${design || 'standard'}, ${view} at ${viewport.width} px`;

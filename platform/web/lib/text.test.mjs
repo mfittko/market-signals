@@ -180,7 +180,7 @@ const UNTRANSLATED = `
   app/settings/page.tsx app/strategies/page.tsx
   components/ActionCard.tsx components/AgentList.tsx components/AgentsPanel.tsx components/AlertRules.tsx components/AlpacaKey.tsx
   components/AlpacaPrices.tsx components/AutoGrill.tsx components/CandleChart.tsx components/ChatPanel.tsx components/Copilot.tsx
-  components/DeskSplit.tsx components/EquityChart.tsx components/GoBots.tsx components/GrillPanel.tsx components/LoginPage.tsx components/MainNav.tsx components/Microphone.tsx
+  components/DeskSplit.tsx components/EquityChart.tsx components/GoBots.tsx components/GrillPanel.tsx components/InstrumentSearch.tsx components/LoginPage.tsx components/MainNav.tsx components/Microphone.tsx
   components/MiniCandles.tsx components/MoreSettings.tsx components/OandaPrices.tsx components/PredictionPanel.tsx components/RuleDraft.tsx
   components/SettingsTabs.tsx components/ShadowPositions.tsx components/StrategyWizard.tsx components/Voice.tsx components/Watches.tsx components/ui.tsx
   lib/alerts.ts lib/api.ts lib/bots.tsx lib/chat-stream.ts lib/contract.ts lib/copilot-fill.ts lib/copilot-pages.ts lib/desk-order.ts lib/governed-by.ts

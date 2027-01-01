@@ -155,6 +155,13 @@ func SessionOpen(bar time.Duration, start time.Time) (open time.Time, ok bool) {
 	return open, inSession("etf", bar, start)
 }
 
+// EndsSession reports whether the bar of a fund or a stock that starts at start ends with its session, so that nobody can
+// trade at its close any more.
+func EndsSession(bar time.Duration, start time.Time) bool {
+	_, end, ok := session(start)
+	return ok && !start.Add(bar).Before(end)
+}
+
 // ErrNoTimeframe marks a timeframe that the kind of an instrument never has.
 var ErrNoTimeframe = errors.New("has no timeframe")
 

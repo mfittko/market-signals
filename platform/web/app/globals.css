@@ -98,6 +98,13 @@ form.filter-form:has([data-filled]) { align-items: start; } /* the description o
 form:has([data-filled]) .save-filled span { display: inline; }
 ::placeholder { color: var(--muted); opacity: 1; }
 select.unread { background: var(--surface-2); color: var(--muted); border-color: var(--border); opacity: 1; cursor: not-allowed; } /* :disabled would flash on each load and save */
+/* the search for one instrument: its list stands in the page and scrolls by itself, so it covers nothing and is never higher than the screen */
+.matches { scroll-margin-bottom: calc(8px - var(--covered, 0px)); } .matches [role=listbox] { list-style: none; margin: 0 0 4px; padding: 0; max-height: min(264px, 40dvh); overflow-y: auto; border: 1px solid var(--field); border-radius: var(--radius); }
+@media (height > 600px) { html:has(.voice-strip) .matches { scroll-margin-bottom: calc(156px - var(--covered)); } } /* the list ends above the strip; a lower window has no place for the field and the list above it */
+.matches [role=option] { padding: 11px 12px; line-height: 22px; cursor: pointer; overflow-wrap: anywhere; } .matches [role=option]:is(:hover, [aria-selected=true]) { background: var(--surface-2); } .matches [aria-selected=true] { box-shadow: inset 3px 0 var(--accent); }
+.field + .matches.open { margin: -6px 0 12px; }
+.add-bot { grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; margin-top: 12px; } .add-bot .matches { grid-column: 1 / -1; order: 1; } .add-bot .matches:not(.open) { margin-top: -10px; }
+@media (max-width: 559px) { .add-bot { grid-template-columns: minmax(0, 1fr) auto; } .add-bot > :first-child { grid-column: 1 / -1; } .add-bot .matches { order: 0; } } /* the list stands directly below its field */
 /* the strategy over the full width, then the allocation with its button and the box for the signal alerts */
 .bot-fields { grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; } .bot-fields > :first-child { grid-column: 1 / -1; }
 .bot-fields .bot-alerts { grid-template-columns: auto 1fr; align-items: center; justify-self: start; gap: 8px; min-width: 140px; min-height: 44px; margin-block: -2px; line-height: 1.3; color: var(--text); } .bot-alerts span span { display: block; color: var(--muted); } /* the width of the text of a muted pair, so the box does not move */
@@ -285,7 +292,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .wall .split-chart { flex: 1; display: grid; height: auto; min-height: var(--chart); } .wall .split-chart svg { position: absolute; inset: 0; height: 100%; } /* a tile with fewer facts than its neighbours gives the free height to its candles */
 .wall.by-line .tile { align-self: start; } /* during a search each tile keeps its own height, so that a higher late match in its line does not stretch it */
 .small-tiles .inst { padding: 8px 10px; } .small-tiles :is(.chip, .pill, .bot-on) { padding: 0 7px; } .small-tiles .split-foot { order: 1; } .desk-page .small-tiles .attention { padding: 5px 10px; }
-.big-tiles { --tile: 340px; --chart: 120px; column-gap: 12px; } .big-tiles .tile { margin-bottom: 12px; } .big-tiles .fav { top: 8px; right: 8px; } .big-tiles .split-name { height: 24px; line-height: 24px; } .big-tiles .split-name strong { font-size: 16px; } .big-tiles .split-price { font-size: 20px; line-height: 24px; }
+.big-tiles { --tile: 340px; --chart: 120px; column-gap: 12px; } .big-tiles .tile { margin-bottom: 12px; } .big-tiles .fav { top: 8px; right: 8px; } .big-tiles .split-name { height: 24px; line-height: 24px; } .big-tiles .split-name strong { font-size: 16px; } .big-tiles .split-price { line-height: 24px; } .big-tiles .price { font-size: 20px; }
 .big-tiles .split-chart { pointer-events: auto; } .big-tiles .split-chart:last-child svg + div { top: auto !important; bottom: 0; } /* without facts below it, the field with the values of a candle stands in the chart and covers no other tile */
 .split-details { display: grid; gap: 3px; } .split-details > div { display: flex; justify-content: space-between; gap: 2px 12px; } .split-details > div > :last-child { text-align: right; overflow-wrap: anywhere; }
 @container page (max-width: 899px) { /* a finger needs 44 px */

@@ -28,7 +28,7 @@ backup() {
   [ -f "$db" ] && [ "$(sqlite3 -init /dev/null -batch -noheader -list -cmd '.timeout 60000' "$db" \
     "select count(*) from sqlite_master where type='table' and name='agents'")" = 1 ] ||
     die "$db is missing or not ready, so there is nothing to back up; start the api, then start the backup again"
-  /app/platform/scripts/backup.sh "$MS_BACKUP_DIR"
+  /app/platform/scripts/backup.sh "$MS_BACKUP_DIR" || [ $? = 3 ] # 3: the new copy is complete, only old ones could not go
 }
 
 restore() {

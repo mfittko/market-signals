@@ -101,7 +101,7 @@ func TradedStrategies(ctx context.Context, q strategy.Querier, vals map[string]a
 	lk := strategy.Store{Q: q}
 	active, pairs := map[string]strategy.Active{}, map[string][]string{}
 	for _, gran := range scheduler.Granularities(vals) {
-		for _, inst := range scheduler.Watched(vals, gran) {
+		for _, inst := range slices.Concat(scheduler.Watched(vals, gran), scheduler.AlpacaBots(vals, gran)) {
 			bot, err := strategy.ResolveBotFor(ctx, vals, inst, gran, lk)
 			if err != nil {
 				return nil, nil, err

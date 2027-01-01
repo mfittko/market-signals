@@ -217,6 +217,9 @@ func impulseHit(in impulseInput, closed []marketdata.Candle) (indicator.Impulse,
 // replaces the stored signals as the cooldown source. It returns the impulse when the rule records it, else nil.
 // tx reads the long-window mean when the configured period exceeds the window.
 func BotImpulse(ctx context.Context, tx *sql.Tx, values map[string]any, inst, gran string, closed []marketdata.Candle, history []Signal) (*indicator.Impulse, error) {
+	if settings.NoSignals(inst) {
+		return nil, nil // as in recordPass, each opening would be an impulse
+	}
 	ungated := map[string]any{}
 	maps.Copy(ungated, values)
 	ungated[settings.NoTradeGate] = false

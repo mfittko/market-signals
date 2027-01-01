@@ -60,4 +60,4 @@ These are owner steps. Do them only after a version of `up` that does not need t
    `No such file or directory`. You can ignore that error.
 4. Check that `platform/scripts/switch-launchd.sh status` names neither job.
 
-The files in `data/` stay. `data/settings.json` still holds `backupDir`, and the daily backup copies the Node databases.
+The files in `data/` stay. `data/settings.json` still holds `backupDir`, and the daily backup no longer copies the Node databases.

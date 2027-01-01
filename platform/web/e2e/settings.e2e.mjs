@@ -103,10 +103,10 @@ async function startStack(goSettings) {
       store.prepare("UPDATE settings SET value = json_quote(json_extract(value, '$') || ', ' || ?) WHERE key = 'watchers'").run(pair);
       store.close();
     },
-    addAlpaca(ticker, kind) { // as the routes of the card "Alpaca prices" store it, which need a key
+    addAlpaca(ticker, kind, name = ticker) { // as the routes of the card "Alpaca prices" store it, which need a key
       const store = new DatabaseSync(db);
       store.exec('PRAGMA busy_timeout = 5000');
-      store.prepare("INSERT INTO instruments (symbol, name, market, source, provider_symbol, kind) VALUES ('ALP/' || ?1, ?1, ?2, 'alpaca', ?1, ?3)").run(ticker, kind === 'etf' ? 'funds' : 'stocks', kind);
+      store.prepare("INSERT INTO instruments (symbol, name, market, source, provider_symbol, kind) VALUES ('ALP/' || ?1, ?4, ?2, 'alpaca', ?1, ?3)").run(ticker, kind === 'etf' ? 'funds' : 'stocks', kind, name);
       store.close();
     },
     halt(halted) {
@@ -288,8 +288,8 @@ for (const width of [1280, 390]) {
     const card = cardOf(page);
     assert.match(await card.innerText(), /A bot that is off opens nothing\. Its open position keeps its stop and target\. A strategy can exclude a pair, and then the bot opens nothing there\./);
     assert.doesNotMatch(await card.innerText(), /PATCH/);
-    // of both saves and of a failed read of the settings
-    for (const role of ['status', 'alert']) assert.equal(await card.getByRole(role).count(), 3, `a region ${role} is not mounted before a save`);
+    // of both saves and of a failed read of the settings, and the status of the search
+    for (const [role, count] of [['status', 4], ['alert', 3]]) assert.equal(await card.getByRole(role).count(), count, `a region ${role} is not mounted before a save`);
     await box.focus();
     await page.keyboard.press('Space');
     await says(card, 'status', 'The WTICO/USD M5 paper bot is on.');
@@ -2492,9 +2492,11 @@ await scenario('the keyboard moves between the tabs and never reaches a hidden a
 }, PAUSE_SETTINGS);
 
 const addButton = (page) => cardOf(page).getByRole('button', { name: 'Add bot', exact: true });
+const foundIn = (page) => page.getByRole('listbox', { name: 'Instruments', exact: true }).getByRole('option'); // the list of the search
 const addBot = async (page, instrument, timeframe) => {
   await ready(fieldOf(page, 'Instrument'));
-  await fieldOf(page, 'Instrument').selectOption(instrument);
+  await fieldOf(page, 'Instrument').fill(instrument);
+  await foundIn(page).click();
   await fieldOf(page, 'Timeframe').selectOption(timeframe);
   await pressed(page, addButton(page));
 };
@@ -2765,7 +2767,7 @@ for (const width of [390, 1280]) {
     const paid = async () => (await stack.call('GET', '/health')).botModelCalls;
     const page = await open();
     const card = cardOf(page);
-    for (const [to, from, text] of [['on', 'off', /^Each bot .* Calls stop at the daily limit of \$5\.$/], ['off', 'on', /^The bots then make no new decision\. Open positions keep their stop and target\.$/]]) {
+    for (const [to, from, text] of [['on', 'off', /^Each bot .* Calls stop at the daily limit of \$5\. Calls of Alpaca bots stop at 80% of it\.$/], ['off', 'on', /^The bots then make no new decision\. Open positions keep their stop and target\.$/]]) {
       await shows(card, `Paid decisions: ${from}`);
       const dialog = paidDialog(page, to);
       await pressed(page, paidButton(page, to));
@@ -3214,7 +3216,7 @@ await scenario('after a lost answer to the click the card shows the added funds 
 });
 
 const ON_ITS_PAGE = 'To add an Alpaca instrument, open it on the Desk and tick "Signal alerts".';
-await scenario('the table of the signal alerts holds a fund or a stock only while it is watched, and no bot of it can be switched on', 390, async ({ stack, open }) => {
+await scenario('the table of the signal alerts holds a fund or a stock only while it is watched, and its bot is switched on in M5 but not in M1', 390, async ({ stack, open }) => {
   const page = await open('/settings#alerts');
   await ready(pairBox(page, 'SMOKE/TEST M5')); // not watched, so its row comes from the list of all instruments
   await lacks(watchersOf(page), ON_ITS_PAGE);
@@ -3247,22 +3249,28 @@ await scenario('the table of the signal alerts holds a fund or a stock only whil
     }
   }
   await page.setViewportSize({ width: 390, height: 900 });
-  stack.enableBot('ALP/SPY|M5');
+  stack.watch('ALP/SPY|M1');
+  for (const pair of ['ALP/SPY|M5', 'ALP/SPY|M1']) stack.enableBot(pair); // only an older store can hold the bot in M1
   await page.goto(BASE + '/bots');
-  await ready(fieldOf(page, 'Instrument'));
-  assert.deepEqual(await fieldOf(page, 'Instrument').locator('option').evaluateAll((all) => all.map((o) => o.value).filter((v) => v.startsWith('ALP/') || v === 'SMOKE/TEST')), ['SMOKE/TEST']);
-  const bot = botBox(page, 'ALP/SPY M5');
-  await ticked(bot, true);
+  const bot = botBox(page, 'ALP/SPY M5'), old = botBox(page, 'ALP/SPY M1');
+  for (const box of [bot, old]) {
+    await ticked(box, true);
+    await box.click();
+    await says(cardOf(page), 'status', 'paper bot is off.');
+  }
+  await bot.click();
+  await says(cardOf(page), 'status', 'Saved. The ALP/SPY M5 paper bot is on.');
+  await old.click();
+  await says(cardOf(page), 'alert', 'Not saved. This pair cannot have a paper bot. For an Alpaca instrument, choose M5, M15 or M30, or choose another instrument.');
+  await ticked(old, false);
   await bot.click();
   await says(cardOf(page), 'status', 'Saved. The ALP/SPY M5 paper bot is off.');
-  await bot.click();
-  await says(cardOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
-  await ticked(bot, false);
-  assert.equal((await stack.stored()).settings.bot.bots['ALP/SPY|M5'].enabled, false);
+  const { bots } = (await stack.stored()).settings.bot;
+  assert.deepEqual([bots['ALP/SPY|M5'].enabled, bots['ALP/SPY|M1'].enabled], [false, false]);
 
   await page.goto(BASE + '/settings#alerts');
   await ticked(pairBox(page, 'ALP/SPY M5'), true);
-  for (const pair of ['ALP/SPY M5', 'ALP/T3 M30']) {
+  for (const pair of ['ALP/SPY M1', 'ALP/SPY M5', 'ALP/T3 M30']) {
     await pairBox(page, pair).click();
     await says(watchersOf(page), 'status', `Signal alerts for ${pair} are off.`);
   }
@@ -3271,16 +3279,137 @@ await scenario('the table of the signal alerts holds a fund or a stock only whil
 
   await toBots(page);
   await ticked(bot, false);
-  assert.equal(await signalsBox(page, 'ALP/SPY M5').count(), 0, 'the row of the fund offers signals');
-  stack.watch('ALP/SPY|M5');
+  await ticked(signalsBox(page, 'ALP/SPY M5'), false);
+  assert.equal(await signalsBox(page, 'ALP/SPY M1').count(), 0, 'the row of the bot in M1 offers signals');
+  stack.watch('ALP/SPY|M1');
   await page.reload();
-  await ticked(signalsBox(page, 'ALP/SPY M5'), true);
-  await pressed(page, signalsBox(page, 'ALP/SPY M5'));
-  await says(cardOf(page), 'status', 'Signal alerts for ALP/SPY M5 are off.');
-  assert.equal(await signalsBox(page, 'ALP/SPY M5').count(), 0, 'the box stays after the end of the watch');
+  await ticked(signalsBox(page, 'ALP/SPY M1'), true);
+  await pressed(page, signalsBox(page, 'ALP/SPY M1'));
+  await says(cardOf(page), 'status', 'Signal alerts for ALP/SPY M1 are off.');
+  assert.equal(await signalsBox(page, 'ALP/SPY M1').count(), 0, 'the box stays after the end of the watch');
   await cardOf(page).and(page.locator(':focus')).waitFor(); // the focus is not lost with the box
   assert.equal((await stack.stored()).settings.watchers, BOTS_OFF.watchers);
 }, BOTS_OFF);
+
+for (const [width, height] of [[390, 844], [844, 340]]) {
+  await scenario(`"Add bot" and the strategy wizard find a fund, a stock and an instrument of OANDA at a height of ${height} px`, width, async ({ stack, open, context }) => {
+    const COST = (share) => `The cost of a trade is an assumption: ${share}% of the price, at least 0.01 dollars. A stock with few trades can cost more.`;
+    const SPY = 'SPY, S&P 500 fund', AAPL = 'AAPL, Apple', GOLD = 'Gold, XAU/USD';
+    stack.addAlpaca('SPY', 'etf', FUNDS[2].name);
+    stack.addAlpaca('AAPL', 'stock', stockOf('AAPL').name);
+    stack.strategies([['Flips', 1, 0]]);
+    await context.route('**/api/v1/desk', async (route) => { // with an instrument of a source that has no bots
+      const body = await (await fetch(`${stack.url}/desk`)).json();
+      await route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: { ...body, instruments: [...body.instruments, { ...body.instruments[0], symbol: 'MAS/AAPL', slug: 'mas-aapl', name: 'Apple (AAPL, Massive)', market: 'stocks' }] } });
+    });
+    const page = await open();
+    const card = cardOf(page), box = fieldOf(page, 'Instrument'), options = foundIn(page), sent = patchesOf(page);
+    const frames = () => fieldOf(page, 'Timeframe').locator('option').allInnerTexts();
+    const before = Object.keys((await stack.stored()).settings.bot.bots).length;
+    const added = async (pair) => { await pressed(page, addButton(page)); await says(card, 'status', `Added. The ${pair} paper bot is off.`); };
+    const listFits = async (region) => {
+      await fits(page);
+      const list = region.getByRole('listbox', { name: 'Instruments', exact: true });
+      for (const part of [box, list]) await inView(part);
+      assert.ok((await list.boundingBox()).height < height / 2, 'the list is higher than half of the screen');
+    };
+    await ready(box);
+    await box.click();
+    assert.deepEqual([await options.count(), await box.getAttribute('aria-expanded')], [0, 'false'], 'a list shows before a text is typed');
+
+    // the fund with the keyboard alone
+    await page.keyboard.type('spy');
+    await options.filter({ hasText: SPY }).waitFor();
+    await listFits(card);
+    await pressed(page, addButton(page));
+    assert.equal(await box.evaluate((el) => el.validationMessage), 'Choose an instrument from the list.');
+    assert.equal(sent.length, 0, 'a text without a choice adds a bot');
+    await box.focus();
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await box.evaluate((el) => el.ariaActiveDescendantElement?.textContent), SPY);
+    assert.equal(await options.and(page.locator('[aria-selected=true]')).innerText(), SPY);
+    await page.keyboard.press('Enter');
+    assert.deepEqual([await box.inputValue(), await options.count(), await focused(box)], [SPY, 0, true]);
+    assert.deepEqual(await frames(), ['M5', 'M15', 'M30']);
+    await fieldOf(page, 'Timeframe').selectOption('M30');
+    await added('ALP/SPY M30');
+
+    // the stock with a tap; the typed text replaces the last choice, and the timeframe stays
+    await box.click();
+    await page.keyboard.type('apple');
+    await options.first().waitFor();
+    assert.deepEqual(await options.allInnerTexts(), [AAPL], 'an instrument without bots is offered');
+    await options.click();
+    assert.ok(await focused(box), 'the tap takes the focus away');
+    assert.equal(await fieldOf(page, 'Timeframe').inputValue(), 'M30');
+    await added('ALP/AAPL M30');
+
+    // Enter directly after the text takes the first match, and M30 is not offered for OANDA
+    await box.fill('xau');
+    await box.press('Enter');
+    await page.waitForFunction((want) => document.activeElement.value === want, GOLD);
+    assert.deepEqual([await frames(), await fieldOf(page, 'Timeframe').inputValue()], [['M1', 'M5', 'M15', 'H1'], 'M5']);
+    await added('XAU/USD M5');
+
+    for (const [pair, share] of [['ALP/SPY M30', '0.03'], ['ALP/AAPL M30', '0.1']]) await shows(card.locator('.bot-fields').filter({ has: page.getByLabel(`${pair} strategy`, { exact: true }) }), COST(share));
+    assert.equal(await card.getByText(/The cost of a trade/).count(), 2, 'the row of another bot names a cost');
+    assert.equal(Object.keys((await stack.stored()).settings.bot.bots).length, before + 3);
+    await strategyOf(page, 'ALP/AAPL M30').selectOption('Flips');
+    await says(card, 'status', 'uses the strategy Flips.');
+    await signalsBox(page, 'ALP/AAPL M30').click();
+    await says(card, 'status', 'Saved. Signal alerts for ALP/AAPL M30 are on.');
+    await botBox(page, 'ALP/AAPL M30').click();
+    await says(card, 'status', 'Saved. The ALP/AAPL M30 paper bot is on.');
+
+    // without the search of the api, the matches by symbol and name stay
+    await context.route('**/api/v1/search?*', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+    await box.fill('apple');
+    await says(card, 'status', '1 match. Other words could not be searched.');
+    assert.deepEqual(await options.allInnerTexts(), [AAPL]);
+    await box.fill('qqqq');
+    await says(card, 'status', 'No instrument matches. Add a US stock or fund in Settings, tab Providers. Other words could not be searched.');
+    await box.press('Escape');
+    assert.deepEqual([await box.inputValue(), await options.count()], ['', 0]);
+    await context.unroute('**/api/v1/search?*');
+
+    // Enter waits for the api, and the end of the wait takes no focus back from the next field
+    await context.route('**/api/v1/search?*', () => {}); // no answer, so the wait ends after 2 s
+    await box.fill('xau');
+    await box.press('Enter');
+    await fieldOf(page, 'Timeframe').focus();
+    await says(card, 'status', '1 match. Other words could not be searched.');
+    assert.deepEqual([await box.inputValue(), await focused(fieldOf(page, 'Timeframe'))], ['xau', true]);
+    await context.unroute('**/api/v1/search?*');
+
+    await page.goto(`${BASE}/strategies`);
+    const wizard = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'New strategy', exact: true }) });
+    const buttons = wizard.locator('.field').filter({ hasText: /^Timeframe/ }).getByRole('button'), field = wizard.getByRole('combobox', { name: 'Instrument', exact: true });
+    const button = (name) => wizard.getByRole('button', { name, exact: true });
+    const find = async (text, want) => { await field.fill(text); await wizard.getByRole('option', { name: want, exact: true }).click(); };
+    const toReview = async () => { for (let i = 0; i < 4; i++) await button('Next').click(); };
+    await page.getByRole('button', { name: 'New strategy', exact: true }).click();
+    await ready(field);
+    await wizard.getByRole('textbox', { name: 'Name', exact: true }).fill('Apple flips');
+    await find('xau', GOLD);
+    assert.deepEqual(await buttons.allInnerTexts(), ['M1', 'M5', 'M15', 'H1']);
+    await button('H1').click();
+    await field.fill('spy');
+    await shows(wizard, 'Pick an instrument.');
+    await wizard.getByRole('option', { name: SPY, exact: true }).waitFor();
+    await fits(page);
+    for (const part of [field, wizard.getByRole('listbox')]) await inView(part);
+    for (const [text, want] of [['spy', SPY], ['apple', AAPL]]) {
+      await find(text, want);
+      assert.deepEqual(await buttons.allInnerTexts(), ['M5', 'M15', 'M30']);
+      assert.equal(await buttons.and(page.locator('[aria-pressed=true]')).innerText(), 'M5');
+    }
+    await toReview();
+    await shows(wizard, 'ALP/AAPL has no agents. You can choose this strategy later in the row of a bot on the page Bots.');
+    await button('Create strategy').click();
+    await page.getByText('Created Apple flips.', { exact: true }).waitFor();
+    assert.match((await stack.call('GET', '/strategies/Apple%20flips')).versions[0].prompt, /^Strategy Apple flips for ALP\/AAPL on M5\./);
+  }, BOTS_OFF, { viewport: { width, height } });
+}
 
 // 60 bars of a session that ended long before the answer
 const FUND_BARS = Array.from({ length: 60 }, (_, i) => {
@@ -3314,7 +3443,7 @@ const prepareCandles = async (context, slug, fund) => {
     if (granularity === 'H1') return refuses(400, 'no_timeframe', 'the kind etf has no timeframe H1; choose M1, M5, M15 or M30')(route);
     return route.fulfill({ json: { source: 'provider', symbol: 'ALP/SPY', granularity, fetchedAt: '2026-12-30T01:00:00Z', candles: FUND_BARS, supertrend: [], signals: [], quote: { last: FUND_BARS.at(-1).close } } });
   });
-  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: { ...FUND_PRICE, time: new Date().toISOString() } } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
+  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: { ...FUND_PRICE, time: new Date().toISOString() } } : { status: 502, json: { error: 'the market is closed', code: 'market_closed', last: { mid: FUND_BARS.at(-1).close, time: '2026-12-29T21:00:00Z' } } }));
 };
 const prepareDesk = async (context, funds) => {
   await context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: {
@@ -3324,7 +3453,7 @@ const prepareDesk = async (context, funds) => {
 };
 const resolution = (page) => page.getByRole('combobox', { name: 'Candle resolution', exact: true });
 const showAll = (page) => page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
-const NOT_OFFERED = 'Bots, agents, predictions and alert rules are not available yet for this instrument.';
+const NOT_OFFERED = 'Agents, predictions and alert rules are not available yet for this instrument.';
 
 await scenario('the page of a fund offers signal alerts, but no agent and no prediction, and another page offers all three', 1280, async ({ open, context }) => {
   const asked = new Set();
@@ -3339,6 +3468,7 @@ await scenario('the page of a fund offers signal alerts, but no agent and no pre
   await prepareFund(context, { open: true });
   await page.reload();
   await shows(page.locator('main'), NOT_OFFERED);
+  await page.getByTitle(/Clear the box to stop the alerts\. A paper bot that is on or holds a position here keeps working\.$/).waitFor();
   await page.locator('.chart-aside').getByText(/spread 0\.04$/).waitFor();
   await page.waitForLoadState('networkidle').catch(() => {}); // the price polls every 2 s, so a slow machine may never be idle
   await ready(alertsBox(page));
@@ -4296,8 +4426,12 @@ await scenario('the operator hides an instrument without a use on the Desk and i
     await lists.getByRole('checkbox', { name: 'SMOKE/TEST M5 alerts', exact: true }).waitFor();
     assert.equal(await lists.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).count(), on ? 1 : 0, 'the list of the signal alerts');
     await toBots(lists);
-    await cardOf(lists).locator('option', { hasText: 'SMOKE/TEST' }).waitFor({ state: 'attached' });
-    assert.equal(await cardOf(lists).locator('option', { hasText: 'BTC/USD' }).count(), on ? 1 : 0, 'the list of the bots');
+    const search = fieldOf(lists, 'Instrument');
+    await search.fill('SMOKE/TEST');
+    await foundIn(lists).filter({ hasText: 'SMOKE/TEST' }).waitFor();
+    await search.fill('BTC/USD');
+    if (on) await foundIn(lists).filter({ hasText: 'BTC/USD' }).waitFor();
+    else await says(cardOf(lists), 'status', 'No instrument matches.');
   }
 
   // a position that opened after the last read: the api refuses, and the next read shows the use
