@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { api } from '@/lib/api';
+import { api, noSignals } from '@/lib/api';
 import { FILLED } from '@/lib/copilot-fill';
 import { sharedFilterModel, type StoredModel } from '@/lib/llm-patch';
 import { LABELS, useGoSave, useSettings } from '@/lib/settings';
@@ -32,7 +32,7 @@ const num = (v: string) => (v.trim() === '' ? null : Number(v));
 // A ticked box is a watched pair that is not muted. The count in the title includes the muted pairs.
 export function WatchersCard({ reload }: { reload: Reload }) {
   const [symbols, setSymbols] = useState<string[]>([]);
-  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol))).catch(() => {}); }, []);
+  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol).filter((s) => !noSignals(s)))).catch(() => {}); }, []);
   const { watched: got, alerting, toggle, busy, saving } = useWatchers();
   const card = useRef<HTMLDivElement>(null);
   const rows = useRef(new Set<string>()); // a row stays after its last box is cleared, so that box keeps the focus
@@ -40,7 +40,7 @@ export function WatchersCard({ reload }: { reload: Reload }) {
   for (const sym of [...symbols, ...[...watched].map((c) => c.split('|')[0])]) rows.current.add(sym);
   const all = [...rows.current].sort();
   return (
-    <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per market"><Card title={`Signal alerts per market (${watched.size} watched)`}>
+    <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per instrument"><Card title={`Signal alerts per instrument (${watched.size} watched)`}>
       <p className="small muted">A ticked box means that this instrument and timeframe are checked for flips, and you get an alert when the filter passes one. Clear a box to stop its flip and volume impulse alerts. While a paper bot is on or holds a position there, the pair stays watched: the bot keeps trading, and the signals are still stored and shown.</p>
       <div className="scroll"><table>
         <thead><tr><th>Instrument</th>{GRANS.map((g) => <th key={g}>{g}</th>)}</tr></thead>
@@ -85,6 +85,7 @@ function LookChoice({ name, look, choices }: { name: string; look: Look; choices
 export const DesignCard = () => <Card title="Theme"><div className="form">
   <LookChoice name="Design" look="design" choices={[['Standard'], ['Ledger', 'ledger'], ['Grid', 'grid'], ['Signpost', 'signpost']]} />
   <LookChoice name="Colours" look="theme" choices={[['Light', 'light'], ['Dark', 'dark'], ['As the device']]} />
+  <LookChoice name="Desk" look="desk" choices={[['Standard'], ['Split (in test)', 'split']]} />
 </div></Card>;
 
 type Reload = () => Promise<boolean>;
@@ -214,7 +215,7 @@ export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
       freshBars: num(f.freshBars), impulseVolMult: num(f.impulseVolMult), impulseVolWindow: num(f.impulseVolWindow),
       impulseCooldownBars: num(f.impulseCooldownBars), filterMaxCompletionTokens: num(f.filterMaxCompletionTokens),
       sentinelSourceFootnotes: foot ? '1' : '0', NEWSAPI_AI_MODE: news, GNEWS_MODE: gnews,
-    }), 'Saved. The next cycle and the next chat news call read these.', bl);
+    }), 'Saved. The next cycle reads these, except the two news modes.', bl);
   };
   return (
     <Card title="Signal filter and news">
@@ -231,6 +232,29 @@ export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
       </form>
     </Card>
   );
+}
+
+type Price = { inputPerMTok: number; outputPerMTok: number; source: 'litellm' | 'own' | 'careful' };
+const PRICE_SOURCE = {
+  litellm: 'LiteLLM, highest of its providers', own: 'your own price', careful: 'assumed, because no price is known for this name',
+};
+const usd = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+// The price that the daily limit counts for the model in the field. While the price of a new name is read, the last text
+// keeps its place but is not visible, so it never stands beside another name.
+export function ModelPrice({ model }: { model: string }) {
+  const name = model.trim();
+  const [shown, setShown] = useState<{ name: string; text: string }>();
+  useEffect(() => {
+    let newest = true;
+    const show = (text: string) => { if (newest) setShown({ name, text }); };
+    const timer = setTimeout(() => {
+      api<Price>(`/model-price?model=${encodeURIComponent(name)}`)
+        .then((p) => show(`${usd(p.inputPerMTok)} USD input, ${usd(p.outputPerMTok)} USD output per million tokens (${PRICE_SOURCE[p.source]})`))
+        .catch(() => show('The price could not be read.'));
+    }, 300);
+    return () => { newest = false; clearTimeout(timer); };
+  }, [name]);
+  return <p className="small muted" role="status"><span style={{ visibility: shown?.name === name ? undefined : 'hidden' }}>{shown?.text ?? '\u00a0'}</span></p>;
 }
 
 // The own model of the alert filter. It saves without changedPatch, which cannot compare objects.
@@ -261,6 +285,7 @@ export function FilterModelCard({ s, reload, epoch }: { s: StoredModel & { filte
         {provider ? <label>Model name
           <input value={model} onChange={(e) => setDraft({ provider, model: e.target.value })} autoCapitalize="off" spellCheck={false} required pattern=".*\S.*" title="a model name" />
         </label> : <p className="small" style={{ overflowWrap: 'anywhere' }}>{sharedFilterModel(s)}</p>}
+        {provider === 'openai' && model.trim() && <ModelPrice key={epoch} model={model} />}
         {provider === 'claude-code' && <p className="small muted">Uses your local Claude Code login. No key is stored.</p>}
         {!keyed && <p className="small muted">No API key is stored. To use the connection, select openai or openai-compatible under Chat and model and save its key.</p>}
         <div><button type="submit" disabled={loading > 0}>Save</button></div>

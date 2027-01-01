@@ -61,13 +61,13 @@ lock is the single-instance guarantee for every Go job. No job kind needs its ow
 
 Go reader: none. Go owns candles in every stack: the candle keeper always runs, and every Go candle, chart,
 indicator and quote read uses the Go store, with the stale-store error when the store cannot answer. One read
-differs: the live route of a market page reads the price provider when the store has no fresh bars.
+differs: the live route of an instrument page reads the price provider when the store has no fresh bars.
 
 Verify: wait two minutes after the api start, so the keeper finishes one sweep. It ticks 5 s after each whole
 minute. Before that sweep the health route ignores the keeper. Then read `GET http://<api-host>/api/v1/health`.
 The `degraded` list shows `feed_unreachable` when the keeper cannot fetch or store a combo, when a combo has no
-usable [price source](../platform/README.md#price-sources), or when the keeper has not finished a sweep for over
-5 minutes. It shows `feed_age` when stored candles are more than 3 bars behind. A list
+usable [price source](../platform/README.md#price-sources), when the price basis of a pair has changed,
+or when the keeper has not finished a sweep for over 5 minutes. It shows `feed_age` when stored candles are more than 3 bars behind. A list
 without these two entries, read after that wait, means the keeper keeps the store fresh.
 
 ## alerts
@@ -165,7 +165,7 @@ Run the live commands from `platform/` of the main checkout. Check these points 
 - The console notifications are on, if you want them after the handover. Open Settings in each browser that you use.
   Under "Alerts and notifications", allow notifications and tick "Signals sent as alerts, new alert rule fires, and
   follow-through watches". The console raises a notification only while one of its tabs is open. Tick the pairs that you
-  want alerts for under "Signal alerts per market". When no pair is stored, Go still watches the default pair, which is
+  want alerts for under "Signal alerts per instrument". When no pair is stored, Go still watches the default pair, which is
   `instrument` and `granularity` of the settings, else `BCO/USD` on M5 (`platform/internal/scheduler/cadence.go`), and
   the console shows its signals.
 - The filter provider has a Go backend. This query prints `provider` and `llmFallbackProvider` from the Go store:
@@ -465,7 +465,7 @@ is `disabled`. While the account is halted, the reason of an enabled bot is `hal
 pause sends one message. A pause does not end when you change a setting or a strategy, switch the bot off and on, or
 reset a halt.
 
-The **Paper bots** card on the console Settings page shows each paused bot with its reason, also while it is switched
+The **Paper bots** card on the console page Bots shows each paused bot with its reason, also while it is switched
 off. Press `Resume` there to resume the bot. For a bot that is off the button is `Clear pause`, and the bot stays off.
 The Desk and the chart header show the pause too.
 
@@ -620,7 +620,7 @@ Do not revert the handoff change, and do not deploy a commit from before it. The
 
 - `notesFile`, `piBin`, `claudeBin`, `notifierBin` and `sttBin` keep their stored values. No route changes them, because
   `PATCH /api/v1/settings` refuses file and executable paths.
-- The **Paper bots** card changes the enabled state, the strategy and the allocation of a bot, and its button **Add bot**
+- The **Paper bots** card on the page Bots changes the enabled state, the strategy and the allocation of a bot, and its button **Add bot**
   adds a bot that is off. Change the risk and leverage of a bot with `PATCH /api/v1/settings`, as in step 4 of the
   [live switch](#live-switch). Send the whole `bot` block.
 - No console field changes `consoleUrl`. Change it with `PATCH /api/v1/settings`. `switch-launchd.sh up` does not set it.

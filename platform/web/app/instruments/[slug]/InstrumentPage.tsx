@@ -4,7 +4,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { api, LOADING_RETRY_MS, money, noSignals, type ApiError, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
-import { BotBadge, decisionsLink, useActiveBots, usePauses } from '@/lib/bots';
+import { BotBadge, decisionsLink, rowId, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
 import { AgentsPanel } from '@/components/AgentsPanel';
 import { useCopilot } from '@/components/Copilot';
@@ -34,12 +34,11 @@ export default function InstrumentPage() {
   return <InstrumentView key={slug} />;
 }
 
-const BOT_SETTINGS = '/settings#bots';
-
-// The bots of the instrument in all timeframes. Each poll of the page reads them again.
+// The bots of the instrument in all timeframes, each with a link to its own row. Each poll of the page reads them again.
 function ActiveBot({ detail }: { detail: InstrumentDetail }) {
-  const grans = useActiveBots(detail)?.get(detail.symbol);
-  return grans && <Link href={BOT_SETTINGS} className="chips"><BotBadge grans={grans} /></Link>;
+  const grans = useActiveBots(detail).bots?.get(detail.symbol) ?? {};
+  return Object.entries(grans).flatMap(([state, list]) => list.map((g) => (
+    <Link key={g} href={`/bots#${rowId(`${detail.symbol}|${g}`)}`} className="chips"><BotBadge grans={{ [state]: [g] }} /></Link>)));
 }
 
 function GoBot({ detail }: { detail: InstrumentDetail }) {
@@ -59,7 +58,7 @@ function GoBot({ detail }: { detail: InstrumentDetail }) {
     : paused ? 'paused' : !pauses.active ?'state unknown' : bot.enabled ? 'on' : 'off';
   return (
     <span role="group" aria-label="Paper bot" className="left small">
-      <Link href={BOT_SETTINGS} className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</Link>
+      <Link href={`/bots#${rowId(pair)}`} className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</Link>
       {bot.strategyName && <span>{bot.strategyName}</span>}
       {position && <span>{position.side} {money(position.unrealized)}</span>}
       {/* the margin takes back the height that the tap area adds */}
@@ -259,7 +258,7 @@ function InstrumentView() {
         <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><GoBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}
           {quiet ? <span className="muted small">Signal alerts, agents and predictions are not available yet for this instrument.</span> : <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">
-            <label className="chip" style={{ minHeight: 40 }} title="This market is checked for flips, and you get an alert when the filter passes one. Clear the box to stop the flip and volume impulse alerts. A paper bot that is on or holds a position here keeps working."><input type="checkbox" checked={w.alerting?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
+            <label className="chip" style={{ minHeight: 40 }} title="This instrument is checked for flips, and you get an alert when the filter passes one. Clear the box to stop the flip and volume impulse alerts. A paper bot that is on or holds a position here keeps working."><input type="checkbox" checked={w.alerting?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
             <SaveNote saving={w.saving} reload={w.reload} card={alerts} />
           </div>}</div>
         <div className="seg" role="group" aria-label="Granularity">
@@ -345,7 +344,7 @@ function InstrumentView() {
             <AgentsPanel symbol={d.symbol} granularity={d.granularity} agents={d.agents} onChange={load} />
           </>}
           <Card title="News" aside={<span className="muted small">last 72h{!newsErr && ` · ${relevantNews.length}`}{escalations > 0 && ` · ${escalations} escalation${escalations === 1 ? "" : "s"}`}</span>}>
-            {newsErr ? <p className="msg err" role="alert">Headlines cannot be loaded: {newsErr}</p> : shownNews.length === 0 ? <div className="empty">{pendingNews > 0 ? `Translating and sorting ${pendingNews} headlines…` : news.length > 0 ? 'No headlines on this market.' : 'No cached headlines.'}</div> : (
+            {newsErr ? <p className="msg err" role="alert">Headlines cannot be loaded: {newsErr}</p> : shownNews.length === 0 ? <div className="empty">{pendingNews > 0 ? `Translating and sorting ${pendingNews} headlines…` : news.length > 0 ? 'No headlines for this instrument.' : 'No cached headlines.'}</div> : (
               <ul className="news">
                 {(showNews ? shownNews : shownNews.slice(0, 6)).map((n, i) => (
                   <li key={i} className={n.summary ? 'news-item has-pop' : 'news-item'} tabIndex={n.summary ? 0 : undefined}>

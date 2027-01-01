@@ -97,6 +97,12 @@ async function startStack(goSettings) {
       store.prepare("UPDATE settings SET value = json_set(value, ?, json('true')) WHERE key = 'bot'").run(`$.bots."${combo}".enabled`);
       store.close();
     },
+    watch(pair) { // only an older store can hold a pair that the api refuses
+      const store = new DatabaseSync(db);
+      store.exec('PRAGMA busy_timeout = 5000');
+      store.prepare("UPDATE settings SET value = json_quote(json_extract(value, '$') || ', ' || ?) WHERE key = 'watchers'").run(pair);
+      store.close();
+    },
     addFund() { // as the route of the first funds stores it, which needs a key
       const store = new DatabaseSync(db);
       store.exec("PRAGMA busy_timeout = 5000; INSERT INTO instruments (symbol, name, market, source, provider_symbol, kind) VALUES ('ALP/SPY', 'S&P 500 fund (SPY, Alpaca, one exchange)', 'funds', 'alpaca', 'SPY', 'etf')");
@@ -154,7 +160,7 @@ async function scenario(name, width, run, goSettings = GO_SETTINGS, device = {})
   const engineCalls = [];
   context.on('request', (r) => { if (r.url().includes('/api/v1/engine')) engineCalls.push(`${r.method()} ${r.url()}`); });
   const pages = [];
-  const open = async (path = '/settings') => { const page = await context.newPage(); pages.push(page); await page.goto(BASE + path); return page; };
+  const open = async (path = '/bots') => { const page = await context.newPage(); pages.push(page); await page.goto(BASE + path); return page; };
   try {
     await run({ stack, open, context });
     assert.deepEqual(engineCalls, [], 'the page asked the engine');
@@ -172,6 +178,8 @@ async function scenario(name, width, run, goSettings = GO_SETTINGS, device = {})
 
 const cardOf = (page) => page.getByRole('group', { name: 'Paper bots', exact: true });
 const botBox = (page, pair) => cardOf(page).getByRole('checkbox', { name: `${pair} paper bot`, exact: true });
+const botRows = (page) => cardOf(page).locator('.bot-table td > a').allInnerTexts();
+const fieldOf = (page, name) => cardOf(page).getByRole('combobox', { name, exact: true });
 const gateOf = (page) => page.getByRole('group', { name: 'No-trade gate', exact: true });
 const says = (region, role, text) => region.getByRole(role).filter({ hasText: text }).waitFor();
 const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
@@ -179,10 +187,13 @@ const ticked = (locator, on) => locator.and(locator.page().locator(on ? ':checke
 const badge = (page, name) => page.locator('a.card.inst').filter({ hasText: name }).getByText('Bot on · M5', { exact: true });
 // The tabs with their cards. A locator by role finds nothing in a hidden tab, so a check opens the tab of its card first.
 const AREAS = {
-  Bots: ['Paper bots'], Alerts: ['Signal alerts per market', 'Alerts and notifications'], Models: ['Chat and model', 'Model of the alert filter', 'Prediction model', 'Voice'],
+  Alerts: ['Signal alerts per instrument', 'Alerts and notifications'], Models: ['Chat and model', 'Model of the alert filter', 'Prediction model', 'Voice'],
   Providers: ['Alpaca', 'Alpaca prices', 'OANDA prices'], Filter: ['Signal filter and news'], Theme: ['Theme'],
 };
 const tabNamed = (page, name) => page.getByRole('tab', { name, exact: true });
+// the menu changes the page without a load, so the browser tab keeps its held settings
+const toBots = (page) => page.getByRole('link', { name: 'Bots', exact: true }).click();
+const toTab = async (page, name) => { await page.getByRole('link', { name: 'Settings', exact: true }).click(); await tabNamed(page, name).click(); };
 // the tab is the only selected one and the only one in the tab order, and the page shows exactly its cards
 const showsArea = async (page, name) => {
   await tabNamed(page, name).and(page.locator('[aria-selected=true]')).waitFor();
@@ -214,15 +225,15 @@ await scenario('a setting, a watcher toggle and a bot are saved in Go only', 128
   await says(filter, 'status', 'Saved.');
   await tabNamed(page, 'Alerts').click();
   await pair.click();
-  await says(page.getByRole('group', { name: 'Signal alerts per market', exact: true }), 'status', 'Signal alerts for BTC/USD M5 are on.');
-  await tabNamed(page, 'Bots').click();
+  await says(page.getByRole('group', { name: 'Signal alerts per instrument', exact: true }), 'status', 'Signal alerts for BTC/USD M5 are on.');
+  await toBots(page);
   await botBox(page, 'BTC/USD M5').click();
   await says(cardOf(page), 'status', 'The BTC/USD M5 paper bot is on.');
 
   await page.reload();
   await ticked(botBox(page, 'BTC/USD M5'), true);
   await ticked(botBox(page, 'XAU/USD H1'), false);
-  await tabNamed(page, 'Alerts').click();
+  await toTab(page, 'Alerts');
   await ticked(pair, true);
   await tabNamed(page, 'Filter').click();
   assert.equal(await news.inputValue(), 'auto');
@@ -245,7 +256,7 @@ await scenario('a refusal below the bot switch scrolls into view', 390, async ({
   await box.focus();
   await box.evaluate((el) => el.scrollIntoView({ block: 'end' }));
   await page.keyboard.press('Space');
-  await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per market", then repeat your change.');
+  await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per instrument" in the tab Alerts of Settings, then repeat your change.');
   const place = () => cardOf(page).getByRole('alert').evaluate((el) => { const r = el.getBoundingClientRect(); return [r.top, r.bottom, document.querySelector('.nav').getBoundingClientRect().bottom, innerHeight]; });
   const visible = async () => {
     const [top, bottom, nav, height] = await place();
@@ -300,7 +311,7 @@ for (const width of [1280, 390]) {
     const refused = botBox(page, 'BTC/USD M5');
     await refused.focus();
     await page.keyboard.press('Space');
-    await says(card, 'alert', 'Each bot that is on needs its watched pair. Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per market", then repeat your change.');
+    await says(card, 'alert', 'Each bot that is on needs its watched pair. Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per instrument" in the tab Alerts of Settings, then repeat your change.');
     assert.doesNotMatch(await card.innerText(), /bot_needs_pair|BTC\/USD\|M5/);
     assert.ok(await focused(refused), 'the checkbox keeps the focus after a refusal');
     await ticked(refused, false);
@@ -314,10 +325,9 @@ for (const width of [1280, 390]) {
 }
 
 for (const width of [1280, 390]) {
-  await scenario('a stale save of the bot card and of the gate conflicts', width, async ({ stack, open }) => {
+  await scenario('a stale save of the bot card conflicts', width, async ({ stack, open }) => {
     const [winner, loser] = [await open(), await open()];
     const box = botBox(loser, 'XAU/USD H1');
-    const news = loser.getByLabel('GNews mode');
     await ticked(box, false);
     await botBox(winner, 'WTICO/USD M5').click();
     await says(cardOf(winner), 'status', 'paper bot is on.');
@@ -333,23 +343,14 @@ for (const width of [1280, 390]) {
     await again.waitFor();
     assert.ok(await focused(again), 'the conflict moves the focus to Reload');
     assert.doesNotMatch(await cardOf(loser).innerText(), /stale_base_revision/);
-    // the gate of the same tab holds the same stale revision, and a repeated save stays refused
-    await tabNamed(loser, 'Alerts').click();
-    await gateOf(loser).getByRole('checkbox').click();
-    await says(gateOf(loser), 'alert', conflict);
-    await tabNamed(loser, 'Bots').click();
+    // a repeated save stays refused
     await box.click();
     await says(cardOf(loser), 'alert', conflict);
-    assert.equal(patches.length, 3);
+    assert.equal(patches.length, 2);
     assert.equal(new Set(patches).size, 1, 'the tab took a fresh revision without a reload');
     assert.ok(patches[0] < before.revision);
     assert.deepEqual(await stack.stored(), before, 'a stale save stored something');
 
-    await tabNamed(loser, 'Filter').click();
-    await news.selectOption('shadow'); // a draft that Reload discards
-    await tabNamed(loser, 'Alerts').click();
-    await loser.getByLabel('Pushover user key').fill('draft');
-    await tabNamed(loser, 'Bots').click();
     // the page is shorter without the conflict messages, and its end must not limit the position
     await loser.addStyleTag({ content: 'body { padding-bottom: 100vh; }' });
     // WebKit scrolls to a focused control one frame after focus(), so the button comes into view first and the page must stand still for two frames
@@ -362,15 +363,6 @@ for (const width of [1280, 390]) {
     assert.ok(await focused(cardOf(loser)), 'Reload moves the focus to the card with the conflict');
     await ticked(botBox(loser, 'WTICO/USD M5'), true);
     assert.equal(await loser.evaluate(() => scrollY), scroll, 'Reload moved the page');
-    await tabNamed(loser, 'Filter').click();
-    assert.equal(await news.inputValue(), 'off');
-    await tabNamed(loser, 'Alerts').click();
-    await ticked(loser.getByRole('checkbox', { name: 'WTICO/USD M5 alerts', exact: true }), true);
-    assert.equal(await loser.getByLabel('Pushover user key').inputValue(), '');
-    await gateOf(loser).waitFor();
-    assert.equal(await gateOf(loser).getByText(conflict).count(), 0, 'the conflict of the other card stays after Reload');
-
-    await tabNamed(loser, 'Bots').click();
     await box.click();
     await says(cardOf(loser), 'status', 'The XAU/USD H1 paper bot is on.');
     const { settings } = await stack.stored();
@@ -427,9 +419,9 @@ await scenario('a queued bot save keeps the note of the unconfirmed save before 
 });
 
 await scenario('a failed reload keeps the conflict', 1280, async ({ open }) => {
-  const [winner, loser] = [await open('/settings#alerts'), await open()];
-  await ticked(botBox(loser, 'WTICO/USD M5'), false);
-  await tabNamed(loser, 'Alerts').click();
+  const [winner, loser] = [await open('/settings#alerts'), await open('/settings#alerts')];
+  const pairs = loser.getByRole('group', { name: 'Signal alerts per instrument', exact: true }), pair = pairs.getByRole('checkbox', { name: 'WTICO/USD M5 alerts', exact: true });
+  await ticked(pair, true);
   await gateOf(winner).getByRole('checkbox').click();
   await says(gateOf(winner), 'status', 'Saved.');
   await gateOf(loser).getByRole('checkbox').click();
@@ -441,39 +433,31 @@ await scenario('a failed reload keeps the conflict', 1280, async ({ open }) => {
   const failure = 'The settings could not be read again.';
   await says(gateOf(loser), 'alert', failure);
   // the other card shows the failed read too, and its own Reload fails
-  const other = cardOf(loser).getByRole('button', { name: 'Reload', exact: true });
-  const enabled = botBox(loser, 'WTICO/USD M5').and(loser.locator(':enabled'));
-  await tabNamed(loser, 'Bots').click();
+  const other = pairs.getByRole('button', { name: 'Reload', exact: true });
   await Promise.all([loser.waitForResponse((r) => r.url().endsWith('/api/v1/settings')), other.click()]);
-  await enabled.waitFor();
+  await pair.and(loser.locator(':enabled')).waitFor();
   down = false;
-  await tabNamed(loser, 'Alerts').click();
   await again.click();
   await says(gateOf(loser), 'status', 'Settings reloaded.');
   assert.ok(await focused(gateOf(loser)));
   await ticked(gateOf(loser).getByRole('checkbox'), false);
-  await tabNamed(loser, 'Bots').click();
-  assert.equal(await cardOf(loser).getByRole('alert').innerText(), '', 'the bot card keeps a read failure after the Reload of the gate');
+  assert.equal(await pairs.getByRole('alert').innerText(), '', 'the card of the pairs keeps a read failure after the Reload of the gate');
 
-  // a new conflict of the gate, its failed Reload, then a successful Reload in the bot card
-  await tabNamed(winner, 'Bots').click();
-  await botBox(winner, 'WTICO/USD M5').click();
-  await says(cardOf(winner), 'status', 'paper bot is on.');
-  await tabNamed(loser, 'Alerts').click();
+  // a new conflict of the gate, its failed Reload, then a successful Reload in the card of the pairs
+  await gateOf(winner).getByRole('checkbox').click();
+  await ticked(gateOf(winner).getByRole('checkbox'), true);
   await gateOf(loser).getByRole('checkbox').click();
   await again.waitFor();
   down = true;
   await again.click();
   await says(gateOf(loser), 'alert', failure);
   down = false;
-  await tabNamed(loser, 'Bots').click();
   await other.click();
-  await says(cardOf(loser), 'status', 'Settings reloaded.');
-  await tabNamed(loser, 'Alerts').click();
-  assert.equal(await gateOf(loser).getByRole('alert').innerText(), '', 'the gate keeps a read failure after the Reload of the bot card');
+  await says(pairs, 'status', 'Settings reloaded.');
+  assert.equal(await gateOf(loser).getByRole('alert').innerText(), '', 'the gate keeps a read failure after the Reload of the card of the pairs');
 }, BOTS_OFF);
 
-await scenario('the alerts box of an instrument page saves in turn with the Settings page', 1280, async ({ stack, open }) => {
+await scenario('the alerts box of an instrument page saves in turn with the page Bots', 1280, async ({ stack, open }) => {
   const page = await open('/instruments/smoke-test');
   let release;
   const held = new Promise((done) => { release = done; });
@@ -484,8 +468,8 @@ await scenario('the alerts box of an instrument page saves in turn with the Sett
   ]);
   let reads = 0;
   page.on('request', (r) => { if (r.method() === 'GET' && r.url().endsWith('/api/v1/settings')) reads++; });
-  await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await page.waitForURL('**/settings');
+  await toBots(page);
+  await page.waitForURL('**/bots');
   const box = botBox(page, 'XAU/USD H1');
   await page.locator('main').getByText('Loading…', { exact: true }).waitFor(); // the page waits for its first read, which waits for the save
   const early = reads;
@@ -607,7 +591,7 @@ for (const width of [1280, 390]) {
     await footnotes.click();
     await filter.getByLabel('GNews mode').selectOption('shadow');
     await saves(filter, saveIn(filter), { freshBars: 3, sentinelSourceFootnotes: '0', GNEWS_MODE: 'shadow' });
-    await says(filter, 'status', 'Saved. The next cycle and the next chat news call read these.');
+    await says(filter, 'status', 'Saved. The next cycle reads these, except the two news modes.');
 
     await tabNamed(page, 'Models').click();
     await prediction.getByLabel('TypeSafe API key').fill('ts-1');
@@ -885,6 +869,115 @@ await scenario('the alert filter offers the connection only with a stored key', 
   assert.doesNotMatch(await own.innerText(), /sk-marked/);
 }, { provider: 'none' });
 
+const priceIn = (card) => card.getByText(/ per million tokens \(|^The price could not be read\.$/);
+const saysPrice = (card, text) => card.getByText(text, { exact: true }).waitFor();
+// longer than the delay of the line, so a late line is found
+const noPrice = async (card) => { await delay(600); assert.equal(await priceIn(card).count(), 0, 'the card shows a price'); };
+const LISTED = '0.30 USD input, 1.2345 USD output per million tokens (LiteLLM, highest of its providers)';
+const ASSUMED = '1.00 USD input, 4.50 USD output per million tokens (assumed, because no price is known for this name)';
+// Fixed answers for some names, because the list changes each day. The api answers the others.
+const answerPrices = async (page, answers) => {
+  const asked = [];
+  const nameOf = (request) => new URL(request.url()).searchParams.get('model');
+  page.on('request', (r) => { if (r.url().includes('/api/v1/model-price?')) asked.push({ name: nameOf(r), at: Date.now() }); });
+  await page.route('**/api/v1/model-price?*', async (route) => {
+    const answer = await answers[nameOf(route.request())];
+    return answer ? route.fulfill(answer) : route.fallback();
+  });
+  return asked;
+};
+const listed = { json: { inputPerMTok: 0.3, outputPerMTok: 1.2345, source: 'litellm' } };
+
+for (const width of [1280, 390]) {
+  await scenario('both model cards show the price of the name and its source', width, async ({ open }) => {
+    const page = await open('/settings#models');
+    const [llm, own] = [cardNamed(page, 'Chat and model'), cardNamed(page, 'Model of the alert filter')];
+    await saysPrice(llm, ASSUMED); // the stored old-model
+    await noPrice(own);
+    const asked = await answerPrices(page, { 'listed-model': listed, 'gpt-5.4-mini': listed });
+    await own.getByLabel('Provider').selectOption('openai');
+    await noPrice(own);
+    for (const [card, field] of [[llm, 'Model'], [own, 'Model name']]) {
+      for (const [name, line] of [['listed-model', LISTED], [' own/Model+1 &x ', '0.25 USD input, 0.00 USD output per million tokens (your own price)'], ['unknown-model', ASSUMED]]) {
+        await card.getByLabel(field).fill(name);
+        await saysPrice(card, line);
+        assert.equal(await priceIn(card).count(), 1);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the page scrolls sideways');
+      }
+    }
+
+    await own.getByLabel('Provider').selectOption('claude-code');
+    await own.getByLabel('Model name').fill('listed-model');
+    await noPrice(own);
+    await own.getByLabel('Provider').selectOption(SHARED);
+    await noPrice(own);
+
+    const [provider, model] = [llm.getByLabel('Provider'), llm.getByLabel('Model')];
+    await model.fill('');
+    await noPrice(llm);
+    await provider.selectOption('claude-code');
+    await model.fill('listed-model');
+    await noPrice(llm);
+    await provider.selectOption('none');
+    await noPrice(llm);
+    const before = asked.length;
+    await provider.selectOption('openai');
+    assert.equal(await model.inputValue(), '');
+    await saysPrice(llm, LISTED);
+    assert.deepEqual(asked.slice(before).map((a) => a.name), ['gpt-5.4-mini']);
+  }, { ...GO_SETTINGS, llmModelPrices: { 'own/Model+1 &x': { inputPerMTok: 0.25, outputPerMTok: 0 } } });
+}
+
+await scenario('an unsupported provider shows no price', 1280, async ({ open }) => {
+  const page = await open('/settings#models');
+  const llm = cardNamed(page, 'Chat and model');
+  assert.equal(await llm.getByLabel('Provider').inputValue(), 'anthropic');
+  await llm.getByLabel('Model').fill('listed-model');
+  await noPrice(llm);
+}, { ANTHROPIC_API_KEY: 'sk-a' });
+
+await scenario('the price follows the name, and an older answer never replaces a newer one', 1280, async ({ open }) => {
+  const page = await open('/settings#models');
+  const llm = cardNamed(page, 'Chat and model');
+  const model = llm.getByLabel('Model');
+  await saysPrice(llm, ASSUMED);
+  let release;
+  const held = new Promise((done) => { release = () => done({ json: { inputPerMTok: 9, outputPerMTok: 9, source: 'own' } }); });
+  const asked = await answerPrices(page, { first: held, second: listed });
+  const start = Date.now();
+  const older = page.waitForRequest((r) => r.url().endsWith('model=first'));
+  await model.fill('first');
+  await older;
+  assert.ok(asked[0].at - start >= 290, `the price was read ${asked[0].at - start} ms after the change`);
+  assert.equal(await priceIn(llm).isVisible(), false, 'the price of the old name stands beside the new one');
+  await model.fill('second');
+  await saysPrice(llm, LISTED);
+  const answered = page.waitForResponse((r) => r.url().endsWith('model=first'));
+  release();
+  await (await answered).finished();
+  await delay(200);
+  assert.equal(await priceIn(llm).innerText(), LISTED);
+  assert.deepEqual(asked.map((a) => a.name), ['first', 'second']);
+}, GO_SETTINGS);
+
+await scenario('a failed read of the price shows its text, and both cards can be saved', 1280, async ({ stack, open, context }) => {
+  await context.route('**/api/v1/model-price?*', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  const page = await open('/settings#models');
+  const [llm, own] = [cardNamed(page, 'Chat and model'), cardNamed(page, 'Model of the alert filter')];
+  await saysPrice(llm, 'The price could not be read.');
+  await llm.getByLabel('Model').fill('new-model');
+  await saveIn(llm).click();
+  await says(llm, 'status', 'Saved. The next calls use these settings.');
+  await saysPrice(llm, 'The price could not be read.');
+  await own.getByLabel('Provider').selectOption('openai');
+  await own.getByLabel('Model name').fill('own-model');
+  await saysPrice(own, 'The price could not be read.');
+  await saveIn(own).click();
+  await says(own, 'status', 'Saved. The next flip uses this setting.');
+  const { settings } = await stack.stored();
+  assert.deepEqual([settings.models, settings.filterModel], [{ 'openai-compatible': 'new-model' }, { provider: 'openai', model: 'own-model' }]);
+}, GO_SETTINGS);
+
 await scenario('a failed first read offers Reload and shows no card', 1280, async ({ open, context }) => {
   let answer = { status: 500, json: { error: 'store down' } };
   await context.route('**/api/v1/settings', (route) => (answer ? route.fulfill(answer) : route.fallback()));
@@ -947,8 +1040,6 @@ await scenario('a save with an answer that is not JSON is not confirmed and offe
   assert.equal(await bars.inputValue(), '9', 'the unconfirmed save changed the draft');
   await tabNamed(page, 'Models').click();
   assert.equal(await llm.getByLabel('Model').inputValue(), 'old-model', 'the unconfirmed save changed a card');
-  await tabNamed(page, 'Bots').click();
-  await ticked(botBox(page, 'WTICO/USD M5'), true);
 
   // the tab still holds the revision from before the save
   await pressGate('alert', 'Another tab or client changed the settings.');
@@ -1086,17 +1177,17 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   await saveIn(filter).click();
   await filter.getByLabel('GNews mode').selectOption('off');
   await saveIn(filter).click();
-  await tabNamed(page, 'Bots').click();
-  await botBox(page, 'XAU/USD H1').click();
-  await botBox(page, 'BTC/USD M5').click();
   release();
-  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per market", then repeat your change\. A pair without a box there cannot be added on this page\. If the instrument is hidden, show it first under Providers, OANDA prices, then reload the page\.$/);
   for (const [tab, region] of [['Alerts', gateOf(page)], ['Filter', filter], ['Models', llm]]) {
     await tabNamed(page, tab).click();
     await says(region, 'status', 'Saved.');
   }
   assert.equal(await llm.getByLabel('API key').inputValue(), 'sk-second', 'a save cleared a key that was typed while it ran');
   assert.doesNotMatch(await textOfTabs(page), /engine|settings\.json|Another tab/i);
+  await toBots(page);
+  await botBox(page, 'XAU/USD H1').click();
+  await botBox(page, 'BTC/USD M5').click();
+  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per instrument" in the tab Alerts of Settings, then repeat your change\. Show a hidden instrument first in the tab Providers, then reload the page\. Other pairs without a box cannot be added\.$/);
   const { settings } = await stack.stored();
   assert.deepEqual([settings.maxCompletionTokens, settings.noTradeGateEnabled, settings.GNEWS_MODE], [77, false, 'off']);
   assert.deepEqual(Object.values(settings.bot.bots).map((b) => b.enabled).sort(), [false, true, true]);
@@ -1118,8 +1209,8 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '7', 'the card starts with the settings of the earlier visit');
 
   // a visit whose read fails keeps the held values and shows the error in the card
-  await page.getByRole('link', { name: 'Strategies', exact: true }).click();
-  await page.waitForURL('**/strategies');
+  await page.getByRole('link', { name: 'Runs', exact: true }).click();
+  await page.waitForURL('**/runs');
   await page.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await tabNamed(page, 'Filter').click();
@@ -1128,7 +1219,7 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '7', 'a failed read changed the held value');
 }, GO_SETTINGS);
 
-const watchersOf = (page) => cardNamed(page, 'Signal alerts per market');
+const watchersOf = (page) => cardNamed(page, 'Signal alerts per instrument');
 const pairBox = (page, pair) => watchersOf(page).getByRole('checkbox', { name: `${pair} alerts`, exact: true });
 const alertsOf = (page) => cardNamed(page, 'Signal alerts');
 const alertsBox = (page) => alertsOf(page).getByRole('checkbox', { name: 'Signal alerts M5', exact: true });
@@ -1164,7 +1255,7 @@ for (const width of [1280, 390]) {
 
     await saves(card, pairBox(page, 'SMOKE/TEST M5'), true, all);
     assert.deepEqual(Object.keys(sent[0]).sort(), ['baseRevision', 'watchers']);
-    await card.getByText('Signal alerts per market (3 watched)', { exact: true }).waitFor();
+    await card.getByText('Signal alerts per instrument (3 watched)', { exact: true }).waitFor();
     assert.match(await card.innerText(), /checked for flips/);
     assert.doesNotMatch(await textOfTabs(page), /engine|settings\.json/i);
     await tabNamed(page, 'Alerts').click();
@@ -1180,10 +1271,10 @@ for (const width of [1280, 390]) {
     await ready(wti);
     await ticked(wti, false);
     await ticked(gold, false);
-    await tabNamed(page, 'Bots').click();
+    await toBots(page);
     await ticked(botBox(page, 'WTICO/USD M5'), true);
-    await tabNamed(page, 'Alerts').click();
-    await card.getByText('Signal alerts per market (3 watched)', { exact: true }).waitFor();
+    await toTab(page, 'Alerts');
+    await card.getByText('Signal alerts per instrument (3 watched)', { exact: true }).waitFor();
     await page.screenshot({ path: join(OUT, `settings-watchers-${width}.png`), fullPage: true });
     await saves(card, wti, true, all, 'XAU/USD|H1', 'WTICO/USD M5');
     await saves(card, gold, true, all, undefined, 'XAU/USD H1');
@@ -1321,14 +1412,14 @@ await scenario('a stored mute list that is no string mutes nothing and can be re
 
 await scenario('the bot switch saves and a needed pair is muted', 1280, async ({ stack, open }) => {
   const page = await open('/settings#alerts');
-  await ready(pairBox(page, 'WTICO/USD M5'));
+  await ready(pairBox(page, 'SMOKE/TEST M5')); // not watched, so no late row of the list moves the table under a click
   await pairBox(page, 'WTICO/USD M5').click();
   await says(watchersOf(page), 'status', 'Signal alerts for WTICO/USD M5 are off.');
   stack.holdPosition('XAU/USD', 'H1');
   await pairBox(page, 'XAU/USD H1').click();
   await says(watchersOf(page), 'status', 'Signal alerts for XAU/USD H1 are off.');
   assert.equal((await stack.stored()).settings.mutedPairs, 'WTICO/USD|M5, XAU/USD|H1');
-  await tabNamed(page, 'Bots').click();
+  await toBots(page);
   await cardOf(page).getByText('1 of 3 on', { exact: true }).waitFor();
   const desk = await open('/');
   await badge(desk, 'WTI oil').waitFor();
@@ -1341,7 +1432,7 @@ await scenario('the pair of a flat bot is muted, and a pair that nothing needs i
   // the first settings remove the default pair, and an enabled flat bot would refuse that
   await stack.call('PATCH', '/settings', { bot: { enabled: true }, baseRevision: (await stack.stored()).revision });
   const page = await open('/settings#alerts');
-  await ready(pairBox(page, 'WTICO/USD M5'));
+  await ready(pairBox(page, 'SMOKE/TEST M5')); // as above
   await pairBox(page, 'WTICO/USD M5').click();
   await says(watchersOf(page), 'status', 'Signal alerts for WTICO/USD M5 are off.');
   const lists = async () => { const { settings } = await stack.stored(); return [settings.watchers, settings.mutedPairs]; };
@@ -1351,7 +1442,7 @@ await scenario('the pair of a flat bot is muted, and a pair that nothing needs i
   await stack.call('PATCH', '/settings', { bot: { enabled: false }, mutedPairs: 'BTC/USD|H1', baseRevision: (await stack.stored()).revision });
   await page.reload();
   const gold = pairBox(page, 'XAU/USD H1');
-  await ready(gold);
+  await ready(pairBox(page, 'SMOKE/TEST M5'));
   let release;
   const held = new Promise((done) => { release = done; });
   let patches = 0;
@@ -1387,11 +1478,11 @@ await scenario('two pairs and the bot of the first are saved in turn', 1280, asy
   await says(watchersOf(page), 'status', 'Saving…');
   assert.ok(await pair.isEnabled() && await focused(pair), 'the box keeps the focus while its toggle runs');
   await pairBox(page, 'BTC/USD H1').click();
-  await tabNamed(page, 'Bots').click();
-  await bot.click();
+  await toBots(page);
   release();
+  await bot.click();
   await says(cardOf(page), 'status', 'The SMOKE/TEST M5 paper bot is on.');
-  await tabNamed(page, 'Alerts').click();
+  await toTab(page, 'Alerts');
   await ticked(pairBox(page, 'BTC/USD H1'), true);
   assert.equal((await stack.stored()).settings.watchers, 'WTICO/USD|M5, XAU/USD|H1, SMOKE/TEST|M5, BTC/USD|H1');
 
@@ -1504,7 +1595,7 @@ await scenario('without a watched pair the console shows the default pair of Go'
   const last = 'Not saved. One pair stays watched. Tick another pair first, then repeat your change.';
   await ready(usual);
   await ticked(usual, true);
-  await card.getByText('Signal alerts per market (1 watched)', { exact: true }).waitFor();
+  await card.getByText('Signal alerts per instrument (1 watched)', { exact: true }).waitFor();
   const { revision } = await stack.stored();
   await pressed(page, usual);
   await says(card, 'alert', last);
@@ -1601,7 +1692,7 @@ for (const width of [1280, 390]) {
     await shows(smoke, 'closed trades lost 690.00, limit 666.67');
     await shows(card, '1 of 4 on, 2 paused'); // without the bot that is off
     assert.equal(await pausedBot(page, 'SMOKE/TEST H1').count(), 0);
-    await shows(pausedBot(page, 'XAU/USD H1'), 'Off, loss limit reached');
+    await shows(pausedBot(page, 'XAU/USD H1'), 'Off, paused');
     await ticked(botBox(page, 'XAU/USD H1'), false);
     await shows(pausedBot(page, 'BTC/USD M5'), 'closed trades lost 710.00, limit 666.67');
     assert.equal(await botBox(page, 'BTC/USD M5').count(), 0, 'a pair without a bot entry has a switch');
@@ -1684,10 +1775,10 @@ await scenario('a failed resume says so beside the button', 390, async ({ stack,
   // the health read fails too: the last known pause and its button stay, and the bot is not shown as running
   down = true;
   await press();
-  await says(card, 'alert', 'The state of the paper bots could not be read: store down.');
+  await shows(card, 'state unknown');
   await says(bot, 'alert', 'Not resumed. database is locked. Try again.');
-  await shows(bot, 'State unknown');
-  await shows(bot, 'Last known state: paused, closed trades lost 690.00, limit 666.67');
+  assert.equal(await card.getByText('State unknown', { exact: true }).count(), 3, 'a row hides its unknown state');
+  await shows(bot, 'closed trades lost 690.00, limit 666.67');
   assert.ok(await focused(button));
   await fits(page);
   await card.screenshot({ path: join(OUT, 'settings-resume-failed-390.png') });
@@ -1789,10 +1880,12 @@ await scenario('a late state, a lost resume answer and a newer pause are told ap
   await shows(card, 'reading state…');
   held.resolve();
   await shows(card, '1 of 3 on, 1 paused');
+  const order = await botRows(page);
 
   await pressed(page, resumeOf(page, 'SMOKE/TEST M5'));
   await says(smoke, 'status', 'Resumed.');
   stack.pause('SMOKE/TEST', 'M5', '800.00');
+  stack.pause('SMOKE/TEST', 'H1');
   // the api stores the resume, and its answer never arrives
   let lose = (route) => route.abort();
   await page.route('**/api/v1/bot-pauses/*/resume', async (route) => { await stack.call('POST', new URL(route.request().url()).pathname.slice('/api/v1'.length)); await lose(route); });
@@ -1802,6 +1895,8 @@ await scenario('a late state, a lost resume answer and a newer pause are told ap
   assert.ok(await focused(gold), 'the focus is lost with the button');
   await shows(smoke, 'closed trades lost 800.00, limit 666.67');
   await lacks(smoke, /Resumed/);
+  await shows(pausedBot(page, 'SMOKE/TEST H1'), 'Paused');
+  assert.deepEqual([order, await botRows(page)], [order, ['SMOKE/TEST M5', 'XAU/USD H1', 'SMOKE/TEST H1']], 'a new pause moved a row');
 
   // the console server lost the api connection and answers itself
   lose = (route) => route.fulfill({ status: 500, contentType: 'text/plain', body: 'Internal Server Error' });
@@ -1864,8 +1959,8 @@ await scenario('a failed settings read keeps the bots on the Desk with an unknow
 for (const width of [1280, 390]) {
   await scenario('with a fresh store the Settings page shows its tabs and the Desk its status line, and a paused bot opens its timeframe', width, async ({ stack, open }) => {
     stack.pause('SMOKE/TEST', 'H1');
-    const page = await open();
-    await showsArea(page, 'Bots');
+    const page = await open('/settings');
+    await showsArea(page, 'Models');
     await fits(page);
 
     const desk = await open('/');
@@ -1987,7 +2082,8 @@ for (const width of [1440, 390]) {
   }, TUNE_SETTINGS);
 }
 
-await scenario('each bot links to its own decisions, and a bot with a strategy also to that strategy', 390, async ({ open }) => {
+await scenario('each bot links to its own decisions, and a bot with a strategy also to that strategy', 390, async ({ stack, open }) => {
+  stack.strategies([...Array.from({ length: 12 }, (_, i) => [`Trend ${i}`, 1, 0]), ['Oil breakout M5', 1, 0]]); // the list is higher than the screen
   const page = await open();
   await cardOf(page).locator('.bot-links').nth(1).waitFor();
   const links = await cardOf(page).locator('.bot-links a').evaluateAll((all) => all.map((a) => [a.ariaLabel, a.textContent, a.getAttribute('href')]));
@@ -1999,6 +2095,13 @@ await scenario('each bot links to its own decisions, and a bot with a strategy a
   const low = await cardOf(page).locator('.bot-links a').evaluateAll((all) => all.map((a) => a.getBoundingClientRect().height).filter((h) => h < 44));
   assert.deepEqual(low, [], 'a link is lower than 44 px');
   await fits(page);
+  await cardOf(page).getByRole('link', { name: 'Read and edit the strategy of SMOKE/TEST M5', exact: true }).click();
+  const title = page.getByRole('heading', { name: 'Oil breakout M5 · v1 active', exact: true });
+  await title.waitFor();
+  await page.getByRole('button', { name: /^Trend 0/ }).waitFor();
+  await page.waitForTimeout(500);
+  const { y } = await title.boundingBox();
+  assert.ok(y >= 44 && y < 120, `the title of the strategy stands at ${y} px`);
 }, { ...BOTS_OFF, bot: { bots: { 'SMOKE/TEST | M5': { enabled: false, strategyName: 'Oil breakout M5' }, 'XAU/USD|H1': { enabled: false } } } });
 
 await scenario('openai needs a key and no model', 1280, async ({ stack, open }) => {
@@ -2036,7 +2139,7 @@ await scenario('the pause of a bot that is off is cleared, and the bot stays off
   stack.pause('XAU/USD', 'H1');
   const page = await open();
   const [card, bot, button] = [cardOf(page), pausedBot(page, 'XAU/USD H1'), clearOf(page, 'XAU/USD H1')];
-  await shows(bot, 'Off, loss limit reached');
+  await shows(bot, 'Off, paused');
   await shows(card, '2 of 3 on');
   assert.equal(await resumeOf(page, 'XAU/USD H1').count(), 0);
   const refuse = (route) => route.fulfill({ status: 500, json: { error: 'database is locked' } });
@@ -2077,15 +2180,15 @@ const belowMenu = async (locator) => {
 
 for (const width of [1280, 390]) {
   await scenario('each address opens its tab, in a new page and in an open one', width, async ({ open }) => {
-    const page = await open();
-    const addresses = [['', 'Bots'], ...Object.keys(AREAS).map((name) => [`#${name.toLowerCase()}`, name]), ['#notifications', 'Alerts'], ['#nothing', 'Bots']];
+    const page = await open('/settings');
+    const addresses = [['', 'Models'], ...Object.keys(AREAS).map((name) => [`#${name.toLowerCase()}`, name]), ['#notifications', 'Alerts'], ['#nothing', 'Models']];
     const settled = async (at, hash, name) => {
       await showsArea(at, name);
       if (hash !== '#notifications') return assert.equal(await at.evaluate(() => scrollY), 0, `${hash} does not open the top of the page`);
       await pairBox(at, 'BTC/USD M5').waitFor(); // the late rows move the card
       assert.ok((await belowMenu(cardNamed(at, 'Alerts and notifications'))).top < 100, `${hash} does not open its card`);
     };
-    await showsArea(page, 'Bots');
+    await showsArea(page, 'Models');
     await page.setViewportSize({ width, height: 300 });
     for (const [hash, name] of addresses) {
       const direct = await open('/alerts');
@@ -2104,28 +2207,28 @@ for (const width of [1280, 390]) {
     await settled(page, '#notifications', 'Alerts');
     // the menu link has no hash
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
-    await showsArea(page, 'Bots');
+    await showsArea(page, 'Models');
     assert.equal(await hashOf(page), '');
 
     // the router does not see a changed hash by itself, so the menu link and the steps of the history come after one
     const moved = await open('/alerts');
     const menu = moved.getByRole('link', { name: 'Settings', exact: true });
     await menu.click();
-    await showsArea(moved, 'Bots');
+    await showsArea(moved, 'Models');
     await moved.evaluate(() => { location.hash = '#alerts'; });
     await showsArea(moved, 'Alerts');
     await menu.click();
-    await showsArea(moved, 'Bots');
+    await showsArea(moved, 'Models');
     assert.equal(await hashOf(moved), '');
     await moved.goBack();
     await showsArea(moved, 'Alerts');
     assert.equal(await hashOf(moved), '#alerts');
     await moved.goBack();
-    await showsArea(moved, 'Bots');
+    await showsArea(moved, 'Models');
     await moved.goForward();
     await showsArea(moved, 'Alerts');
     await moved.goBack();
-    await showsArea(moved, 'Bots');
+    await showsArea(moved, 'Models');
     await moved.goBack();
     await moved.waitForURL(`${BASE}/alerts`);
     await moved.getByRole('heading', { name: 'Alerts', exact: true, level: 1 }).waitFor();
@@ -2134,10 +2237,11 @@ for (const width of [1280, 390]) {
   await scenario('a tab sets the address without a step in the history, and a draft and a running save survive the change', width, async ({ stack, open }) => {
     const page = await open('/alerts');
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
-    await showsArea(page, 'Bots');
+    await showsArea(page, 'Models');
     const steps = await page.evaluate(() => history.length);
-    const [allocation, filter] = [allocationOf(page, 'SMOKE/TEST M5'), cardNamed(page, 'Signal filter and news')];
-    await allocation.fill('33');
+    const [key, filter] = [page.getByLabel('Pushover user key'), cardNamed(page, 'Signal filter and news')];
+    await tabNamed(page, 'Alerts').click();
+    await key.fill('draft');
     await tabNamed(page, 'Models').click();
     await showsArea(page, 'Models');
     await page.getByLabel('Max completion tokens').fill('99');
@@ -2154,9 +2258,9 @@ for (const width of [1280, 390]) {
     await page.route('**/api/v1/settings', async (route) => { if (route.request().method() === 'PATCH') await held.promise; await route.fallback(); });
     await saveIn(filter).click();
     await says(filter, 'status', 'Saving…');
-    await tabNamed(page, 'Bots').click();
-    await showsArea(page, 'Bots');
-    assert.equal(await allocation.inputValue(), '33', 'the change of the tab dropped a draft');
+    await tabNamed(page, 'Alerts').click();
+    await showsArea(page, 'Alerts');
+    assert.equal(await key.inputValue(), 'draft', 'the change of the tab dropped a draft');
     const answered = page.waitForResponse((r) => r.request().method() === 'PATCH');
     held.resolve();
     await answered;
@@ -2176,7 +2280,7 @@ for (const width of [1280, 390]) {
   await scenario('a paused bot is resumed and tuned', width, async ({ stack, open }) => {
     stack.strategies(STRATEGIES);
     stack.pause('SMOKE/TEST', 'M5');
-    const page = await open('/settings#bots');
+    const page = await open();
     const [card, bot] = [cardOf(page), pausedBot(page, 'SMOKE/TEST M5')];
     const [strategy, allocation, button] = [strategyOf, allocationOf, saveAllocation].map((f) => f(page, 'SMOKE/TEST M5'));
     await shows(bot, 'Paused');
@@ -2219,9 +2323,102 @@ for (const width of [1280, 390]) {
   }, { ...PAUSE_SETTINGS, bot: { bots: { ...PAUSE_SETTINGS.bot.bots, 'SMOKE/TEST | M5': { enabled: true, strategyName: 'trend' } } } });
 }
 
+await scenario('the old address of the bots opens the page Bots and leaves no step in the history, also when the settings cannot be read', 390, async ({ open, context }) => {
+  const page = await open('/settings#theme');
+  await showsArea(page, 'Theme');
+  for (const change of [() => page.evaluate(() => { location.hash = '#bots'; }), async () => { await page.goto('about:blank'); await page.goto(`${BASE}/settings#bots`); }]) {
+    await change();
+    await cardOf(page).waitFor();
+    assert.equal(page.url(), `${BASE}/bots`);
+    await page.goBack();
+    await page.waitForURL((url) => url.hash !== '#bots' && url.pathname !== '/bots');
+  }
+  await context.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  await page.goto(`${BASE}/settings#bots`);
+  await says(page, 'alert', 'The settings could not be read: store down');
+  await page.waitForURL(`${BASE}/bots`);
+});
+
+// 23 bots, with two timeframes of the instrument of seed.sh in the middle
+const few = (letter, length) => Array.from({ length }, (_, i) => `${letter}${10 + i}/USD|M5`);
+const MANY = [...few('A', 11), 'SMOKE/TEST|H1', 'SMOKE/TEST|M15', ...few('T', 10)];
+const MANY_BOTS = { ...GO_SETTINGS, watchers: MANY.join(', '), bot: { bots: Object.fromEntries(MANY.map((pair) => [pair, { enabled: pair.startsWith('SMOKE'), strategyName: 'trend' }])) } };
+const inView = async (item) => { const { bottom, height } = await belowMenu(item); assert.ok(bottom <= height, `the element ends at ${bottom} px`); };
+
+await scenario('the paused ones of 23 bots stand first, no row moves, and the list stays usable without the state', 390, async ({ stack, open, context }) => {
+  const paused = MANY.slice(-2), order = [...paused, ...MANY.slice(0, -2)].map((pair) => pair.replace('|', ' '));
+  for (const pair of paused) stack.pause(...pair.split('|'));
+  const held = Promise.withResolvers();
+  let answer = async (route) => { await held.promise; await route.fallback(); };
+  await context.route('**/api/v1/health', (route) => answer(route));
+  const page = await open();
+  const card = cardOf(page), box = botBox(page, order[0]);
+  await shows(card, 'reading state…');
+  await ready(fieldOf(page, 'Instrument'));
+  assert.equal(await card.getByRole('checkbox').count(), 0, 'a row shows before the state');
+  held.resolve();
+  await box.waitFor();
+  assert.deepEqual(await botRows(page), order);
+
+  await box.click();
+  const saved = card.getByText(`Saved. The ${order[0]} paper bot is on.`, { exact: true });
+  for (const part of [saved, box]) await inView(part);
+  assert.equal(await page.evaluate(() => scrollY), 0, 'the tap scrolls the page');
+  // the read after Resume fails late
+  const late = Promise.withResolvers(), rowTops = () => card.locator('.bot-table td > a').evaluateAll((all) => all.map((el) => [el.innerText, el.getBoundingClientRect().top]));
+  const places = async () => { const all = {}; for (const width of [721, 1440, 1728, 390]) { await page.setViewportSize({ width, height: 844 }); all[width] = await rowTops(); } return all; };
+  answer = async (route) => { await late.promise; await route.fulfill({ status: 500, json: { error: 'store down' } }); };
+  await resumeOf(page, order[0]).click();
+  await says(pausedBot(page, order[0]), 'status', 'Resumed.');
+  const before = await places();
+  late.resolve();
+  const lost = await card.getByRole('alert').filter({ hasText: 'The state of the paper bots could not be read: store down. Reload the page to try again.' }).boundingBox();
+  const list = await card.getByRole('table').boundingBox();
+  assert.ok(lost.y >= list.y + list.height, 'the late alert stands above the end of the list');
+  assert.deepEqual(await places(), before, 'the late failure moves a row');
+  assert.deepEqual(await botRows(page), order, 'a row moved after Resume');
+  answer = (route) => route.fallback();
+
+  // on a phone that is held sideways, the first switch stands where the message appears
+  await page.setViewportSize({ width: 844, height: 340 });
+  await page.reload();
+  const first = card.getByRole('checkbox').first(), note = card.getByRole('status').filter({ hasText: 'Saved.' });
+  await first.click();
+  await inView(note);
+  assert.ok((await first.boundingBox()).y + 16 < (await note.boundingBox()).y, 'the message covers the switch');
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  // the body of the stalled answer never ends, and its server ends with the suite
+  const url = `http://127.0.0.1:${await listen(createServer((_, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"ok":true,'); }).unref())}/`;
+  for (const [state, next] of [['failed', (route) => route.fulfill({ status: 500, json: { error: 'store down' } })], ['hanging', () => {}], ['stalled', (route) => route.continue({ url })], ['unreadable', (route) => route.fulfill({ status: 200, body: 'not JSON' })]]) {
+    answer = next;
+    await page.reload();
+    const alert = card.getByRole('alert').filter({ hasText: 'The state of the paper bots could not be read' });
+    await inView(alert);
+    assert.equal(await card.getByRole('checkbox').count(), MANY.length, `the ${state} read hides switches`);
+    const tops = await Promise.all([alert, card.getByText('Paid decisions: state unknown', { exact: true }), card.getByRole('table')].map(async (part) => (await part.boundingBox()).y));
+    assert.deepEqual(tops, tops.toSorted((a, b) => a - b), `the ${state} state stands below the list`);
+  }
+}, MANY_BOTS, { viewport: { width: 390, height: 844 } });
+
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
+  await scenario(`each label of a bot opens the row of its own pair at a height of ${height} px`, width, async ({ open }) => {
+    for (const [shown, label] of [['M5', 'H1'], ['M5', 'M15'], ['H1', 'H1']]) {
+      const page = await open(`/instruments/smoke-test?granularity=${shown}`);
+      await page.locator('.top').getByRole('link', { name: `Bot on · ${label}`, exact: true }).click({ position: { x: 20, y: -9 } }); // the tap area is higher than the label
+      await page.waitForURL(`${BASE}/bots#smoke-test-${label.toLowerCase()}`);
+      await ready(fieldOf(page, 'Instrument')); // the late parts of the card
+      await delay(500);
+      await inView(cardOf(page).getByRole('link', { name: `SMOKE/TEST ${label}`, exact: true }));
+      await inView(botBox(page, `SMOKE/TEST ${label}`));
+      await page.close();
+    }
+  }, MANY_BOTS, { viewport: { width, height } });
+}
+
 // a touch device, where each field has the larger font
 await scenario('the strategy select shows a long name in full up to 720 px and on a landscape phone', 390, async ({ open }) => {
-  const page = await open('/settings#bots');
+  const page = await open();
   // the default font of Linux is wider, and these two fonts have the same widths, so the check measures the same text on macOS and in CI
   await page.addStyleTag({ content: "select { font-family: Arial, 'Liberation Sans' !important; }" });
   for (const [pair, length, widths] of [['SMOKE/TEST H1', 32, [390, 561, 720]], ['SMOKE/TEST M5', 23, [320, 390, 561, 720]]]) {
@@ -2253,12 +2450,11 @@ await scenario('the strategy select shows a long name in full up to 720 px and o
 } } }, { hasTouch: true, isMobile: true });
 
 await scenario('the keyboard moves between the tabs and never reaches a hidden area', 1280, async ({ open }) => {
-  const page = await open();
-  await showsArea(page, 'Bots');
-  await ready(allocationOf(page, 'SMOKE/TEST M5'));
-  await tabNamed(page, 'Bots').focus();
+  const page = await open('/settings');
+  await showsArea(page, 'Models');
+  await tabNamed(page, 'Models').focus();
   // both ends wrap, and a modified key changes nothing
-  for (const [key, name] of [['ArrowRight', 'Alerts'], ['ArrowLeft', 'Bots'], ['ArrowLeft', 'Theme'], ['ArrowRight', 'Bots'], ['End', 'Theme'], ['Home', 'Bots'], ['Shift+ArrowRight', 'Bots']]) {
+  for (const [key, name] of [['ArrowRight', 'Providers'], ['ArrowLeft', 'Models'], ['ArrowLeft', 'Theme'], ['ArrowRight', 'Models'], ['End', 'Theme'], ['Home', 'Models'], ['Shift+ArrowRight', 'Models']]) {
     await page.keyboard.press(key);
     await showsArea(page, name);
     assert.ok(await focused(tabNamed(page, name)), `${key} does not move the focus to ${name}`);
@@ -2266,16 +2462,16 @@ await scenario('the keyboard moves between the tabs and never reaches a hidden a
   // a held key moves one tab: WebKit throws after 100 changes of the address in 10 seconds
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
-  await allocationOf(page, 'SMOKE/TEST M5').fill('33');
-  await tabNamed(page, 'Bots').focus();
-  for (let i = 0; i < 125; i++) await page.keyboard.down('ArrowRight'); // the first is the press; one step for each would end at Theme
-  await showsArea(page, 'Alerts');
-  assert.ok(await focused(tabNamed(page, 'Alerts')), 'a held key moves the focus on');
-  assert.equal(await hashOf(page), '#alerts');
+  await page.getByLabel('Max completion tokens').fill('33');
+  await tabNamed(page, 'Models').focus();
+  for (let i = 0; i < 124; i++) await page.keyboard.down('ArrowRight'); // the first is the press; one step for each would end at Theme
+  await showsArea(page, 'Providers');
+  assert.ok(await focused(tabNamed(page, 'Providers')), 'a held key moves the focus on');
+  assert.equal(await hashOf(page), '#providers');
   await page.keyboard.up('ArrowRight');
   await page.keyboard.press('Home');
-  await showsArea(page, 'Bots');
-  assert.equal(await allocationOf(page, 'SMOKE/TEST M5').inputValue(), '33', 'a held key dropped a draft');
+  await showsArea(page, 'Models');
+  assert.equal(await page.getByLabel('Max completion tokens').inputValue(), '33', 'a held key dropped a draft');
   assert.deepEqual(errors, []);
   for (const name of Object.keys(AREAS)) {
     await tabNamed(page, name).click();
@@ -2293,7 +2489,6 @@ await scenario('the keyboard moves between the tabs and never reaches a hidden a
   }
 }, PAUSE_SETTINGS);
 
-const fieldOf = (page, name) => cardOf(page).getByRole('combobox', { name, exact: true });
 const addButton = (page) => cardOf(page).getByRole('button', { name: 'Add bot', exact: true });
 const addBot = async (page, instrument, timeframe) => {
   await ready(fieldOf(page, 'Instrument'));
@@ -2317,7 +2512,7 @@ for (const width of [1280, 390]) {
     const page = await open();
     const card = cardOf(page);
     await shows(card, 'No bots configured.');
-    await shows(card, 'A new bot starts switched off. Before you switch it on, choose its strategy and tick its pair under "Signal alerts per market".');
+    await shows(card, 'A new bot starts switched off. Before you switch it on, choose its strategy and tick its pair under "Signal alerts per instrument" in the tab Alerts of Settings.');
     assert.equal(await card.getByRole('link', { name: 'strategy', exact: true }).getAttribute('href'), '/strategies');
     await ready(fieldOf(page, 'Instrument'));
     assert.deepEqual(await fieldOf(page, 'Timeframe').locator('option').allInnerTexts(), ['M1', 'M5', 'M15', 'H1']);
@@ -2344,13 +2539,12 @@ for (const width of [1280, 390]) {
     await says(card, 'status', 'Saved. The WTICO/USD M5 paper bot uses the strategy Oil breakout M5.');
     await box.click();
     await says(card, 'alert', 'Not watched: WTICO/USD M5.');
-    await pressed(page, card.getByRole('link', { name: '"Signal alerts per market"', exact: true }));
+    await pressed(page, card.getByRole('link', { name: '"Signal alerts per instrument"', exact: true }));
     await showsArea(page, 'Alerts');
     assert.equal(await hashOf(page), '#alerts');
-    assert.ok(await focused(tabNamed(page, 'Alerts')), 'the focus is lost with the link');
     await pairBox(page, 'WTICO/USD M5').click();
     await ticked(pairBox(page, 'WTICO/USD M5'), true);
-    await tabNamed(page, 'Bots').click();
+    await toBots(page);
     await box.click();
     await says(card, 'status', 'Saved. The WTICO/USD M5 paper bot is on.');
     assert.deepEqual(await entry(), { enabled: true, strategyName: 'Oil breakout M5' });
@@ -2461,7 +2655,7 @@ await scenario('a refusal that arrives behind the dialog of the paid decisions s
   await lacks(card, 'Not watched');
 }, BOTS_OFF);
 
-await scenario('a Reload in another card that ends while the paid decisions change leaves only the result of the change', 390, async ({ stack, open, context }) => {
+await scenario('a Reload that ends while the paid decisions change leaves only the result of the change', 390, async ({ stack, open, context }) => {
   const page = await open();
   const card = cardOf(page);
   const conflict = 'Another tab or client changed the settings.';
@@ -2469,14 +2663,10 @@ await scenario('a Reload in another card that ends while the paid decisions chan
   await stack.call('PATCH', '/settings', { freshBars: 7, baseRevision: (await stack.stored()).revision });
   await botBox(page, 'WTICO/USD M5').click();
   await says(card, 'alert', conflict);
-  await tabNamed(page, 'Alerts').click();
-  await gateOf(page).getByRole('checkbox').click();
-  await says(gateOf(page), 'alert', conflict);
 
   const held = Promise.withResolvers();
   await context.route('**/api/v1/settings', async (route) => { await held.promise; await route.fallback(); }, { times: 1 });
-  await gateOf(page).getByRole('button', { name: 'Reload', exact: true }).click();
-  await tabNamed(page, 'Bots').click();
+  await card.getByRole('button', { name: 'Reload', exact: true }).click();
   await paidButton(page, 'on').click();
   await says(card, 'alert', conflict);
   await sendToken(paidDialog(page, 'on'), 'on', 'e2e-o'); // waits in the page for the answer of the read
@@ -2638,9 +2828,9 @@ for (const width of [390, 1440]) {
     assert.deepEqual(fake.sent.slice(2), [first, ['PUT', 'Bearer invented-token', { ...KEY_BODY, accountId: TEST_ACCOUNT.id }]]);
     await fits(page);
     // the revision of this tab follows, so the next save on another card works
-    await tabNamed(page, 'Bots').click();
-    await botBox(page, 'WTICO/USD M5').click();
-    await says(cardOf(page), 'status', 'Saved. The WTICO/USD M5 paper bot is on.');
+    await tabNamed(page, 'Alerts').click();
+    await gateOf(page).getByRole('checkbox').click();
+    await says(gateOf(page), 'status', 'Saved.');
 
     await tabNamed(page, 'Providers').click();
     await card.getByRole('button', { name: 'Disconnect', exact: true }).click();
@@ -2657,9 +2847,10 @@ for (const width of [390, 1440]) {
     await shows(card, 'No test account connected');
     await noSecret(page);
     assert.deepEqual(fake.sent[4], ['DELETE', 'Bearer invented-token', null]);
-    await tabNamed(page, 'Bots').click();
-    await botBox(page, 'WTICO/USD M5').click();
-    await says(cardOf(page), 'status', 'Saved. The WTICO/USD M5 paper bot is off.');
+    await tabNamed(page, 'Alerts').click();
+    await gateOf(page).getByRole('checkbox').click();
+    await ticked(gateOf(page).getByRole('checkbox'), true);
+    assert.equal(await gateOf(page).getByRole('alert').innerText(), '');
   }, BOTS_OFF);
 }
 
@@ -2778,9 +2969,9 @@ await scenario('a change of the Alpaca connection hides no change of another tab
   await checkKey(page);
   await pressIn(connectDialog(page), 'Connect');
   await says(alpacaOf(page), 'status', 'Saved.');
-  await tabNamed(page, 'Bots').click();
-  await botBox(page, 'WTICO/USD M5').click();
-  await says(cardOf(page), 'alert', 'Not saved. Another tab or client changed the settings.');
+  await tabNamed(page, 'Alerts').click();
+  await gateOf(page).getByRole('checkbox').click();
+  await says(gateOf(page), 'alert', 'Not saved. Another tab or client changed the settings.');
 }, BOTS_OFF);
 
 const pricesOf = (page) => page.getByRole('group', { name: 'Alpaca prices', exact: true });
@@ -2926,20 +3117,15 @@ await scenario('after a lost answer to the click the card shows the added funds 
   }
 });
 
-await scenario('the Settings page refuses signals and a bot of a fund with the reason', 390, async ({ stack, open }) => {
+await scenario('the Settings page offers no signals and no bot of a fund, and a stored pair or bot can only be removed or switched off', 390, async ({ stack, open }) => {
   stack.addFund();
-  const before = (await stack.stored()).settings;
   const page = await open('/settings#alerts');
-  const box = pairBox(page, 'ALP/SPY M5');
-  await box.click();
-  await says(watchersOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
-  await ticked(box, false);
-  assert.deepEqual((await stack.stored()).settings, before);
+  await ready(pairBox(page, 'SMOKE/TEST M5')); // not watched, so its row comes from the list of all instruments
+  assert.equal(await pairBox(page, 'ALP/SPY M5').count(), 0, 'the table offers the fund');
 
-  // "Add bot" does not offer the fund, and a bot of an older store can only be switched off
+  stack.watch('ALP/SPY|M5');
   stack.enableBot('ALP/SPY|M5');
-  await page.goto(BASE + '/settings#bots');
-  await page.reload();
+  await page.goto(BASE + '/bots');
   await ready(fieldOf(page, 'Instrument'));
   assert.deepEqual(await fieldOf(page, 'Instrument').locator('option').evaluateAll((all) => all.map((o) => o.value).filter((v) => v.startsWith('ALP/') || v === 'SMOKE/TEST')), ['SMOKE/TEST']);
   const bot = botBox(page, 'ALP/SPY M5');
@@ -2950,6 +3136,14 @@ await scenario('the Settings page refuses signals and a bot of a fund with the r
   await says(cardOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
   await ticked(bot, false);
   assert.equal((await stack.stored()).settings.bot.bots['ALP/SPY|M5'].enabled, false);
+
+  await page.goto(BASE + '/settings#alerts');
+  await ticked(pairBox(page, 'ALP/SPY M5'), true);
+  await pairBox(page, 'ALP/SPY M15').click();
+  await says(watchersOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
+  await pairBox(page, 'ALP/SPY M5').click();
+  await says(watchersOf(page), 'status', 'Signal alerts for ALP/SPY M5 are off.');
+  assert.equal((await stack.stored()).settings.watchers, BOTS_OFF.watchers);
   await fits(page);
 }, BOTS_OFF);
 
@@ -3157,8 +3351,8 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
       await pictures(state);
     }
     await resolution(page).selectOption('H1');
-    await visit('This market has no H1 candles. M1 to M30 work.');
-    await count(page.locator('.tile').getByText('This market has no H1 candles. M1 to M30 work.', { exact: true }), 4);
+    await visit('This instrument has no H1 candles. M1 to M30 work.');
+    await count(page.locator('.tile').getByText('This instrument has no H1 candles. M1 to M30 work.', { exact: true }), 4);
     await count(page.getByRole('img', { name: /^H1 candles, last / }), 2);
     await pictures('h1');
   });
@@ -3247,7 +3441,7 @@ await scenario('a stock is added by its ticker with the keyboard, shows on the D
 
   await tickerField(page).press('Enter');
   await addDialog(page).getByRole('button', { name: 'Add', exact: true }).press('Enter');
-  await says(card, 'status', 'AAPL is added. The Desk shows it under Favourites.');
+  await says(card, 'status', 'AAPL is added. The Desk shows it with your favourites.');
   await focusShows(tickerField(page));
   assert.equal(await tickerField(page).inputValue(), '');
   assert.deepEqual(fake.sent.slice(1), [['POST', 'aapl', false], ['POST', 'AAPL', true]]);
@@ -3289,7 +3483,7 @@ await scenario('the card names the way to a new market when the browser stores n
   const page = await open('/settings#providers');
   await findTicker(page, 'AAPL');
   await pressIn(addDialog(page), 'Add');
-  await says(pricesOf(page), 'status', 'AAPL is added. To see it on the Desk, clear the box "Only with a bot or agent" or press "Show all instruments" there.');
+  await says(pricesOf(page), 'status', 'AAPL is added. To see it on the Desk, search for its ticker there.');
 }, BOTS_OFF);
 
 await scenario('leaving the tab Providers during a ticker search opens no hidden dialog', 390, async ({ open, context }) => {
@@ -3360,7 +3554,7 @@ await scenario('a refused ticker shows its reason, and a lost answer shows what 
   await addDialog(page).waitFor();
   fake.answers = [(route) => { fake.down = true; return route.fulfill({ json: { ok: true, instruments: [stockOf('BRK.B')] } }); }];
   await pressIn(addDialog(page), 'Add');
-  await says(card, 'status', 'BRK.B is added. The Desk shows it under Favourites.');
+  await says(card, 'status', 'BRK.B is added. The Desk shows it with your favourites.');
   assert.equal(await favourites(page), '["ALP/BRKB"]');
 }, BOTS_OFF);
 
@@ -3393,6 +3587,7 @@ await scenario('the button for the first funds stays beside four stocks, and the
   assert.equal(await pricesOf(page).getByRole('link').count(), 0);
 }, BOTS_OFF);
 
+const IN_USE = 'This instrument cannot be removed now. ALP/BRKB, Paper bot M5: Switch the bot off.';
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
   await scenario(`the ticker field, the list and both dialogs are readable at a height of ${height} px`, width, async ({ open, context }) => {
     await prepareAlpaca(context, CONNECTED);
@@ -3426,10 +3621,23 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await focusShows(tickerField(page));
     await removeOf(page, 'BRK.B').press('Enter');
     await leaveDialog(page).waitFor();
+    const gone = `${stockOf('BRK.B', long).name}: its page, its chart and its price go away. Its signals and candles are deleted. `;
+    await shows(leaveDialog(page), `${gone}Decisions and trades stay. You can add it again at any time.`);
     await seen('remove', leaveDialog(page));
     await page.keyboard.press('Escape');
     await focusShows(removeOf(page, 'BRK.B'));
-    // WebKit scrolls to a focused control in a later task, and here the dialog opens before that
+    // each position opens after the last read of the card, and the dialog names it all the same
+    const stock = fake.instruments.at(-1);
+    for (const [closing, text] of [[[187.2], 'The open paper position closes at 187.20, the last stored price.'], [[187.2, 1188.0625], 'The open paper positions close at 187.20 and 1188.0625, the last stored prices.']]) {
+      stock.closing = closing;
+      await removeOf(page, 'BRK.B').press('Enter');
+      await shows(leaveDialog(page), `${gone}${text} Decisions and trades stay. You can add it again at any time.`);
+      await seen(`remove-position-${closing.length}`, leaveDialog(page));
+      await page.keyboard.press('Escape');
+      await focusShows(removeOf(page, 'BRK.B'));
+    }
+    delete stock.closing;
+    // the button is not on the screen when the click comes
     await removeOf(page, 'BRK.B').evaluate((el) => { el.blur(); scrollTo(0, 0); el.focus(); el.click(); });
     await leaveDialog(page).waitFor();
     await page.keyboard.press('Escape');
@@ -3447,6 +3655,13 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     };
     await resultShows('The answer was lost.');
     await seen('result');
+    fake.answers = [refuses(409, 'instrument_in_use', IN_USE)];
+    await removeOf(page, 'BRK.B').press('Enter');
+    await pressIn(leaveDialog(page), 'Remove');
+    await says(pricesOf(page), 'alert', `Not removed. ${IN_USE}`);
+    await resultShows(IN_USE);
+    assert.equal(await removeOf(page, 'BRK.B').count(), 1);
+    await seen('in-use');
     // the results of "Find" and "Add" are on the screen, also when the field stands at its lower edge
     const fieldLow = () => tickerField(page).evaluate((el) => el.scrollIntoView({ block: 'end' }));
     const unknown = 'Alpaca does not know this ticker. Check the spelling. Some tickers with a dot cannot be added.';
@@ -3468,6 +3683,75 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
   });
 }
 
+await scenario('a removal reads the list first, which can fail or show that the instrument is gone', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  fake.instruments = [stockOf('AAPL'), stockOf('F')];
+  const page = await open('/settings#providers');
+  const card = pricesOf(page);
+  await removeOf(page, 'AAPL').waitFor();
+  const read = Promise.withResolvers();
+  await context.route('**/api/v1/sources', async (route) => { await read.promise; await route.fallback(); }, { times: 1 });
+  await removeOf(page, 'AAPL').click();
+  await card.getByRole('button', { name: 'Reading… AAPL', exact: true }).waitFor();
+  assert.equal(await removeOf(page, 'F').count(), 1, 'another button shows the read');
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'the dialog is open before the read ends');
+  fake.instruments = [stockOf('F')]; // another tab removes it
+  read.resolve();
+  await says(card, 'status', 'AAPL is removed already.');
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'the dialog of a removed instrument is open');
+  await focusShows(card.getByText(WORKS[2], { exact: true }));
+  const failRead = async (closing) => {
+    Object.assign(fake, { down: false, instruments: [{ ...stockOf('F'), closing }] });
+    await page.reload();
+    await removeOf(page, 'F').waitFor();
+    fake.down = true;
+    await removeOf(page, 'F').click();
+  };
+  await failRead([187.2]);
+  await says(card, 'alert', 'Not removed, because the price of its open position could not be read. Try again.');
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'a dialog without a price is open');
+  // no position is known, so a failed read does not stop the removal
+  await failRead();
+  await leaveDialog(page).getByText(`${stockOf('F').name}: its page, its chart and its price go away.`).waitFor();
+  await page.keyboard.press('Escape');
+  await focusShows(card.getByText('State unknown. The page tries again every 30 seconds.', { exact: true }));
+  await failRead();
+  await pressIn(leaveDialog(page), 'Remove');
+  await says(card, 'status', 'F is removed.');
+  assert.deepEqual(fake.sent, [['DELETE', 'F']]);
+}, BOTS_OFF);
+
+await scenario('after a removal that changes a setting, another card saves its draft on the new revision', 390, async ({ stack, open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  fake.instruments = [stockOf('AAPL'), stockOf('F')];
+  const page = await open('/settings#filter');
+  const sent = patchesOf(page);
+  const filter = cardNamed(page, 'Signal filter and news');
+  const lost = (route) => route.abort();
+  for (const [ticker, mutedPairs, freshBars, answer] of [['AAPL', 'XAU/USD|H1', 4, (route) => route.fulfill({ json: { ok: true, instruments: fake.instruments } })], ['F', 'WTICO/USD|M5', 5, lost]]) {
+    await filter.getByLabel('Fresh flip window').fill(String(freshBars));
+    let revision;
+    fake.answers = [async (route) => { // the change of the settings, as the api stores it with the removal
+      ({ revision } = await stack.call('PATCH', '/settings', { mutedPairs, baseRevision: (await stack.stored()).revision }));
+      fake.instruments = fake.instruments.filter((m) => m.ticker !== ticker);
+      await answer(route);
+    }];
+    await tabNamed(page, 'Providers').click();
+    await removeOf(page, ticker).click();
+    await pressIn(leaveDialog(page), 'Remove');
+    await says(pricesOf(page), 'status', `${ticker} is removed.`);
+    await tabNamed(page, 'Filter').click();
+    const saved = page.waitForResponse((r) => r.request().method() === 'PATCH');
+    await saveIn(filter).click();
+    assert.equal((await saved).status(), 200, `the save after the removal of ${ticker}`);
+    assert.deepEqual(sent.at(-1), { freshBars, baseRevision: revision }, 'the save lost the draft or the new revision');
+    const { settings } = await stack.stored();
+    assert.deepEqual([settings.freshBars, settings.mutedPairs], [freshBars, mutedPairs]);
+  }
+}, BOTS_OFF);
+
 await scenario('a tile asks no more for a timeframe that its market does not have', 390, async ({ open, context }) => {
   const fund = { open: true };
   await prepareFund(context, fund);
@@ -3477,7 +3761,7 @@ await scenario('a tile asks no more for a timeframe that its market does not hav
   await page.goto(BASE);
   await showAll(page);
   await resolution(page).selectOption('H1');
-  await shows(page.locator('.tile'), 'This market has no H1 candles. M1 to M30 work.');
+  await shows(page.locator('.tile'), 'This instrument has no H1 candles. M1 to M30 work.');
   for (let i = 0; i < 2; i++) {
     await page.clock.fastForward(31_000); // jumps over the 30 s interval
     await page.waitForResponse('**/instruments/smoke-test/price');
@@ -3688,7 +3972,7 @@ await scenario('the operator hides an instrument without a use on the Desk and i
     await lists.getByRole('checkbox', { name: 'WTICO/USD M5 alerts', exact: true }).waitFor();
     await lists.getByRole('checkbox', { name: 'SMOKE/TEST M5 alerts', exact: true }).waitFor();
     assert.equal(await lists.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).count(), on ? 1 : 0, 'the list of the signal alerts');
-    await tabNamed(lists, 'Bots').click();
+    await toBots(lists);
     await cardOf(lists).locator('option', { hasText: 'SMOKE/TEST' }).waitFor({ state: 'attached' });
     assert.equal(await cardOf(lists).locator('option', { hasText: 'BTC/USD' }).count(), on ? 1 : 0, 'the list of the bots');
   }
@@ -3706,7 +3990,7 @@ await scenario('the operator hides an instrument without a use on the Desk and i
   // a change in another card is seen at once
   await tabNamed(page, 'Alerts').click();
   await page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).click();
-  await says(page.getByRole('group', { name: 'Signal alerts per market', exact: true }), 'status', 'Signal alerts for BTC/USD M5 are on.');
+  await says(page.getByRole('group', { name: 'Signal alerts per instrument', exact: true }), 'status', 'Signal alerts for BTC/USD M5 are on.');
   await tabNamed(page, 'Providers').click();
   await box.and(page.locator(':checked:disabled')).waitFor();
 });
@@ -3774,7 +4058,7 @@ await scenario('the operator switches OANDA off after a dialog and on again with
   assert.ok(await focused(card), 'the focus is lost with the button');
 
   // the api refuses a bot now
-  const bots = await open('/settings');
+  const bots = await open();
   await botBox(bots, 'BTC/USD M5').click();
   await says(cardOf(bots), 'alert', /Not watched: BTC\/USD M5/);
   await botBox(bots, 'WTICO/USD M5').click();
@@ -4057,8 +4341,8 @@ for (const [device, width] of [['light', 1280], ['dark', 390]]) {
     const page = await open('/settings#theme');
     const errors = pageErrors(page);
     await chosen(page, 'As the device');
-    // the text stands below each of the two groups
-    assert.equal(await page.locator('section.card').filter({ has: choices(page) }).getByText('Applies to this browser only.', { exact: true }).count(), 2);
+    // the text stands below each of the three groups
+    assert.equal(await page.locator('section.card').filter({ has: choices(page) }).getByText('Applies to this browser only.', { exact: true }).count(), 3);
     const looks = await deviceLooks(page);
     await page.emulateMedia({ colorScheme: device });
     for (const mode of [other, device]) { // the second choice replaces the first
@@ -4144,6 +4428,40 @@ await scenario('a tap on a design changes the page at once, and each design stay
   }
   assert.deepEqual(errors, []);
 }, PAUSE_SETTINGS);
+
+await scenario('Settings offers the Desk "Split", the choice stays after a reload, and without a known or readable value the present Desk shows', 1280, async ({ open, context }) => {
+  const page = await open('/settings#theme');
+  const errors = pageErrors(page), stored = () => page.evaluate(() => localStorage.getItem('ms-desk'));
+  page.on('console', (m) => { if (m.type() === 'error' && /react|hydrat/i.test(m.text())) errors.push(m.text()); });
+  const desk = async (split, when) => {
+    await page.goto(BASE + '/');
+    await page.locator(split ? '.split-title' : '.filters').waitFor();
+    assert.equal(await page.locator(split ? '.filters' : '.split-desk').count(), 0, `${when}: both layouts show`);
+    await page.goto(`${BASE}/settings#theme`);
+  };
+  await chosen(page, 'Standard', 'Desk');
+  assert.deepEqual(await choices(page, 'Desk').getByRole('button').allTextContents(), ['Standard', 'Split (in test)']);
+  assert.equal(await stored(), null);
+  await desk(false, 'without a value');
+  await choose(page, 'Split (in test)', 'Desk');
+  await page.reload();
+  await chosen(page, 'Split (in test)', 'Desk');
+  assert.equal(await stored(), 'split');
+  await desk(true, 'after the choice');
+  await choose(page, 'Standard', 'Desk');
+  assert.equal(await stored(), null);
+  await desk(false, 'after Standard');
+  for (const value of ['Split', '"split"', '', 'dark']) {
+    await page.evaluate((v) => localStorage.setItem('ms-desk', v), value);
+    await desk(false, `the stored value ${value}`);
+    await chosen(page, 'Standard', 'Desk');
+  }
+  await page.evaluate(() => localStorage.setItem('ms-desk', 'split'));
+  await context.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } }));
+  await desk(false, 'with blocked storage');
+  await chosen(page, 'Standard', 'Desk');
+  assert.deepEqual(errors, []);
+});
 
 await scenario('no frame of a page load shows the other colours', 1280, async ({ open, context }) => {
   let scripts = Promise.resolve(); // React runs only after this

@@ -63,6 +63,7 @@ export async function api(path: string, init?: RequestInit, schema?: z.ZodType):
     askLogin(body.code);
     throw Object.assign(new Error(body.error ? `${body.error}${body.hint ? `: ${body.hint}` : ''}` : `request failed (${res.status})`), { status: res.status, code: body.code, body });
   }
+  if (!isJson) init?.signal?.throwIfAborted(); // a body that stalls until the limit of the caller is no empty answer
   return schema ? checkContract(schema, path, res.headers.get('X-MS-Contract'), body, isJson) : body;
 }
 
@@ -116,7 +117,7 @@ export type ShadowPosition = {
 };
 export type PositionEvent = { id: number; at: string; kind: string; payload: Record<string, any> };
 export const slugOf = (instrument: string) => instrument.toLowerCase().replace('/', '-');
-// Whether the program stores no bars of a market, by its symbol or slug. Mirrors settings.NoSignals.
+// Whether a market, by its symbol or slug, has no signals and bots. Mirrors settings.NoSignals.
 export const noSignals = (market: string) => /^(ALP|ALA|MAS)[/-]/i.test(market);
 // The hidden instruments of the setting oandaHidden. A value that the api refuses counts as not stored. Mirrors symbols in settings/schema.go.
 export const hiddenOf = (stored: unknown): string[] =>

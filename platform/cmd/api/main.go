@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -51,12 +52,20 @@ func main() {
 	addr := flag.String("addr", env("MS_API_ADDR", "127.0.0.1:8080"), "listen address (an address that is not loopback needs MS_LOGIN)")
 	dbPath := flag.String("db", os.Getenv("MS_DB_PATH"), "SQLite database file (default $MS_DB_PATH)")
 	seed := flag.Bool("seed", false, "create the default demo agents when missing")
+	var recoverFor *string // set by the option, so an empty name never starts an api
+	flag.Func("recovery-code", "remove the authenticator of this login `name`, end its sessions, print a new recovery code and exit", func(name string) error {
+		recoverFor = &name
+		return nil
+	})
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if *dbPath == "" {
 		log.Error("MS_DB_PATH or -db must name the SQLite database file")
 		os.Exit(2)
+	}
+	if recoverFor != nil {
+		os.Exit(recoveryCode(context.Background(), *dbPath, *recoverFor, os.Stdout, os.Stderr))
 	}
 	worker, ingest := os.Getenv("MS_WORKER_TOKEN"), os.Getenv("MS_INGEST_TOKEN")
 	if worker == "" || ingest == "" {
@@ -71,6 +80,22 @@ func main() {
 		log.Error("exiting", "err", err)
 		os.Exit(1)
 	}
+}
+
+// recoveryCode prints a new recovery code for the login name and returns the exit code. It takes no stack lock, so it
+// works beside a running api.
+func recoveryCode(ctx context.Context, dbPath, name string, out, errOut io.Writer) int {
+	login := os.Getenv("MS_LOGIN")
+	code, err := api.RecoveryCode(ctx, dbPath, name, login)
+	if err != nil {
+		fmt.Fprintln(errOut, "error: no recovery code was created:", err)
+		return 1
+	}
+	fmt.Fprintln(out, code)
+	if login == "" {
+		fmt.Fprintf(errOut, "MS_LOGIN is not set here; the code is for the login name %q\n", name)
+	}
+	return 0
 }
 
 // consoleLogin parses the value of MS_LOGIN and refuses to serve addr without a login unless it is a loopback address.
@@ -135,7 +160,10 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	client := &http.Client{Timeout: 25 * time.Second} // the charts and the live price set a shorter limit per request
 	// one set for the whole program, because the source of Alpaca holds its one request limit
 	cfg.Feeds = marketdata.NewFeeds(st.DB, marketdata.Oanda{Client: client}, marketdata.NewAlpacaSource(marketdata.StoredAlpacaKey(st.DB), nil, log))
+	poller := &news.Poller{DB: st.DB, Sources: &news.Sources{Client: client, Log: log}, Log: log, GDELT: new(news.Throttle)}
+	cfg.ChatTools.Sentinel = sentinelNews(poller)
 	srv := api.New(cfg, st, log)
+	srv.WarnWithoutAuthenticator(ctx)
 	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, waitSession: srv.WaitVoice, close: release}
 	// after the stack lock, so one dispatcher sends per database
 	d := &alert.Dispatcher{DB: st.DB, Adapters: []alert.Adapter{alert.NewPushover(st.DB)}, Log: log}
@@ -143,10 +171,10 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	// after the stack lock, so one keeper fetches per database
 	p.candles = candleKeeper(st.DB, cfg, log).Run
 	// after the stack lock, so one poller writes news per database
-	if queries, err := news.LoadQueries(newsQueries); err != nil {
+	if poller.Queries, err = news.LoadQueries(newsQueries); err != nil {
 		log.Error("news poll off: the queries file does not load", "err", err)
 	} else {
-		p.news = (&news.Poller{DB: st.DB, Sources: &news.Sources{Client: client, Log: log}, Queries: queries, Log: log}).Run
+		p.news = poller.Run
 	}
 	// after the stack lock, so one runner keeps the cycle cursors per database
 	zone := machineZone(os.Getenv("TZ"), "/etc/localtime", log)
@@ -162,7 +190,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	return run(ctx, p)
 }
 
-// candleKeeper is the keeper of the program. It fetches no pair of a new source.
+// candleKeeper is the keeper of the program.
 func candleKeeper(d *sql.DB, cfg api.Config, log *slog.Logger) *marketdata.Keeper {
 	return &marketdata.Keeper{Store: marketdata.PGStore{DB: d}, Feeds: cfg.Feeds, Log: log, Health: cfg.FeedHealth}
 }

@@ -1,0 +1,276 @@
+'use client';
+import Link from 'next/link';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useAddressed } from '@/lib/alerts';
+import { api, noSignals, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
+import { decisionsLink, pairOf, pausesOf, rowId } from '@/lib/bots';
+import { operatorFailure, putPaidDecisions, settingsReads, useGoSave, type BotEntry, type Bots } from '@/lib/settings';
+import { Card, ConfirmDialog, Loading } from '@/components/ui';
+import { GRANS, SaveNote } from '@/components/MoreSettings';
+
+type StrategySummary = { name: string; activeVersion: number | null; archived: boolean };
+const READ_LIMIT_MS = 4000; // as the health read of the Desk, so a hanging api cannot hide the switches
+
+// Each patch carries the whole stored bot block, because the api replaces it, and changes one field of one bot.
+export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loading: boolean; reload: () => Promise<boolean>; epoch: number }) {
+  const saving = useGoSave();
+  const card = useRef<HTMLDivElement>(null);
+  const save = (combo: string, field: BotEntry, done: string) => saving.save(({ bot }) => ({
+    bot: { ...bot, bots: { ...bot?.bots, [combo]: { ...bot?.bots?.[combo], ...field } } },
+  }), done);
+  // The strategies that a bot can use, undefined before the answer and null after a failed read.
+  const [strategies, setStrategies] = useState<string[] | null>();
+  useEffect(() => {
+    api<{ strategies: StrategySummary[] }>('/strategies')
+      .then((r) => setStrategies(r.strategies.filter((x) => !x.archived && x.activeVersion != null).map((x) => x.name)))
+      .catch(() => setStrategies(null));
+  }, []);
+  // The pauses by pair, undefined before the first answer. An ended pause keeps its pair with null, so the row of a pair
+  // without a bot entry stays with its result. After a failed read, the last known pauses stay and unread holds the error.
+  const [pauses, setPauses] = useState<Map<string, BotPause | null>>();
+  const [unread, setUnread] = useState('');
+  const [health, setHealth] = useState<Health>(); // undefined before the first answer and after a failed read
+  const reads = useRef(0); // only the newest read counts
+  const readAgain = useCallback(async () => {
+    const n = ++reads.current;
+    try {
+      const now = await api<Health>('/health', { signal: AbortSignal.timeout(READ_LIMIT_MS) });
+      if (n !== reads.current) return;
+      if (typeof now.ok !== 'boolean') throw new Error('the answer holds no state'); // api() gives {} for a body that is not JSON
+      setHealth(now);
+      setPauses((old) => new Map([...[...(old?.keys() ?? [])].map((pair) => [pair, null] as const), ...pausesOf(now)]));
+      setUnread('');
+    } catch (e) { if (n === reads.current) { setHealth(undefined); setUnread((e instanceof Error ? e.message : String(e)).replace(/\.$/, '')); } }
+  }, []);
+  useEffect(() => { void readAgain(); }, [readAgain]);
+  // The dialog covers the note. A refusal that is visible when it opens was read, so only a conflict stays for its Reload.
+  const paidOpened = () => saving.setNote((old) => (old && !old.ok && !old.conflict ? null : old));
+  // Without a state, the answer of the api was lost. A refusal found here is unread or an open conflict, so it keeps its
+  // text and its Reload button, and only the newest result of the switch follows it.
+  const paidChanged = (on?: boolean) => {
+    if (on !== undefined) {
+      setHealth((old) => old && { ...old, botModelCalls: on });
+      const text = `Paid decisions are ${on ? 'on' : 'off'}.`;
+      saving.setNote((old) => (old && !old.ok && (!old.conflict || old.stale === settingsReads())
+        ? { ...old, text: `${old.text.replace(/ Paid decisions are (on|off)\./, '')} ${text}` } : { ok: true, text }));
+    }
+    void readAgain();
+  };
+  const known = new Set(Object.keys(bots).map(pairOf));
+  const rows: Rows = { ...bots, ...Object.fromEntries([...(pauses?.keys() ?? [])].filter((pair) => !known.has(pair)).map((pair) => [pair, undefined])) };
+  const on = Object.entries(rows).filter(([combo, b]) => b?.enabled && !pauses?.get(pairOf(combo))).length;
+  const paused = Object.entries(rows).filter(([combo, b]) => !isOff(b) && pauses?.get(pairOf(combo))).length;
+  const count = unread ? 'state unknown' : pauses ? `${on} of ${Object.keys(rows).length} on${paused ? `, ${paused} paused` : ''}` : 'reading state…';
+  // The first health answer gives the order, paused bots first. A later row comes last, so no row moves under the finger.
+  const order = useRef(new Set<string>());
+  const late = (combo: string) => (pauses?.get(pairOf(combo)) ? 0 : 1);
+  if (pauses || unread) for (const combo of Object.keys(rows).sort((a, b) => late(a) - late(b))) order.current.add(combo);
+  useAddressed(location.hash.slice(1), 'center');
+  const unreadAlert = unread && <p className="msg err" role="alert" style={pauses ? undefined : { marginTop: 0 }}>The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>;
+  return (
+    <div ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
+      <BotTable bots={pauses || unread ? [...order.current].filter((combo) => combo in rows).map((combo) => [combo, rows[combo]]) : undefined} count={count} above={<>
+        {/* above the list only after a failed first read, because a later alert here would move the rows */}
+        {!pauses && unreadAlert}
+        <PaidDecisions health={health} opened={paidOpened} changed={paidChanged} />
+      </>} fields={(combo, name, bot) => bot && <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
+        save={(field, done) => save(combo, field, done)} />} control={(combo, name, bot) => <div className="bot-control">
+          {bot && <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 24, minHeight: 24 }}>
+            <input type="checkbox" checked={!!bot.enabled} disabled={loading} aria-label={`${name} paper bot`}
+              onChange={(e) => {
+                e.target.scrollIntoView({ block: 'nearest' }); // above the message, also in a low window
+                void save(combo, { enabled: e.target.checked }, `Saved. The ${name} paper bot is ${e.target.checked ? 'on' : 'off'}.`);
+              }} />
+          </label>}
+          {pauses?.has(pairOf(combo)) ? <PausedBot name={name} off={isOff(bot)} pause={pauses.get(pairOf(combo))} unread={!!unread} readAgain={readAgain}
+            ended={() => setPauses((old) => new Map(old).set(pairOf(combo), null))} /> : unread && <div className="small"><strong>State unknown</strong></div>}
+        </div>}>
+        {pauses && unreadAlert}
+        {strategies === null && <p className="msg err" role="alert">The strategies could not be read. Reload the page to try again.</p>}
+        <SaveNote saving={saving} reload={reload} card={card} />
+        <AddBot loading={loading} add={(pair) => {
+          const name = pair.replace('|', ' ');
+          if (known.has(pair)) saving.setNote({ ok: false, text: `The ${name} paper bot exists already.` });
+          else void save(pair, { enabled: false }, `Added. The ${name} paper bot is off.`);
+        }} />
+        <p className="small muted">Paper trading only. A bot that is off opens nothing. Its open position keeps its stop and target. A strategy can exclude a pair, and then the bot opens nothing there.</p>
+      </BotTable>
+    </div>
+  );
+}
+
+// The switch for the paid model calls of all bots. The token leaves its field with each try, and nothing keeps it.
+function PaidDecisions({ health, opened, changed }: { health?: Health; opened: () => void; changed: (on?: boolean) => void }) {
+  const [ask, setAsk] = useState({ on: false, cap: 0 }); // fixed while the dialog is open, so a late read cannot reverse the change
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  const token = useRef<HTMLInputElement>(null);
+  const clearToken = () => { if (token.current) token.current.value = ''; };
+  const send = async () => {
+    const typed = token.current?.value ?? '';
+    clearToken();
+    setBusy(true); setRefusal('');
+    try {
+      const stored = await putPaidDecisions(ask.on, typed);
+      dialog.current?.close();
+      changed(stored);
+    } catch (e) {
+      const { badToken, text } = operatorFailure(e as ApiError);
+      setRefusal(badToken ? 'Not changed. The api did not accept the operator token.' : text !== undefined ? `Not changed. ${text}.` : 'The change was not confirmed. Check the state shown on the card.');
+      token.current?.focus();
+      if (text === undefined) changed(); // the api may have stored the change
+    }
+    setBusy(false);
+  };
+  const on = health?.botModelCalls;
+  const [label, next] = [on ? 'Switch off' : 'Switch on', ask.on ? 'Switch on' : 'Switch off'];
+  return <>
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, marginBottom: 12, minHeight: 40 }}>
+      <span>Paid decisions: {on === undefined ? 'state unknown' : on ? 'on' : 'off'}</span>
+      {health && on !== undefined && <button type="button" className="ghost" aria-label={`${label} paid decisions`}
+        onClick={(e) => { setAsk({ on: !on, cap: health.spend.capUsd }); e.currentTarget.focus(); dialog.current?.showModal(); opened(); }}>{label}</button>}
+    </div>
+    <ConfirmDialog ref={dialog} title={`${next} paid decisions?`} confirmLabel={next} busy={busy} onConfirm={() => void send()} onClose={() => { clearToken(); setRefusal(''); }}
+      fields={<>
+        {/* one row, so that the dialog with a refusal fits on a phone that is held sideways */}
+        <label className="field" style={{ gridTemplateColumns: 'auto 1fr', alignItems: 'center', columnGap: 12 }}><span>Operator token</span><input ref={token} type="password" autoComplete="off" /></label>
+        {refusal && <p className="msg err" role="alert">{refusal}</p>}
+      </>}>
+      {ask.on ? `Each bot that is on then makes at most one paid model call for each event of its pair. Bots use the OpenAI key from Chat and model in Settings. The provider claude-code does not work for bots. Calls stop at the daily limit of $${ask.cap}.`
+        : 'The bots then make no new decision. Open positions keep their stop and target.'}
+    </ConfirmDialog>
+  </>;
+}
+
+function AddBot({ loading, add }: { loading: boolean; add: (pair: string) => void }) {
+  const [symbols, setSymbols] = useState<string[] | null>(); // undefined before the answer and null after a failed read
+  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol).filter((s) => !noSignals(s)).sort())).catch(() => setSymbols(null)); }, []);
+  if (symbols === null) return <p className="msg err" role="alert">The instruments could not be read. Reload the page to try again.</p>;
+  const submit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const fields = new FormData(e.currentTarget);
+    add(`${fields.get('instrument')}|${fields.get('timeframe')}`);
+  };
+  return <>
+    <form className="form" style={{ gridTemplateColumns: 'minmax(0, 1fr) auto auto', alignItems: 'end', marginTop: 12 }} onSubmit={submit}>
+      <label>Instrument
+        <select name="instrument" required defaultValue="" disabled={!symbols}>
+          <option value="" disabled>Choose an instrument</option>
+          {symbols?.map((s) => <option key={s}>{s}</option>)}
+        </select>
+      </label>
+      <label>Timeframe<select name="timeframe" defaultValue="M5">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>
+      <button type="submit" disabled={loading || !symbols}>Add bot</button>
+    </form>
+    <p className="small muted">A new bot starts switched off. Before you switch it on, choose its <Link href="/strategies">strategy</Link> and tick its pair under <Link
+      href="/settings#alerts">"Signal alerts per instrument"</Link> in the tab Alerts of Settings.</p>
+  </>;
+}
+
+// The strategy saves on selection. The allocation is a draft until Enter or Save, and a refused save keeps it.
+function BotFields({ name, bot, strategies, loading, save }: { name: string; bot: BotEntry; strategies?: string[] | null; loading: boolean; save: (field: BotEntry, done: string) => Promise<boolean> }) {
+  const stored = String(bot.allocationPct ?? '');
+  const [draft, setDraft] = useState<string>(); // undefined shows the stored value
+  const names = [...new Set([...(bot.strategyName ? [bot.strategyName] : []), ...(strategies ?? [])])];
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const sent = draft ?? stored;
+    void save({ allocationPct: Number(sent) }, `Saved. The allocation of the ${name} paper bot is ${Number(sent)}%.`)
+      .then((ok) => { if (ok) setDraft((now) => (now === sent ? undefined : now)); });
+  };
+  return (
+    <form className="form bot-fields" onSubmit={submit}>
+      <label>Strategy{strategies === null && ' (the list could not be read)'}
+        <select className={strategies === null ? 'unread' : undefined} value={bot.strategyName ?? ''} disabled={loading || !strategies} aria-label={`${name} strategy`} title={bot.strategyName || undefined}
+          onChange={(e) => void save({ strategyName: e.target.value }, `Saved. The ${name} paper bot uses the strategy ${e.target.value}.`)}>
+          {!bot.strategyName && <option value="" disabled>Choose a strategy</option>}
+          {names.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+      </label>
+      <label>Allocation %
+        <input type="number" inputMode="decimal" required min="0.01" max="100" step="any" title="from 0.01 to 100"
+          value={draft ?? stored} onChange={(e) => setDraft(e.target.value)} aria-label={`${name} allocation %`} />
+      </label>
+      <button type="submit" className={(draft ?? stored) === stored ? 'ghost' : undefined} disabled={loading} aria-label={`Save ${name} allocation`}>Save</button>
+    </form>
+  );
+}
+
+// The pause of one bot beside its switch, with the result of the last resume. Both regions are mounted before a press,
+// so a screen reader announces the result. A bot that is off stays off, so its button only clears the pause.
+function PausedBot({ name, off, pause, unread, readAgain, ended }: { name: string; off: boolean; pause?: BotPause | null; unread: boolean; readAgain: () => Promise<void>; ended: () => void }) {
+  const [result, setResult] = useState<{ id: number; ok: boolean; off: boolean; text: string } | null>(null); // off: the bot was off at the press
+  const running = useRef(false);
+  const place = useRef<HTMLDivElement>(null);
+  // the button goes away with the pause, so the focus moves to the result
+  useLayoutEffect(() => { if (result && !pause && document.activeElement === document.body) place.current?.focus(); }, [result, pause]);
+  const resume = async (id: number) => {
+    if (running.current) return;
+    running.current = true;
+    setResult({ id, ok: true, off, text: off ? 'Clearing the pause…' : 'Resuming…' });
+    const refused = off ? 'Not cleared.' : 'Not resumed.';
+    try {
+      await api(`/bot-pauses/${id}/resume`, { method: 'POST' });
+      ended();
+      setResult({ id, ok: true, off, text: `${off ? 'Pause cleared' : 'Resumed'}. Earlier losses no longer count.` });
+    } catch (e) {
+      const { status, message, body } = e as ApiError;
+      // an answer without an api error did not come from the api, which may have stored the resume
+      setResult({ id, ok: false, off, text: !body?.error ? `${off ? 'The end of the pause' : 'The resume'} was not confirmed. ${message}.`
+        : status === 404 || status === 409 ? `${refused} The pause changed. Check the state shown here.` : `${refused} ${message}. Try again.` });
+    }
+    running.current = false;
+    void readAgain();
+  };
+  return (
+    <div ref={place} tabIndex={-1} role="group" aria-label={`${name} pause`} className="small" style={{ flex: '1 1 140px', minWidth: 0 }}>
+      {/* one line in each state, so a late failure of the read does not move the rows below; the reason names the loss limit */}
+      <strong>{unread ? 'State unknown' : !pause ? '\u00a0' : off ? 'Off, paused' : 'Paused'}</strong>
+      {pause && <>
+        <div>{pause.reason}</div>
+        <button type="button" className={off ? 'ghost' : undefined} style={{ marginTop: 4 }} onClick={() => void resume(pause.id)}
+          aria-label={off ? `Clear pause of ${name} paper bot` : `Resume ${name} paper bot`}>{off ? 'Clear pause' : 'Resume'}</button>
+      </>}
+      <div role="status">{result?.ok && (!pause || pause.id === result.id) && <p className="msg ok" style={{ margin: '4px 0 0' }}>{result.text}{result.off && off && !pause && ' The bot is still off.'}</p>}</div>
+      <div role="alert">{result && !result.ok && <p className="msg err" style={{ margin: '4px 0 0' }}>{result.text}</p>}</div>
+    </div>
+  );
+}
+
+type Rows = Record<string, BotEntry | undefined>; // a paused pair without a bot entry has none
+const isOff = (bot?: BotEntry) => !!bot && !bot.enabled;
+type BotControl = (combo: string, name: string, bot?: BotEntry) => ReactNode;
+// bots is undefined until the order of the rows is known.
+function BotTable({ bots, count, above, control, fields, children }: { bots?: [string, BotEntry | undefined][]; count: string; above: ReactNode; control: BotControl; fields: BotControl; children: ReactNode }) {
+  return (
+    <Card title="Paper bots" aside={<span className="muted small">{count}</span>}>
+      {above}
+      {!bots ? <Loading /> : bots.length === 0 ? <div className="empty">No bots configured.</div> : (
+        // globals.css changes the display of these elements, which removes their built-in table roles
+        <div className="scroll"><table className="bot-table" role="table">
+          <thead><tr role="row"><th role="columnheader">Bot</th><th role="columnheader">On</th></tr></thead>
+          <tbody>{bots.map(([combo, b]) => {
+            const [inst, gran] = pairOf(combo).split('|');
+            const more = fields(combo, `${inst} ${gran}`, b);
+            return (
+              <Fragment key={combo}>
+                <tr role="row" className={more ? 'bot-head' : undefined}>
+                  {/* the id stands on the link, because the row has no box of its own on a wide page */}
+                  <td role="cell"><Link id={rowId(pairOf(combo))} href={`/instruments/${slugOf(inst)}?granularity=${encodeURIComponent(gran)}`}>{inst} {gran}</Link>
+                    <div className="bot-links small">
+                      <Link href={decisionsLink(pairOf(combo))} aria-label={`Decisions of ${inst} ${gran}`}>Decisions</Link>
+                      {b?.strategyName && <Link href={`/strategies?name=${encodeURIComponent(b.strategyName)}`} aria-label={`Read and edit the strategy of ${inst} ${gran}`}>Read and edit</Link>}
+                    </div></td>
+                  <td role="cell">{control(combo, `${inst} ${gran}`, b)}</td>
+                </tr>
+                {more && <tr role="row"><td role="cell" colSpan={2}>{more}</td></tr>}
+              </Fragment>
+            );
+          })}</tbody>
+        </table></div>
+      )}
+      {children}
+    </Card>
+  );
+}

@@ -2,32 +2,38 @@
   {
     "name": "desk",
     "title": "Desk",
-    "shows": "System state and a tile or a row for each instrument: live price, last signal, bots, agents and, on a tile, paper positions.",
+    "shows": "System state and a tile or a row for each instrument: live price, last signal, bots, agents and, except in the size List, paper positions. The Desk Split names the second filter Mine and keeps favourites in it.",
     "values": { "Only with a bot or agent": ["on", "off"] },
     "filters": ["Market", "Only with a bot or agent"]
   },
   {
     "name": "instrument",
     "title": "Instrument",
-    "shows": "The chart of one instrument in one timeframe with its signals, paper trades, follow-through watches, news, prediction and agents. The operator starts agent checks here.",
+    "shows": "Chart of one instrument in one timeframe with signals, paper trades, follow-through watches, news, prediction and agents. The operator starts agent checks here.",
     "id": "the instrument with an optional timeframe, as XAG/USD or XAG/USD M5",
     "actions": ["draft_alert_rule", "save_memory", "start_check"]
   },
   {
     "name": "portfolio",
     "title": "Portfolio",
-    "shows": "The equity, the open positions and the closed trades of the paper account, and the advisory positions of the agents, which are not in the paper balance."
+    "shows": "Equity, open positions and closed trades of the paper account, and advisory positions of the agents, which are not in the paper balance."
   },
   {
     "name": "evaluation",
     "title": "Evaluation",
-    "shows": "A scoreboard of the strategies, the agents against the paper bots, and for one pair the baselines, the bot decisions, the bot against the alert filter and the result by market condition.",
+    "shows": "A scoreboard of the strategies, agents against paper bots, and for one pair baselines, bot decisions, bot against alert filter and result by market condition.",
     "filters": ["Instrument and timeframe"]
+  },
+  {
+    "name": "bots",
+    "title": "Bots",
+    "shows": "Paper bots: switch, strategy, allocation, pause and paid decisions. The operator adds a bot here.",
+    "actions": ["switch_bot"]
   },
   {
     "name": "strategies",
     "title": "Strategies",
-    "shows": "All strategies, and the text, the versions, the weekly review and the paper scorecard of the open one. The operator creates a strategy and sharpens its text with the coach here.",
+    "shows": "All strategies, and text, versions, weekly review and paper scorecard of the open one. The operator creates a strategy and sharpens its text with the coach here.",
     "id": "the name of one strategy, or none",
     "values": { "Filter strategies": ["In use", "Unused", "Archived", "All"] },
     "filters": ["Filter strategies"],
@@ -37,7 +43,7 @@
   {
     "name": "runs",
     "title": "Runs",
-    "shows": "The newest agent runs with status, proposal and result, the agents and the pipeline health. The operator starts a research run here.",
+    "shows": "Newest agent runs with status, proposal and result, agents and pipeline health. The operator starts a research run here.",
     "values": { "Only failed or rejected": ["on", "off"] },
     "filters": ["Instrument", "Only failed or rejected"],
     "actions": ["start_check"]
@@ -45,7 +51,7 @@
   {
     "name": "run",
     "title": "Run",
-    "shows": "One agent run with its chart, its steps such as tool calls and model rounds, the agent proposal with its check result, the engine decision, the attempts and the market data at the time.",
+    "shows": "One agent run: chart, steps such as tool calls and model rounds, agent proposal with check result, engine decision, attempts and market data at the time.",
     "id": "the number of the run, as 12"
   },
   {
@@ -56,7 +62,7 @@
   {
     "name": "alerts",
     "title": "Alerts",
-    "shows": "The alert rules, which the operator can edit, mute and delete, the recent alerts with their delivery, and the follow-through watches.",
+    "shows": "Alert rules, which the operator can edit, mute and delete, recent alerts with their delivery, and follow-through watches.",
     "values": {
       "Kind": ["All", "Signals", "Agent proposals", "Paper trades", "Alert rules", "Follow-through watches"],
       "hide filtered-out signals": ["on", "off"]
@@ -72,8 +78,8 @@
   {
     "name": "settings",
     "title": "Settings",
-    "shows": "Tab Bots: the paper bots. Tab Alerts: the signal alerts per market and notifications. Tab Models: the model for the chat, the signal filter and the bots, the prediction model, and the key and the settings for voice. Tab Providers: Alpaca test account, stock, fund and OANDA prices, the OANDA switch and its shown instruments. Tab Filter: the signal filter and news. Tab Theme: design and colours. No page shows or activates the drafts of save_gate_prompt.",
-    "values": { "Tab": ["Bots", "Alerts", "Models", "Providers", "Filter", "Theme"], "Show source footnotes on breaking news": ["on", "off"] },
+    "shows": "Tab Models: models for chat, signal filter, bots and predictions, key and settings for voice. Tab Providers: Alpaca test account, stock, fund and OANDA prices, OANDA switch and shown instruments. Tab Filter: signal filter and news. Tab Alerts: signal alerts and notifications. Tab Theme: design, colours and Desk.",
+    "values": { "Tab": ["Models", "Providers", "Filter", "Alerts", "Theme"], "Show source footnotes on breaking news": ["on", "off"] },
     "filters": ["Tab"],
     "forms": [
       {
@@ -81,6 +87,6 @@
         "fields": ["Fresh flip window", "Impulse volume multiple", "Impulse volume window", "Impulse cooldown", "Show source footnotes on breaking news"]
       }
     ],
-    "actions": ["save_gate_prompt", "switch_bot", "switch_pair_messages"]
+    "actions": ["save_gate_prompt", "switch_pair_messages"]
   }
 ]

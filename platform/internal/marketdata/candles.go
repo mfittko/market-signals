@@ -136,7 +136,7 @@ func finite(fs ...float64) bool {
 // Upsert writes the complete bars to candles and returns the number of rows written. A stored bar with the
 // same time is replaced. A time repeated in the batch keeps its last row, as the Node engine's per-row upsert
 // ends. A non-finite volume is stored as NULL, as the engine's SQLite store binds NaN. The batch is one write
-// transaction, so a failure writes no row of it.
+// transaction, so a failure writes no row of it. A bar of a new source is stored only while its instrument exists.
 func Upsert(ctx context.Context, d *sql.DB, instrument, granularity string, candles []Candle) (int, error) {
 	// The store keeps microseconds, so two times inside one microsecond are the same row.
 	key := func(c Candle) time.Time { return c.Time.UTC().Truncate(time.Microsecond) }
@@ -151,6 +151,12 @@ func Upsert(ctx context.Context, d *sql.DB, instrument, granularity string, cand
 	}
 	n := 0
 	err := db.Write(ctx, d, func(tx *sql.Tx) error {
+		if IsNewSource(instrument) { // a sweep that still runs brings nothing of a removed instrument back
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM instruments WHERE symbol = $1)`, instrument).Scan(&exists); err != nil || !exists {
+				return err
+			}
+		}
 		stmt, err := tx.PrepareContext(ctx, `INSERT INTO candles (instrument, granularity, time, open, high, low, close, volume)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			ON CONFLICT (instrument, granularity, time) DO UPDATE SET

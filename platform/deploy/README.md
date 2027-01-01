@@ -1,7 +1,8 @@
 # Run a copy in containers
 
 One image holds the api, the worker, the console and the backup. The container argument selects the process: `api`,
-`worker`, `console`, `backup` or `restore <backup folder>`. You can run a copy with Docker or
+`worker`, `console`, `backup` or `restore <backup folder>`. `recovery-code <login name>` is a command that you run in a
+container ([Create a recovery code](#create-a-recovery-code)). You can run a copy with Docker or
 [in a cluster](#run-a-copy-in-a-cluster).
 
 ## Get the image
@@ -64,7 +65,9 @@ docker run -d --name ms-backup --network none --restart on-failure -e TZ=Europe/
   -v ms-backup:/backup market-signals:local backup
 ```
 
-Open `http://127.0.0.1:3100` and log in. [Start a new copy](../README.md#start-a-new-copy) lists what to set next.
+[Create a recovery code](#create-a-recovery-code). Then open `http://127.0.0.1:3100`, log in with this code and
+[set up the authenticator](../README.md#set-up-the-authenticator). Until then, every login is refused.
+[Start a new copy](../README.md#start-a-new-copy) lists what to set next.
 
 - `MS_LOGIN` is required. Without it the api ends with an error, because it listens on every address of the container.
 - `MS_ALLOWED_ORIGINS` is the host and port in the address bar of the browser. With another value the api refuses the
@@ -77,6 +80,49 @@ Open `http://127.0.0.1:3100` and log in. [Start a new copy](../README.md#start-a
   effect. The console got its commit in the build.
 - The worker and the console use the network of the api container. After a restart of the api container, restart them as
   well: `docker restart ms-worker ms-console`. When you create the api container again, create them again as well.
+
+## Create a recovery code
+
+The command prints a recovery code for the [setup of an authenticator](../README.md#set-up-the-authenticator). It also
+removes the present authenticator and ends all sessions. `<name>` is the login name in `MS_LOGIN`. With Docker:
+
+```sh
+docker exec ms-api /app/platform/deploy/entry.sh recovery-code <name>
+```
+
+In a cluster:
+
+```sh
+kubectl -n <space> exec deployment/market-signals -c api -- /app/platform/deploy/entry.sh recovery-code <name>
+```
+
+Run it in these cases:
+
+- for a new copy, after its first start
+- after the first update to a version that asks for a code. The bots, the alerts and the routes with a token work without
+  the setup.
+- after each restore of a backup from before the last setup or the last run of this command, and before the api starts.
+  Without the command, the old phone, its cookies of the last 30 days and the old recovery code work again. The api cannot
+  see that its database is older.
+- after a restore of a database without an authenticator. The copy stays closed until you run the command.
+- for a stolen phone, and for a lost phone without a recovery code. For a stolen phone, restart the api afterwards, because
+  an open voice session continues until then.
+
+While the api is stopped, run the command in a container that only sleeps. In a cluster, use the pod in step 5 of
+[Restore a copy in a cluster](#restore-a-copy-in-a-cluster). With Docker:
+
+```sh
+docker run -d --name ms-recovery --network none -v ms-db:/app/platform/.dev --entrypoint sleep market-signals:local 900
+docker exec ms-recovery /app/platform/deploy/entry.sh recovery-code <name>
+docker rm -f ms-recovery
+```
+
+- Never use the command as the argument of a container or in the `args` of a pod, because the log would then hold the code.
+- The command refuses a missing database, a database of an older version and another name than the one in `MS_LOGIN`. Start
+  this version once, or use the right name. When `MS_LOGIN` is not set in the container, the command cannot check the name
+  and prints it on the error output. Compare it with the name in your secret.
+- During a restore, and after one that did not finish, the command refuses. Run the restore again until it prints
+  `restored.`.
 
 ## Back up
 
@@ -99,7 +145,7 @@ These rules apply to the backup:
 - Give the api and the backup the same `TZ`. The name of a folder is a local time, and the api calculates the age from
   it.
 - The health answer shows the age of the newest copy in `backup.ageSeconds`. The value is null while there is no copy.
-- A copy holds the provider keys as plain text.
+- A copy holds the provider keys and the key of the authenticator as plain text.
 - A backup that is killed leaves a folder without the file `.ms-backup`. A restore refuses this folder, and nothing
   removes it. Remove it by hand.
 - Volumes on the same disk are lost together. Copy the backups to another place as well.
@@ -118,6 +164,8 @@ docker start ms-api
 docker restart ms-worker ms-console
 ```
 
+- When the backup is from before the last setup of the authenticator or the last run of the command `recovery-code`,
+  [create a recovery code](#create-a-recovery-code) after the restore and before `docker start ms-api`.
 - The restore refuses while an api runs, while the backup makes a copy or while another restore runs. It also refuses a
   folder without the file `.ms-backup`. A refused restore does not change the database.
 - The restore needs write access to the volume of the backups, because SQLite creates temporary files beside the copy
@@ -185,17 +233,18 @@ You need `kubectl`, `git`, a cluster with an amd64 node and block storage for th
 kubectl -n <space> port-forward service/market-signals 3100:3000
 ```
 
-Open `http://127.0.0.1:3100` and log in. [Start a new copy](../README.md#start-a-new-copy) lists what to set next. Bots
-and Pushover messages stay off until you switch them on. The alert filter makes paid calls for the watched pairs as soon
-as a model provider is set. The port forward ends with the pod, so start it again after an update.
+In a new copy, first [create a recovery code](#create-a-recovery-code) for the setup of the authenticator. Open
+`http://127.0.0.1:3100` and log in. [Start a new copy](../README.md#start-a-new-copy) lists what to set next. Bots and
+Pushover messages stay off until you switch them on. The alert filter makes paid calls for the watched pairs as soon as a
+model provider is set. The port forward ends with the pod, so start it again after an update.
 
 This repository has no ingress file. An ingress must provide:
 
-- HTTPS and an own host name for each copy, which is also in `MS_ALLOWED_ORIGINS`. It must pass this host name on in the
-  `Host` header.
+- HTTPS and an own host name for each copy, which is also in `MS_ALLOWED_ORIGINS`. It must redirect HTTP to HTTPS and
+  pass this host name on in the `Host` header.
 - request bodies of 26 MiB and answers that take 180 seconds
 - an event stream without buffering
-- a limit for login attempts, because the api has none
+- a limit for the number of requests. The api limits wrong codes, but it does not limit wrong passwords.
 
 ### Update a copy
 
@@ -213,9 +262,15 @@ This repository has no ingress file. An ingress must provide:
    kubectl -n <space> rollout status deployment/market-signals
    ```
 
+4. When the old version did not ask for a code at the login, [create a recovery code](#create-a-recovery-code) and set up
+   the authenticator.
+
 ### Go back to an older version
 
-An older api starts on the database of a newer one without a warning, but it does not know the newer tables and columns.
+When the older version does not ask for a code at the login, close the entry to the console first, for example the ingress.
+That version opens with the name and the password alone, also when an authenticator is set up.
+
+An older api starts on the database of a newer one and logs a warning, but it does not know the newer tables and columns.
 List the migrations between the two versions in a clone of this repository:
 
 ```sh
@@ -270,7 +325,26 @@ The rules of [Restore](#restore) apply here as well.
    kubectl -n <space> delete pod market-signals-restore
    ```
 
-5. Start the copy. This command sets the number of pods back to one. To go back to an older version, set the old commit
+5. Skip this step when you go back to a version that does not ask for a code at the login. That version opens with the
+   name and the password alone, so keep the entry to the console closed.
+
+   When the backup is from before the last setup of the authenticator or the last run of the command `recovery-code`,
+   create a recovery code now, before the api starts. The [reason](#create-a-recovery-code) is that the old phone, its
+   cookies and the old recovery code would work again. Replace the line `args` in `restore.yaml` with
+   `command: [sleep, "900"]` for one run of these commands. Do not write the command for the recovery code into this file,
+   because the log of the pod would then hold the code.
+
+   ```sh
+   kubectl -n <space> create -f <folder>/restore.yaml
+   kubectl -n <space> wait --for=condition=Ready pod/market-signals-restore --timeout=300s
+   kubectl -n <space> exec market-signals-restore -- /app/platform/deploy/entry.sh recovery-code <name>
+   kubectl -n <space> delete pod market-signals-restore
+   ```
+
+   The expected result is one line with 16 characters and one line with the login name, which must be the name in
+   `MS_LOGIN`. A database of an older version has no place for the code, and the command says so. Then do step 6 first and
+   run the command in the container `api`. A version that asks for a code refuses every login until then.
+6. Start the copy. This command sets the number of pods back to one. To go back to an older version, set the old commit
    for `ref` and `newTag` first.
 
    ```sh
@@ -315,7 +389,7 @@ system.
 - After the loss of a node, the copy waits until the cluster frees the volume. This can need a manual step.
 - An update stops the copy for a short time. When the new api does not start, the copy stays offline.
 - A backup volume on the same disk does not survive the loss of the disk.
-- The backups hold the provider keys as plain text for seven days.
+- The backups hold the provider keys and the key of the authenticator as plain text for seven days.
 - Each start of the pod makes one more backup, which also stays for seven days. Set the sizes of the volumes in
   `kustomization.yaml` with a patch when 5 GiB for the database or 20 GiB for the backups do not fit. Do this before you
   create the copy. Later, a volume can only grow, and only when its storage class has `allowVolumeExpansion: true`.
@@ -323,6 +397,6 @@ system.
   `rollout status` does not end or ends with an error. Read the reason with
   `kubectl -n <space> logs deployment/market-signals -c backup`.
 - Other pods of the cluster can reach the api at the address of the pod. The api asks them for the login, or for the
-  token on the routes of the worker, the engine events and the operator. It refuses them the model settings with the key.
+  token on the routes of the engine events and the operator. It refuses them each route of the worker.
 - The pod has no limits for memory and CPU.
 - Nothing sends a message when a backup fails or when a copy is offline.

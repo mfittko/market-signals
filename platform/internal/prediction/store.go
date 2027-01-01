@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 var (
 	ErrPair  = errors.New("instrument and supported granularity are required")
 	ErrStore = errors.New("prediction store unavailable")
+	errPanic = errors.New("prediction failed")
 )
 
 // matchesConsent checks that prediction is enabled for the same credential.
@@ -58,13 +61,20 @@ func (s *Service) share(ctx context.Context, pair string, run func(context.Conte
 		s.inflight[pair] = f
 		go func() {
 			defer cancel()
+			defer func() {
+				// No caller can recover a panic of this goroutine, so it would end the api.
+				if p := recover(); p != nil {
+					f.err = errPanic
+					slog.Error("prediction panic", "error", p, "stack", string(debug.Stack()))
+				}
+				s.mu.Lock()
+				if s.inflight[pair] == f {
+					delete(s.inflight, pair)
+				}
+				close(f.done)
+				s.mu.Unlock()
+			}()
 			f.run, f.err = run(shared)
-			s.mu.Lock()
-			if s.inflight[pair] == f {
-				delete(s.inflight, pair)
-			}
-			close(f.done)
-			s.mu.Unlock()
 		}()
 	}
 	f.waiters++

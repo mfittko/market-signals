@@ -74,17 +74,17 @@ export function CardFrame({ id, threadId, name, title, button, expiresAt, reread
   );
 }
 
-const inSettings = (tab: 'bots' | 'alerts') => ({ unknown: <>Check the {inNewTab(`/settings#${tab}`, 'Settings page')}.</>, reread: () => void loadSettings() });
+const inSettings = (href: string, page: string) => ({ unknown: <>Check the {inNewTab(href, page)}.</>, reread: () => void loadSettings() });
 const strategyPage = (name: string) => pageAddress('strategies', name) ?? '/strategies'; // an imported name can have another form
 
 // next is the new value of the card, "on" or "off" for a switch
 const ACTIONS: Record<Action['action'], (next: string, object: string) => Pick<Frame, 'name' | 'title' | 'button' | 'done' | 'unknown' | 'reread'> & { link?: ReactNode }> = {
   delete_alert_rule: () => ({ name: 'Delete an alert rule', title: 'Delete this alert rule?', button: 'Delete rule', done: () => 'The rule is deleted.', unknown: <>Check the {alertsPage}.</> }),
   save_memory: () => ({ name: 'Save a memory', title: 'Memory, not saved', button: 'Save memory', done: () => 'The memory is saved.', unknown: 'No page lists the memories. Ask the copilot which memories it has.' }),
-  switch_bot: (next) => ({ name: `Switch a bot ${next}`, title: `Switch this bot ${next}?`, button: `Switch ${next}`, done: () => `The bot is ${next}.`, ...inSettings('bots') }),
+  switch_bot: (next) => ({ name: `Switch a bot ${next}`, title: `Switch this bot ${next}?`, button: `Switch ${next}`, done: () => `The bot is ${next}.`, ...inSettings('/bots', 'Bots page') }),
   switch_pair_messages: (next) => ({
     name: `Switch flip and impulse messages ${next}`, title: `Switch the flip and impulse messages of this pair ${next}?`, button: `Switch ${next}`,
-    done: () => `The flip and impulse messages are ${next}.`, ...inSettings('alerts'),
+    done: () => `The flip and impulse messages are ${next}.`, ...inSettings('/settings#alerts', 'Settings page'),
   }),
   activate_strategy: (next, name) => ({
     name: 'Activate a strategy version', title: 'Activate this version?', button: 'Activate', done: () => `${next} is the active version now.`,

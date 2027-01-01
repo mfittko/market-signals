@@ -10,7 +10,8 @@ COMMIT="$(git -C "$(dirname "$0")" rev-parse HEAD)"
 run="ms758-check-$$-$RANDOM"
 names=(no-login empty-login news no-db empty-db no-folder api api-2 api-3 api-4 api-5 api-6 api-7 api-8 api-new worker console
   backup backup-2 backup-3 backup-4 backup-killed touch
-  restore-new restore-busy restore-unmarked restore-unmarked-2 restore-again restore-killed restore-killed-2 restore-last)
+  restore-new restore-busy restore-unmarked restore-unmarked-2 restore-again restore-killed restore-killed-2 restore-last
+  recovery recovery-no-db recovery-busy recovery-killed recovery-new-busy recovery-new-failed)
 api=http://127.0.0.1:8080 console=http://127.0.0.1:3000
 
 password="check-only-password-$RANDOM"
@@ -45,6 +46,7 @@ start_api() {
   start "$1" --network none -v "$run-${2:-db}:/app/platform/.dev" -v "$run-backup:/backup:ro" \
     -e MS_PULLBACK_START -e MS_LOGIN -e MS_WORKER_TOKEN -e MS_INGEST_TOKEN -e MS_OPERATOR_TOKEN "$image" api
 }
+start_recovery() { start "$1" --network none -v "$run-db:/app/platform/.dev" "$image" recovery-code check; }
 start_backup() { start "$1" --network none -v "$run-db:/app/platform/.dev" -v "$run-backup:/backup" "$image" backup; }
 # start_restore <container> <backup folder> [volume of the database]: SQLite needs write access to check the copy
 start_restore() {
@@ -86,6 +88,27 @@ http() {
 expect() {
   jq -e "$2" <<<"$3" >/dev/null || die "$1: $(head -c 600 <<<"$3")"
   echo "ok   $1"
+}
+
+# set_up <container> <url> <recovery code>: sets up an authenticator and keeps the cookie of this login in COOKIE
+set_up() {
+  local body answer first
+  [[ "$3" =~ ^[A-Z2-7]{16}$ ]] || die "the command printed no recovery code for $1"
+  body="{\"user\":\"check\",\"password\":\"$password\",\"code\":\"$3\"}"
+  answer="$(http "$1" POST "$2/api/v1/session" "$body")"
+  expect "the recovery code opens the setup: $1" '.status == 200 and .cookie == null and .body.setup.secret != null' "$answer"
+  first="$(docker exec "$run-$1" node -e '
+    const bits = [...process.argv[1]].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
+    const step = Buffer.alloc(8);
+    step.writeBigInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+    const key = Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)));
+    const mac = require("crypto").createHmac("sha1", key).update(step).digest();
+    console.log(String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1e6).padStart(6, "0"));' \
+    "$(jq -r .body.setup.secret <<<"$answer")")"
+  answer="$(http "$1" POST "$2/api/v1/session" "$(jq -c --arg code "$first" '.newCode = $code' <<<"$body")")"
+  expect "the first code completes the setup: $1" '.status == 200 and .cookie != null' "$answer"
+  COOKIE="$(jq -r .cookie <<<"$answer")"
+  export COOKIE
 }
 
 answers() { http "$1" GET "$2" 2>/dev/null | jq -e '.status == 200' >/dev/null; }
@@ -154,6 +177,12 @@ stop() {
 
 # These containers share no volume with the copy, so they run beside it.
 start no-db --network none "$image" backup
+start recovery-no-db --network none "$image" recovery-code check
+# a restore to an empty volume: first while it checks the backup, then after its copy failed
+start recovery-new-busy --network none --entrypoint sh "$image" -c 'cd /app/platform/.dev && echo before >ms.db.restore &&
+  exec 8<ms.db.restore && flock -n 8 && exec /app/platform/deploy/entry.sh recovery-code check'
+start recovery-new-failed --network none --entrypoint sh "$image" -c 'cd /app/platform/.dev && echo before >ms.db.restore &&
+  : >ms.db && exec /app/platform/deploy/entry.sh recovery-code check'
 start empty-db --network none --entrypoint sh "$image" -c \
   ': >/app/platform/.dev/ms.db && exec /app/platform/deploy/entry.sh backup'
 start no-login --network none -e MS_WORKER_TOKEN -e MS_INGEST_TOKEN "$image" api
@@ -169,10 +198,10 @@ start console --network "container:$run-api" "$image" console
 # 127.0.0.2 answers only when the console listens on every address, which a service needs
 within 60 "the console did not answer" answers console http://127.0.0.2:3000/
 
-login="$(http console POST "$console/api/v1/session" "{\"user\":\"check\",\"password\":\"$password\"}")"
-expect "the login through the console works" '.status == 200 and .cookie != null' "$login"
-COOKIE="$(jq -r .cookie <<<"$login")"
-export COOKIE
+expect "the name and the password alone open nothing" '.status == 401 and .cookie == null and .body.code == "login_failed"' \
+  "$(http console POST "$console/api/v1/session" "{\"user\":\"check\",\"password\":\"$password\"}")"
+docker logs "$run-api" 2>&1 | grep -F "entry.sh recovery-code check" >/dev/null || die "the log of the api does not name the command"
+set_up console "$console" "$(docker exec "$run-api" /app/platform/deploy/entry.sh recovery-code check)"
 expect "the copy has its instruments" '.status == 200 and (.body.instruments | length) > 0' \
   "$(http console GET "$console/api/v1/desk")"
 expect "the copy has its paper account" '.status == 200 and .body.portfolio != null' \
@@ -190,6 +219,8 @@ expect "the worker reads its model settings" '.status == 200 and .body.configure
 for path in runtime %72untime; do # the encoded form passes the console, so the api must refuse it
   expect "the console does not serve /$path/llm-config" '.status == 404' \
     "$(TOKEN="$MS_WORKER_TOKEN" http console GET "$console/api/v1/$path/llm-config")"
+  expect "the console does not serve /$path/claim" '.status == 404' \
+    "$(TOKEN="$MS_WORKER_TOKEN" http console POST "$console/api/v1/$path/claim" '{"workerId":"check","runtimes":["mock"]}')"
 done
 
 expect "health knows no backup yet" '.body.backup.configured and .body.backup.ageSeconds == null' \
@@ -211,6 +242,12 @@ for name in no-db empty-db; do
   [ -z "$(docker diff "$run-$name" | grep -F /backup/ || true)" ] || die "$name left a backup folder"
   echo "ok   the backup counts no copy without a database: $name"
 done
+ended recovery-no-db 1 "start this version once, then create the recovery code again"
+[ -z "$(docker diff "$run-recovery-no-db" | grep -F ms.db || true)" ] || die "the refused command created a file"
+echo "ok   the recovery code needs a database and creates none"
+ended recovery-new-busy 1 "a restore of this database is running"
+ended recovery-new-failed 1 "run restore <folder> again"
+echo "ok   the recovery code names the restore also on a new volume"
 
 for name in no-login empty-login; do
   ended "$name" 1 "set MS_LOGIN=<name>:<password>"
@@ -242,6 +279,9 @@ expect "a new api finds the paper account after a crash" '.status == 200 and .bo
 finds_files "a new api container finds the notes and the journal" api-3 5
 
 ended restore-new 0 "restored."
+start recovery --network none -v "$run-db-new:/app/platform/.dev" --entrypoint sleep "$image" 900
+code_new="$(docker exec "$run-recovery" /app/platform/deploy/entry.sh recovery-code check)" ||
+  die "the command does not work without an api"
 MS_PULLBACK_START=2026-01-01T00:00:00Z start_api api-new db-new
 
 before="$(http api-3 GET "$api/api/v1/settings")"
@@ -281,13 +321,15 @@ start_paused restore-killed cp 'case "$3" in */.dev/ms.db) head -c 4096 "$2" >"$
   exec /bin/cp "$@"' restore "$folder"
 start_api api-5
 start_backup backup-3
-for name in api-5 backup-3; do ended "$name" 1 "a restore of this database is running"; done
-echo "ok   no api and no backup starts during a restore"
+start_recovery recovery-busy
+for name in api-5 backup-3 recovery-busy; do ended "$name" 1 "a restore of this database is running"; done
+echo "ok   no api, no backup and no recovery code starts during a restore"
 docker kill "$run-restore-killed" >/dev/null
 start_api api-6
 start_backup backup-4
-for name in api-6 backup-4; do ended "$name" 1 "run restore <folder> again"; done
-echo "ok   no api and no backup starts after a killed restore"
+start_recovery recovery-killed
+for name in api-6 backup-4 recovery-killed; do ended "$name" 1 "run restore <folder> again"; done
+echo "ok   no api, no backup and no recovery code starts after a killed restore"
 start_restore restore-unmarked-2 "$unmarked"
 ended restore-unmarked-2 1 "containing .ms-backup and ms.db"
 start_api api-7
@@ -316,6 +358,8 @@ grep -qx 8 <<<"$old" || die "the database from before the restore is not kept: $
 echo "ok   the database from before the restore is kept, with the last change before the crash"
 
 within 60 "the api did not start on the new volume" answers api-new "$api/api/v1/health"
+expect "the session of the backup is over after the command" '.status == 401' "$(http api-new GET "$api/api/v1/settings")"
+set_up api-new "$api" "$code_new"
 finds_cap "a restore to an empty volume brings back the setting" api-new 5
 finds_files "a restore to an empty volume brings back the notes and the journal" api-new 5
 docker logs "$run-api-new" 2>&1 | grep -F 'msg="pullback journal on" journal=/app/platform/.dev/data/pb1.jsonl' >/dev/null ||

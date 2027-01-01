@@ -141,8 +141,8 @@ spec:
     requests:
       storage: 20Gi
 ---
-# The api has no service. Its routes for the model settings with the key and for the spend of the worker answer only over
-# the loopback address of the pod. Its other token routes answer every pod that sends the token.
+# The api has no service. Its routes for the worker answer only over the loopback address of the pod. Its routes for the
+# operator and the engine events answer every pod that sends the token.
 apiVersion: v1
 kind: Service
 metadata:
