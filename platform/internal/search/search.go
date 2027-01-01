@@ -6,6 +6,7 @@ import (
 	"cmp"
 	_ "embed"
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -79,24 +80,57 @@ var builtIn = func() (out map[string]Metadata) {
 // BuiltIn returns the metadata that the program brings along. It is empty for an unknown instrument.
 func BuiltIn(symbol, ticker string) Metadata { return builtIn[cmp.Or(ticker, symbol)] }
 
+// Index holds items whose words are ready to search. A long list that stays needs this work only once.
+type Index []row
+
+type row struct {
+	Item
+	length int
+	fields []field
+}
+
+func NewIndex(items []Item) Index {
+	out := make(Index, len(items))
+	for i, it := range items {
+		name := it.plainName()
+		out[i] = row{it, utf8.RuneCountInString(name), it.fields(name)}
+	}
+	return out
+}
+
+// Find is Index.Find for a list that is searched once.
+func Find(items []Item, text string) []Item { return NewIndex(items).Find(text) }
+
 // Find returns the items that match each word of the text, the best match first.
-func Find(items []Item, text string) []Item {
+func (x Index) Find(text string) []Item { return x.find(text, false) }
+
+// FindNames is Find, but a ticker that starts with the whole text comes first, and then a company whose name starts with it.
+func (x Index) FindNames(text string) []Item { return x.find(text, true) }
+
+func (x Index) find(text string, startsFirst bool) []Item {
 	type hit struct {
 		Item
-		score, length int
+		start, score, length int
 	}
-	typed := split(text, withUmlauts)
+	typed := split(withoutShareKind(text), withUmlauts)
 	if len(typed) == 0 {
 		return nil
 	}
+	whole := strings.Join(typed, "")
 	hits := []hit{}
-	for _, it := range items {
-		name := it.plainName()
-		if score := score(it.fields(name), typed); score > 0 {
-			hits = append(hits, hit{it, score, utf8.RuneCountInString(name)})
+	for _, r := range x {
+		if score := score(r.fields, typed); score > 0 {
+			start := 0
+			if startsFirst {
+				start = r.start(whole)
+			}
+			hits = append(hits, hit{r.Item, start, score, r.length})
 		}
 	}
 	slices.SortFunc(hits, func(a, b hit) int {
+		if a.start != b.start {
+			return cmp.Compare(b.start, a.start)
+		}
 		if a.score == b.score && a.Fund != b.Fund {
 			if a.Fund {
 				return 1
@@ -112,38 +146,71 @@ func Find(items []Item, text string) []Item {
 	return out
 }
 
-// plainName leaves out the addition of a stored name, for example " (AAPL, Alpaca, one exchange)".
-func (it Item) plainName() string {
-	if it.Ticker != "" && strings.HasSuffix(it.Name, ")") {
-		if i := strings.LastIndex(it.Name, " ("+it.Ticker+", "); i >= 0 {
-			return it.Name[:i]
+// start is the weight of the ticker or the company name that starts with the whole typed text, or 0. A fund name has a lower
+// weight and does not count.
+func (r row) start(whole string) (best int) {
+	for _, f := range r.fields {
+		if f.weight >= weightName && slices.ContainsFunc(f.forms, func(words []string) bool { return strings.HasPrefix(strings.Join(words, ""), whole) }) {
+			best = max(best, f.weight)
 		}
 	}
-	return it.Name
+	return best
+}
+
+// shareKind is the kind of the share at the end of a name, for example " Class A Common Stock". In the middle of a name these
+// words can belong to the company. The Desk has the same pattern in web/lib/instrument-search.ts.
+var shareKind = regexp.MustCompile(`(?i)([ ,-]+((common|preferred|capital) stock|(common|ordinary|american depositary) shares?( of beneficial interest|, each representing .*)?|(class|series) [a-z]))+$`)
+
+// plainName leaves out the addition of a stored name, for example " (AAPL, Alpaca, one exchange)", and the kind of the share.
+func (it Item) plainName() string {
+	name := it.Name
+	if it.Ticker != "" && strings.HasSuffix(name, ")") {
+		if i := strings.LastIndex(name, " ("+it.Ticker+", "); i >= 0 {
+			name = name[:i]
+		}
+	}
+	return withoutShareKind(name)
+}
+
+// withoutShareKind cuts a name and a typed text in the same way, so that the full name finds its instrument.
+func withoutShareKind(text string) string {
+	if i := shareKind.FindStringIndex(text); i != nil && i[0] > 0 {
+		return text[:i[0]]
+	}
+	return text
 }
 
 type field struct {
 	weight int
-	text   string
-	joined bool // the typed word can also begin the whole text without its spaces and signs
+	joined bool       // the typed word can also begin the whole text without its spaces and signs
+	forms  [][]string // the words of the text, and a second form of them for a text with umlauts
 }
 
-func (it Item) fields(name string) []field {
-	code, after, _ := strings.Cut(it.Symbol, "/")
-	out := []field{{weightCode, it.Symbol, true}, {weightCode, code, true}, {weightPlace, after, false}}
+func (it Item) fields(name string) (out []field) {
+	add := func(weight int, joined bool, texts ...string) {
+		for _, text := range texts {
+			if text == "" {
+				continue
+			}
+			forms := [][]string{split(text, withUmlauts)}
+			if strings.ContainsAny(text, "äöüÄÖÜ\u0308") {
+				forms = append(forms, split(text, withoutUmlauts))
+			}
+			out = append(out, field{weight, joined, forms})
+		}
+	}
 	if it.Ticker != "" {
-		out = []field{{weightCode, it.Ticker, true}}
+		add(weightCode, true, it.Ticker)
+	} else {
+		code, after, _ := strings.Cut(it.Symbol, "/")
+		add(weightCode, true, it.Symbol, code)
+		add(weightPlace, false, after)
 	}
 	weight := weightName
 	if it.Fund {
 		weight = weightAlias
 	}
-	out = append(out, field{weight, name, true})
-	add := func(weight int, joined bool, texts ...string) {
-		for _, text := range texts {
-			out = append(out, field{weight, text, joined})
-		}
-	}
+	add(weight, true, name)
 	add(weightAlias, true, it.Aliases...)
 	add(weightProduct, false, it.Products...)
 	add(weightPlace, false, it.Market, it.Group, it.Sector, it.Country)
@@ -158,11 +225,7 @@ func (it Item) fields(name string) []field {
 func score(fields []field, typed []string) (sum int) {
 	best := make([]int, len(typed))
 	for _, f := range fields {
-		forms := [][]string{split(f.text, withUmlauts)}
-		if strings.ContainsAny(f.text, "äöüÄÖÜ\u0308") {
-			forms = append(forms, split(f.text, withoutUmlauts))
-		}
-		for _, words := range forms {
+		for _, words := range f.forms {
 			for i, word := range typed {
 				best[i] = max(best[i], f.match(words, word))
 			}

@@ -1,4 +1,5 @@
-# One image for the api, the worker, the console and the backup. The container argument selects the process, see entry.sh.
+# One image for the api, the worker, the console, the backup and the heartbeat. The container argument selects the process,
+# see entry.sh.
 # Build from a normal clone, because the build restores the committed files from the .git folder:
 #   docker build -f platform/deploy/Dockerfile -t <image> .
 
@@ -8,7 +9,7 @@ COPY .git .git
 # /app gets the committed files that the processes and backup.sh read at run time, and the license of the price list in the api
 RUN git reset --hard && mkdir /app && cp -r --parents config skills \
   docs/research/experiments/pullback/spec.json platform/go.mod platform/scripts platform/deploy/entry.sh \
-  platform/internal/spend/LICENSE.litellm /app/
+  platform/deploy/heartbeat.mjs platform/internal/spend/LICENSE.litellm /app/
 
 FROM source AS go
 WORKDIR /src/platform

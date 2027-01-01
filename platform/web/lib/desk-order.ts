@@ -1,4 +1,5 @@
 import { noSignals, type DeskRow } from './api.ts';
+import { withoutShareKind } from './instrument-search.ts';
 
 // The categories, the sections, the short names and the search of the Desk with the look "split".
 type Named = Pick<DeskRow, 'symbol' | 'name'>;
@@ -74,7 +75,7 @@ export function sectionsOf(list: Ranked[], lone = 0) {
 // The items that hold each word of the lower-case text. A ticker that starts with it comes first, then such a name.
 export function findItems<T extends { row: Named & Placed }>(list: T[], text: string) {
   const score = ({ row }: T) => { const { lead, ticker } = shortName(row); return [lead, ticker].findLastIndex((s) => s.toLowerCase().startsWith(text)); };
-  return list.filter(({ row: r }) => text.split(/\s+/).every((word) => `${r.name} ${r.symbol} ${labelOf(r.market)} ${groupOf(r) ?? ''}`.toLowerCase().includes(word)))
+  return list.filter(({ row: r }) => text.split(/\s+/).every((word) => `${withoutShareKind(r.name)} ${r.symbol} ${labelOf(r.market)} ${groupOf(r) ?? ''}`.toLowerCase().includes(word)))
     .sort((a, b) => score(b) - score(a));
 }
 

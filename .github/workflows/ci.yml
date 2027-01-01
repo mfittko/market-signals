@@ -117,13 +117,15 @@ jobs:
               need("one replica"; $deploy.replicas == 1),
               need("no overlap at an update"; $deploy.strategy == {type: "Recreate"}),
               need("each process once"; $pod.initContainers == null and
-                ([$pod.containers[].args] | sort) == [["api"], ["backup"], ["console"], ["worker"]]),
+                ([$pod.containers[].args] | sort) == [["api"], ["backup"], ["console"], ["heartbeat"], ["worker"]]),
               need("only port 3000 of the console"; $service ==
                 {ports: [{port: 3000}], publishNotReadyAddresses: true, selector: {app: "market-signals"}} and
                 $deploy.template.metadata.labels == $service.selector),
               need("the secrets of each container"; ($c | map_values(secrets)) == {
                 api: ["MS_INGEST_TOKEN", "MS_LOGIN", "MS_OPERATOR_TOKEN", "MS_WORKER_TOKEN"],
-                worker: ["MS_WORKER_TOKEN"], console: [], backup: []}),
+                worker: ["MS_WORKER_TOKEN"], console: [], backup: [], heartbeat: ["MS_HEARTBEAT_URL"]}),
+              need("no volume of the heartbeat"; $c.heartbeat.args == ["heartbeat"] and
+                $c.heartbeat.volumeMounts == null),
               need("no value in the files"; all($pod.containers[], $r.containers[];
                 .envFrom == null and all(.env[]?; .value == null)) and
                 all($pod.volumes[], $r.volumes[]; keys == ["name", "persistentVolumeClaim"])),

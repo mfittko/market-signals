@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { api, slugOf, type ApiError } from '@/lib/api';
 import { loadSettings } from '@/lib/settings';
@@ -9,6 +9,7 @@ import { Card, ConfirmDialog } from '@/components/ui';
 type Market = { symbol: string; name: string; ticker: string; closing?: number[] }; // closing: where a removal closes each open position
 type Source = { id: string; state: 'ok' | 'fault' | 'off'; reason: string | null; instruments: Market[] };
 type Asset = { ticker: string; name: string; exchange: string };
+type Names = { state: 'loading' | 'ready' | 'failed'; matches: Asset[]; loadedAt?: string; refusal?: string };
 const RETRY_MS = 30_000; // the api asks Alpaca again one minute after a fault
 const LIMIT_MS = 15_000; // the api waits up to 10 s for Alpaca
 const FIRST_FUNDS = ['SPY', 'QQQ', 'GLD', 'USO'];
@@ -31,6 +32,39 @@ const closes = (prices: number[] = []) => {
 const refusalOf = (e: unknown) => {
   const { status, code, message } = e as ApiError;
   return status && (status < 500 || code) ? message : '';
+};
+
+// The matches of the text in the field, or undefined below 2 characters. Only the newest text counts. While the api loads its
+// list, the card asks again, but not from a hidden tab.
+function useNames(query: string, field: RefObject<HTMLInputElement | null>) {
+  const [names, setNames] = useState<Names>();
+  const asks = [...query].length > 1;
+  useEffect(() => {
+    if (!asks) return setNames(undefined);
+    let over = false, timer: ReturnType<typeof setTimeout>;
+    const ask = async () => {
+      if (field.current?.checkVisibility()) {
+        const answer = await api<Names>(`/sources/alpaca/names?q=${encodeURIComponent(query)}`, { signal: AbortSignal.timeout(LIMIT_MS) })
+          .then((a) => { if (!Array.isArray(a.matches)) throw new Error('the answer holds no list'); return a; })
+          .catch((e): Names => ({ state: 'failed', matches: [], refusal: refusalOf(e) }));
+        if (over) return;
+        setNames(answer);
+        if (answer.state !== 'loading') return;
+      }
+      timer = setTimeout(ask, 1000);
+    };
+    timer = setTimeout(ask, 200);
+    return () => { over = true; clearTimeout(timer); };
+  }, [query, asks, field]);
+  return asks ? names : undefined;
+}
+
+const namesText = ({ state, matches, loadedAt, refusal }: Names) => {
+  if (state === 'loading') return 'Loading the list of names…';
+  if (state === 'failed') return refusal || 'Names cannot be searched right now. An exact ticker still works.';
+  const old = loadedAt && Date.now() - Date.parse(loadedAt) > 2 * 86_400_000;
+  return [!matches.length && 'No name matches. An exact ticker still works.',
+    old && `Names from ${new Date(loadedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}.`].filter(Boolean).join(' ');
 };
 
 // Writes a market into the favourites that the Desk keeps in this browser, or takes it out. False when the browser refuses.
@@ -61,6 +95,8 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
   const [note, setNote] = useState<{ ok: boolean; text: string }>();
   const [asset, setAsset] = useState<Asset>(); // what the dialog shows
   const [leaving, setLeaving] = useState<Market>(); // the market that the other dialog removes
+  const [text, setText] = useState(''); // of the field
+  const [query, setQuery] = useState(''); // the text whose names are searched: none after the choice of a match
   const reads = useRef(0); // only the newest read counts
   const line = useRef<HTMLParagraphElement>(null); // the state, which takes the focus when a control goes away
   const field = useRef<HTMLInputElement>(null);
@@ -104,21 +140,27 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
   };
 
   const post = (body: object) => api<{ asset?: Asset; instruments?: Market[] }>('/sources/alpaca/instruments', { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(LIMIT_MS) });
-  const find = async (e: FormEvent) => {
-    e.preventDefault();
+  const find = async (ticker: string) => {
     if (busy) return;
     setBusy('find'); setNote(undefined);
     let found: Asset | undefined;
     try {
-      found = (await post({ ticker: field.current?.value })).asset;
+      found = (await post({ ticker })).asset;
       if (!found) throw new Error('the answer holds no asset');
     } catch (e) { setNote({ ok: false, text: `Not added. ${refusalOf(e) || 'The answer was lost. Press "Find" again.'}` }); }
     setBusy(undefined);
     if (!found) return;
     // a dialog of a hidden tab would block the page and show nothing
     if (!field.current?.checkVisibility()) return setNote({ ok: false, text: 'Not added, because you left this tab during the search. Press "Find" again.' });
-    flushSync(() => setAsset(found)); // the dialog never opens empty or with the asset of the search before
+    flushSync(() => { setAsset(found); setQuery(''); }); // the dialog never opens empty or with the asset of the search before, and no late match moves the page
     openFrom(field.current, confirm.current);
+  };
+
+  const choose = (ticker: string) => {
+    if (busy) return;
+    setText(ticker); setQuery(''); // "Find" can then repeat the step
+    field.current?.focus({ preventScroll: true }); // the button of the match goes away
+    void find(ticker);
   };
 
   // Sends one change and reads the list again, which also tells the result of a lost answer. The Desk of this browser
@@ -143,7 +185,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
       if (leaving) setFavourite(leaving.symbol, false);
       return setNote({ ok: true, text: `${ticker} is removed.` });
     }
-    if (field.current) field.current.value = '';
+    setText(''); setQuery('');
     const stored = marketIn(answer?.instruments) ?? marketIn(now?.instruments);
     setNote({ ok: true, text: `${ticker} is added. ${stored && setFavourite(stored.symbol, true) ? 'The Desk shows it with your favourites.' : 'To see it on the Desk, search for its ticker there.'}` });
   };
@@ -166,18 +208,27 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
   const labelOf = (m: Market) => busy === 'leave' && leaving?.symbol === m.symbol ? 'Reading…' : 'Remove';
   const markets = source?.instruments ?? [];
   const works = source?.state === 'ok';
+  const names = useNames(works ? query : '', field);
   return (
     <div role="group" aria-label="Alpaca prices">
       <Card title="Alpaca prices">
         <p ref={line} tabIndex={-1} className="source-state">{source === undefined ? 'Reading the state…' : source === null ? 'State unknown. The page tries again every 30 seconds.' : sentence(source)}</p>
         {works && FIRST_FUNDS.some((ticker) => !markets.some((m) => m.ticker === ticker)) && <p><button type="button" onClick={() => void addFunds()}>{busy === 'funds' ? 'Adding…' : 'Add first funds'}</button></p>}
         {works && (
-          <form className="form source-find" onSubmit={(e) => void find(e)}>
-            <label>Ticker<input ref={field} required placeholder="AAPL" autoComplete="off" autoCapitalize="characters" spellCheck={false} /></label>
+          <form className="form source-find" onSubmit={(e) => { e.preventDefault(); void find(text); }}>
+            <label>Ticker or company name<input ref={field} required readOnly={!!busy} maxLength={60} placeholder="AAPL" autoComplete="off" autoCapitalize="none" spellCheck={false} value={text}
+              onChange={(e) => { setText(e.target.value); setQuery(e.target.value.trim()); }} /></label>
             <button type="submit">{busy === 'find' ? 'Searching…' : 'Find'}</button>
           </form>
         )}
         <div role="alert">{note && !note.ok && <p ref={result} className="msg err">{note.text}</p>}</div>
+        {works && (
+          <div className="source-names">
+            <div role="status">{names && <>{namesText(names) && <p>{namesText(names)}</p>}{names.matches.length > 0 && <p className="sr-only">Matches: {names.matches.length}</p>}</>}</div>
+            {names && names.matches.length > 0 && <ul aria-label="Matches">{names.matches.map(({ ticker, name, exchange }) => (
+              <li key={ticker}><button type="button" className="ghost" onClick={() => choose(ticker)}><b>{ticker}</b> <span>{name}</span> <small>{exchange}</small></button></li>))}</ul>}
+          </div>
+        )}
         <div role="status">
           {note?.ok && <p ref={result} className="msg ok">{note.text}</p>}
           {works && markets.length > 0 && <p>Charts and prices work now. For signal alerts, tick &quot;Signal alerts&quot; on the page of an instrument.</p>}

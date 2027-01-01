@@ -407,6 +407,8 @@ a:is(.bot-on, .chip), a.chips > *, label.chip { border-radius: var(--radius); } 
 .source-funds { margin: 0; padding: 0; list-style: none; } .source-funds li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 0; }
 .source-funds a { display: inline-flex; align-items: center; min-height: 44px; min-width: 0; overflow-wrap: anywhere; } .source-funds button { flex: none; }
 .source-find { grid-template-columns: minmax(0, 200px) auto; justify-content: start; align-items: end; margin-bottom: 12px; } .source-find input, .source-funds button { scroll-margin-block: 5px; } /* at the edge of the screen the focus ring of 4 px stays in view, also when the position holds a part of a pixel */
+.source-names p { margin: 0 0 12px; } .source-names ul { display: grid; gap: 4px; margin: 0 0 12px; padding: 0; list-style: none; }
+.source-names button { display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 6px 10px; text-align: left; overflow-wrap: anywhere; scroll-margin-block: 5px; } .source-names small { color: var(--muted); }
 .source-choice { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); column-gap: 24px; margin: 0; padding: 0; } .source-choice ul { margin: 0 0 8px; padding-left: 26px; }
 .source-choice li { list-style: none; } .source-choice label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .save-note { scroll-margin-bottom: 72px; } /* the message of a save scrolls into view above the bubble */
