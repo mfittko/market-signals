@@ -42,8 +42,8 @@ type FlipJudge struct {
 	alpaca bool // the calls are for a flip of Alpaca; Decide sets it
 }
 
-// alpacaShare is the part of the daily model budget that the flips of Alpaca may use. The rest stays for oanda, the
-// copilot and the bots.
+// alpacaShare is the part of the daily model budget that the flips and the bots of Alpaca may use. The rest stays
+// for oanda and the copilot.
 const alpacaShare = 0.8
 
 // kindNote is the sentence about the instrument that ends the instructions of the filter and the recheck. An instrument of

@@ -235,9 +235,12 @@ func TestInstrumentChangeUnderAFallbackWatchedBotIsRefused(t *testing.T) {
 	}
 }
 
-func TestAnInstrumentOfAlpacaGetsNoBotAndIsNoDefaultPair(t *testing.T) {
+func TestOnlyAWatchedPairOfAlpacaFromM5ToM30GetsABotAndNoneIsTheDefault(t *testing.T) {
 	if settings.ErrNoSignals.Error() != "This is not available yet for Alpaca instruments. Signal alerts, the chart and the price work." {
 		t.Errorf("the refusal is %q", settings.ErrNoSignals)
+	}
+	if settings.AlpacaNoBot.Error() != "This pair cannot have a paper bot. For an Alpaca instrument, choose M5, M15 or M30, or choose another instrument." {
+		t.Errorf("the refusal of a bot is %q", settings.AlpacaNoBot)
 	}
 	bots := func(pair string, entry map[string]any) map[string]any {
 		return map[string]any{"bots": map[string]any{pair: entry}}
@@ -255,41 +258,55 @@ func TestAnInstrumentOfAlpacaGetsNoBotAndIsNoDefaultPair(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := load(t, pool)
-	for name, patch := range map[string]map[string]any{
-		"a pair of all exchanges":     {"watchers": "ALA/SPY|M5"},
-		"small letters and spaces":    {"watchers": "WTICO/USD|M5, alp / spy"},
-		"a bot that is off":           {"bot": bots("ALP/SPY|M5", off)},
-		"a bot that is on":            {"bot": bots("ALA/SPY|M5", on), "watchers": "ALA/SPY|M5"},
-		"a flat bot":                  {"bot": map[string]any{"enabled": true, "watchers": "ALP/SPY|M5"}},
-		"the default pair":            {"instrument": "ALP/SPY", "watchers": ""},
-		"the default beside watchers": {"instrument": "ALP/SPY"},
+	for name, c := range map[string]struct {
+		patch map[string]any
+		want  error
+	}{
+		"a pair of all exchanges":     {map[string]any{"watchers": "ALA/SPY|M5"}, settings.ErrNoSignals},
+		"small letters and spaces":    {map[string]any{"watchers": "WTICO/USD|M5, alp / spy"}, settings.ErrNoSignals},
+		"a bot in M1 that is off":     {map[string]any{"bot": bots("ALP/SPY|M1", off)}, settings.AlpacaNoBot},
+		"a bot in H1":                 {map[string]any{"bot": bots("ALP/SPY|H1", off)}, settings.AlpacaNoBot},
+		"a bot of all exchanges":      {map[string]any{"bot": bots("ALA/SPY|M5", on), "watchers": "ALA/SPY|M5"}, settings.AlpacaNoBot},
+		"a bot of Massive":            {map[string]any{"bot": bots("MAS/SPY|M5", off)}, settings.AlpacaNoBot},
+		"a bot in small letters":      {map[string]any{"bot": bots("alp/spy|M5", off)}, settings.AlpacaNoBot},
+		"a flat bot in M1":            {map[string]any{"bot": map[string]any{"enabled": true, "watchers": "ALP/SPY|M1"}}, settings.AlpacaNoBot},
+		"the default pair":            {map[string]any{"instrument": "ALP/SPY", "watchers": ""}, settings.ErrNoSignals},
+		"the default beside watchers": {map[string]any{"instrument": "ALP/SPY"}, settings.ErrNoSignals},
 	} {
-		if err := write(patch); !errors.Is(err, settings.ErrNoSignals) {
-			t.Errorf("%s: %v", name, err)
+		if err := write(c.patch); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
 		}
+	}
+	var unwatched settings.PairError
+	if err := write(map[string]any{"bot": bots("ALP/SPY|M5", on)}); !errors.As(err, &unwatched) || !slices.Equal(unwatched.Pairs, []string{"ALP/SPY|M5"}) {
+		t.Errorf("a bot without its watched pair: %v", err)
 	}
 	if after := load(t, pool); !reflect.DeepEqual(after, before) {
 		t.Errorf("stored %+v, was %+v", after, before)
 	}
 
 	// the entries of an older store block no other change, and they can be removed or switched off
-	testutil.StoreSettings(t, pool, map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5", "bot": bots("ALP/SPY|M5", on)})
+	testutil.StoreSettings(t, pool, map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M1,ALP/SPY|M5", "bot": bots("ALP/SPY|M1", on)})
 	for _, step := range []struct {
 		patch map[string]any
 		want  error
 	}{
-		{map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5,XAU/USD|M5"}, nil},
-		{map[string]any{"bot": bots("ALP/SPY|M5", map[string]any{"enabled": true, "allocationPct": 5.0})}, settings.ErrNoSignals},
-		{map[string]any{"bot": bots("ALP/SPY|M5", off)}, nil},
-		{map[string]any{"bot": bots("ALP/SPY|M5", on)}, settings.ErrNoSignals},
+		{map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M1,ALP/SPY|M5,XAU/USD|M5"}, nil},
+		{map[string]any{"bot": bots("ALP/SPY|M1", map[string]any{"enabled": true, "allocationPct": 5.0})}, settings.AlpacaNoBot},
+		{map[string]any{"bot": bots("ALP/SPY|M1", off)}, nil},
+		{map[string]any{"bot": bots("ALP/SPY|M1", on)}, settings.AlpacaNoBot},
+		{map[string]any{"bot": bots("ALP/SPY| M5", off)}, nil},
+		{map[string]any{"bot": bots("ALP/SPY| M5", on)}, nil},
+		{map[string]any{"bot": bots("ALP/SPY|M30", off)}, nil},
 		// a flat bot with an empty list trades every watched pair
-		{flat(true, ""), settings.ErrNoSignals},
+		{flat(true, ""), settings.AlpacaFlatBot},
 		{flat(true, "WTICO/USD|M5"), nil},
-		{flat(true, " "), settings.ErrNoSignals},
+		{flat(true, " "), settings.AlpacaFlatBot},
+		{flat(true, "WTICO/USD|M5,ALP/SPY|M5"), nil},
 		{flat(false, ""), nil},
-		{flat(true, ""), settings.ErrNoSignals},
+		{flat(true, ""), settings.AlpacaFlatBot},
 		{map[string]any{"bot": nil}, nil},
-		{map[string]any{"bot": map[string]any{"enabled": true}}, settings.ErrNoSignals},
+		{map[string]any{"bot": map[string]any{"enabled": true}}, settings.AlpacaFlatBot},
 		{map[string]any{"watchers": "WTICO/USD|M5"}, nil},
 		{flat(true, ""), nil},
 		{map[string]any{"bot": nil}, nil},
@@ -300,19 +317,19 @@ func TestAnInstrumentOfAlpacaGetsNoBotAndIsNoDefaultPair(t *testing.T) {
 		}
 	}
 
-	// a flat bot of an older store that names a fund
+	// a flat bot of an older store that names a fund in M1
 	for _, was := range []bool{true, false} {
-		testutil.StoreSettings(t, pool, flat(was, "WTICO/USD|M5,ALP/SPY|M5"))
-		more := flat(true, "WTICO/USD|M5,ALP/SPY|M5")
+		testutil.StoreSettings(t, pool, flat(was, "WTICO/USD|M5,ALP/SPY|M1"))
+		more := flat(true, "WTICO/USD|M5,ALP/SPY|M1")
 		more["bot"].(map[string]any)["riskPct"] = 2.0
-		want := settings.ErrNoSignals
+		var want error = settings.AlpacaNoBot
 		if was { // a bot that is on already can change its other fields
 			want = nil
 		}
 		if err := write(more); !errors.Is(err, want) {
 			t.Errorf("a flat bot that was on %t: %v, want %v", was, err, want)
 		}
-		if err := write(flat(false, "WTICO/USD|M5,ALP/SPY|M5")); err != nil {
+		if err := write(flat(false, "WTICO/USD|M5,ALP/SPY|M1")); err != nil {
 			t.Errorf("switching a flat bot off: %v", err)
 		}
 	}

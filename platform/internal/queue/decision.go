@@ -62,6 +62,7 @@ func prepareDecision(key string, snapshot json.RawMessage) (IngestInput, error) 
 	if err := in.prepare(); err != nil {
 		return IngestInput{}, err
 	}
+	in.NoRuns = settings.NoSignals(in.Instrument) // an older store can hold an agent of it, which must not run
 	if _, reserved := m["strategy"]; reserved {
 		return IngestInput{}, errors.New("strategy is reserved for the claimed run")
 	}

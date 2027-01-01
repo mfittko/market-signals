@@ -236,8 +236,8 @@ func TestBotHookStrategyRecovery(t *testing.T) {
 	}
 }
 
-// A bot of a fund that an older store still holds starts nothing, also with stored bars and an event. The bot of a market of
-// today decides at the same bars, and the feed of its decision is the source of its instrument.
+// The step of oanda starts nothing for the bot of a fund, also with stored bars and an event. The bot of an instrument of oanda
+// decides at the same bars, and the feed of its decision is the source of its instrument.
 func TestBotHookStartsNothingForAFund(t *testing.T) {
 	r := newBotRig(t, botOpen)
 	addInstrument(t, r.st.DB, spy)

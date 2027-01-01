@@ -55,26 +55,30 @@ func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 	return flipHook("flips", scheduler.Watched, d, log, n)
 }
 
-// alpacaEnd is the end of AlpacaFlipHook after the in-phase minute of the next bucket. The next cycle can start 14 s later,
+// alpacaEnd is the end of an AlpacaStep after the in-phase minute of the next bucket. The next cycle can start 14 s later,
 // which leaves time for the last write. A regular cycle passes its own deadline 1 s earlier, so health still reports that.
 const alpacaEnd = 36 * time.Second
 
-// AlpacaFlipHook is FlipHook for the watched pairs of Alpaca, which have no volume impulse. It returns at once for a
+// AlpacaFlipHook is FlipHook for the watched pairs of Alpaca, which have no volume impulse, as an AlpacaStep.
+func AlpacaFlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
+	return AlpacaStep(flipHook("alpaca_flips", scheduler.WatchedAlpaca, d, log, n), log)
+}
+
+// AlpacaStep keeps h, a step for the instruments of Alpaca, from delaying oanda. It returns at once for a
 // catch-up bucket, whose end is not after the tick time of the cycle, because the current bucket of oanda waits for it.
 // In a cycle with a deadline it also ends before the next cycle can start, however late its own cycle started.
-func AlpacaFlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
-	h := flipHook("alpaca_flips", scheduler.WatchedAlpaca, d, log, n)
+func AlpacaStep(h scheduler.Hook, log *slog.Logger) scheduler.Hook {
 	run := h.Run
 	h.Run = func(ctx context.Context, c scheduler.Cycle) error {
 		if !c.End.After(c.At) {
-			log.Info("alpaca_flips skips a catch-up bucket", "granularity", c.Granularity, "bucket", c.Bucket)
+			log.Info(h.Name+" skips a catch-up bucket", "granularity", c.Granularity, "bucket", c.Bucket)
 			return nil
 		}
 		_, limited := ctx.Deadline()
 		if next, ok := scheduler.InPhase(c.Bucket+1, c.Minutes); ok && limited {
 			end := next.Add(alpacaEnd)
 			if !end.After(time.Now()) {
-				log.Info("alpaca_flips has no time left before the next cycle", "granularity", c.Granularity, "bucket", c.Bucket)
+				log.Info(h.Name+" has no time left before the next cycle", "granularity", c.Granularity, "bucket", c.Bucket)
 				return nil
 			}
 			var cancel context.CancelFunc
@@ -301,8 +305,14 @@ func WindowFlips(cs []marketdata.Candle, fresh int) ([]indicator.Flip, bool, err
 	return flips, n > 0 && len(cs)-1-flips[n-1].Index <= fresh, nil
 }
 
-// freshFlip returns the last flip of a full window when it is at most fresh bars old, or nil. The bars of an instrument with
-// sessions have gaps, so its flip must also be that new in time: a flip of the last session is no news in the next one.
+// FreshInTime reports whether a flip at the bar time at is at most fresh timeframes older than the newest bar. The bars of an
+// instrument with sessions have gaps, and a flip of the last session is no news in the next one. For an instrument of oanda
+// only the count of bars matters, so it is always true.
+func FreshInTime(inst string, newest, at time.Time, bar time.Duration, fresh int) bool {
+	return !settings.NoSignals(inst) || newest.Sub(at)/bar <= time.Duration(fresh)
+}
+
+// freshFlip returns the last flip of a full window when it is at most fresh bars old, also in time, or nil.
 func freshFlip(ctx context.Context, tx *sql.Tx, inst, gran string, bar time.Duration, fresh int, values map[string]any, cs []marketdata.Candle) (*flipCandidate, error) {
 	flips, ok, err := WindowFlips(cs, fresh)
 	if err != nil || !ok {
@@ -310,7 +320,7 @@ func freshFlip(ctx context.Context, tx *sql.Tx, inst, gran string, bar time.Dura
 	}
 	c := &flipCandidate{f: flips[len(flips)-1], winRate: indicator.WinRate(flips)}
 	c.at = cs[c.f.Index].Time
-	if settings.NoSignals(inst) && cs[len(cs)-1].Time.Sub(c.at)/bar > time.Duration(fresh) {
+	if !FreshInTime(inst, cs[len(cs)-1].Time, c.at, bar, fresh) {
 		return nil, nil
 	}
 	through := cs

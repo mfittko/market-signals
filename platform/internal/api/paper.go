@@ -24,6 +24,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/spend"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 )
 
@@ -117,12 +118,16 @@ func PaperHook(st *queue.Store, llm *runtime.LLM, event PaperEvent, timeout time
 // long before the cycle deadline, and a booking runs this long past it.
 const botWriteTime = 10 * time.Second
 
+// alpacaModelTime is the shortest time for the model call of an Alpaca bot. A cut-off call stores a hold, which uses the
+// flip up, and the slow filter calls of other pairs can come before the bot.
+const alpacaModelTime = 30 * time.Second
+
 // botModelFloor is the shortest model deadline botModelTimeout gives.
 const botModelFloor = time.Second
 
 // BotHook is the Go paper bot on the cycle runner. It returns at once for a catch-up
 // bucket, whose end is not after the tick time of the cycle: the replay of the current bucket judges every missed bar.
-// Per watched instrument of the cycle granularity, in instrument order, it handles the last completed bar in this
+// Per watched instrument of oanda in the cycle granularity, in instrument order, it handles the last completed bar in this
 // order: an enabled bot entry, the stored bar, the settle (replay, combo mark, kill switch, bot loss limit), no halt and
 // no pause of the bot. A disabled combo, also one without an entry, settles the bar while it has an open position; it
 // decides and books nothing. A decision the bar of an enabled combo already has is booked again, which repeats nothing.
@@ -132,10 +137,24 @@ const botModelFloor = time.Second
 // the later pairs still run; the hook returns the joined errors. spreadsPath names the spreads file of
 // ResolvePaperTerms. now (nil means time.Now) gives the observation times of the snapshot.
 func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
+	return botHook(false, st, llm, log, spreadsPath, timeout, now)
+}
+
+// AlpacaBotHook is BotHook for the instruments of Alpaca, as an alert.AlpacaStep. It also skips the last bar of a session
+// after the settle, and it asks no model from alpacaShare of the daily model budget on or with less than alpacaModelTime left.
+func AlpacaBotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
+	return alert.AlpacaStep(botHook(true, st, llm, log, spreadsPath, timeout, now), log)
+}
+
+func botHook(alpaca bool, st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
 	if now == nil {
 		now = time.Now
 	}
-	return scheduler.Hook{Name: "bot", Run: func(ctx context.Context, c scheduler.Cycle) error {
+	name, watched := "bot", scheduler.Watched
+	if alpaca {
+		name, watched = "alpaca_bot", scheduler.AlpacaBots
+	}
+	return scheduler.Hook{Name: name, Run: func(ctx context.Context, c scheduler.Cycle) error {
 		snap, err := settings.Load(ctx, st.DB)
 		if err != nil {
 			return err
@@ -150,11 +169,12 @@ func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath st
 			return err
 		}
 		asOf := paperClose(c.Start, bar).Add(-bar)
-		insts := scheduler.Watched(snap.Values, c.Granularity)
+		insts := watched(snap.Values, c.Granularity)
 		var errs []error
 		for _, inst := range insts {
 			b := botCombo{st: st, llm: llm, log: log.With("instrument", inst, "granularity", c.Granularity, "bar", asOf),
-				values: snap.Values, instrument: inst, granularity: c.Granularity, asOf: asOf, now: at}
+				values: snap.Values, instrument: inst, granularity: c.Granularity, asOf: asOf, now: at,
+				lastBar: alpaca && marketdata.EndsSession(bar, asOf), alpaca: alpaca}
 			if err := b.run(ctx, spreadsPath, timeout); err != nil {
 				p := inst + "|" + c.Granularity
 				log.Error("bot pair failed", "pair", p, "err", err)
@@ -167,7 +187,7 @@ func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath st
 		for _, k := range slices.Sorted(maps.Keys(bots)) {
 			e, _ := bots[k].(map[string]any)
 			inst, gran, _ := strings.Cut(settings.NormPair(k), "|")
-			if e["enabled"] == true && gran == c.Granularity && !slices.Contains(insts, inst) {
+			if e["enabled"] == true && gran == c.Granularity && settings.NoSignals(inst) == alpaca && !slices.Contains(insts, inst) {
 				log.Info("bot skips the bar", "reason", "not watched", "instrument", inst, "granularity", gran, "bar", asOf)
 			}
 		}
@@ -191,6 +211,7 @@ type botCombo struct {
 	values                  map[string]any
 	instrument, granularity string
 	asOf, now               time.Time
+	lastBar, alpaca         bool // lastBar: the bar ends a session of Alpaca, so nobody can trade at its close any more
 }
 
 func (b botCombo) skip(reason string) error {
@@ -251,7 +272,7 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 	if len(cs) == 0 || !cs[0].Time.Equal(b.asOf) {
 		return b.skip("no stored bar")
 	}
-	terms, err := queue.ResolvePaperTerms(b.values, bot, b.instrument, spreadsPath)
+	terms, err := queue.ResolvePaperTerms(b.values, bot, b.instrument, cs[0].Close, spreadsPath)
 	if err != nil {
 		return err
 	}
@@ -271,6 +292,9 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 	}
 	if paused[b.instrument+"|"+b.granularity] != nil {
 		return b.skip("paused")
+	}
+	if b.lastBar {
+		return b.skip("last bar of the session")
 	}
 	// A stored decision of the bar stands as recorded, so a rerun never detects or decides again.
 	var decided bool
@@ -300,6 +324,18 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 		case !paidDecisions(b.values):
 			return b.skip("paid model calls are off")
 		}
+		if b.alpaca {
+			spent, capUSD, err := spendToday(ctx, b.st.DB, time.Now())
+			if err != nil {
+				return err
+			}
+			if spend.CapReached(spent, capUSD*alpacaShare) {
+				return b.skip("The daily budget for Alpaca instruments is used up")
+			}
+			if d, ok := ctx.Deadline(); ok && time.Until(d) < botWriteTime+alpacaModelTime {
+				return b.skip("no time left for the model call")
+			}
+		}
 		in, err := marketdata.LookupInstrument(ctx, b.st.DB, b.instrument)
 		if err != nil {
 			return err
@@ -326,7 +362,7 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 // Only earlier bot decisions of the combo count, so a rerun of the bar finds its own event again.
 // The caller settles the bar with queue.SettlePaperBar before detecting, because the review reads last_mark.
 //   - flip: the newest Supertrend (10, 3) flip of the full signal window through asOf, at most alert.FreshBars bars
-//     old, that no earlier decision carries by its time or by a flip of the same direction within 3 bars.
+//     old, also by alert.FreshInTime, that no earlier decision carries by its time or by a flip of the same direction within 3 bars.
 //   - impulse: alert.BotImpulse on the same window, with the newest impulse of an earlier decision as the cooldown.
 //     A flip takes precedence, and the event still carries the impulse.
 //   - review: an open position on the instrument adverse by more than bot.reviewTriggerPct (default 1) at its last mark.
@@ -363,8 +399,7 @@ func DetectPaperEvent(ctx context.Context, d *sql.DB, values map[string]any, ins
 	}
 	if len(cs) == marketdata.SignalWindow {
 		e.Backtest = paperBacktest(flips, cs[len(cs)-1].Close)
-		if fresh {
-			n := len(flips)
+		if n := len(flips); fresh && alert.FreshInTime(instrument, asOf, cs[flips[n-1].Index].Time, bar, alert.FreshBars(values)) {
 			f, at := flips[n-1], cs[flips[n-1].Index].Time
 			var seen bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 `+earlier+` AND (payload->>'$.flip.time' = ?

@@ -153,14 +153,19 @@ func TestGranularitiesMatchNode(t *testing.T) {
 
 // The pairs of Alpaca have an own list. An older store can hold a pair that has no signals, which starts no cycle.
 func TestThePairsOfAlpacaAreNotAmongThoseOfOanda(t *testing.T) {
-	vals := map[string]any{"watchers": "ALP/SPY|M5,ALP/AAPL|M30,ALP/QQQ|H1,ALA/SPY|H4,alp/qqq|M15,WTICO/USD|M5"}
+	vals := map[string]any{"watchers": "ALP/SPY|M5,ALP/AAPL|M30,ALP/QQQ|H1,ALA/SPY|H4,alp/qqq|M15,WTICO/USD|M5,ALP/USO|M1"}
 	if got := Watched(vals, "M5"); !slices.Equal(got, []string{"WTICO/USD"}) {
 		t.Errorf("Watched M5 = %v", got)
 	}
 	if got := WatchedAlpaca(vals, "M5"); !slices.Equal(got, []string{"ALP/SPY"}) {
 		t.Errorf("WatchedAlpaca M5 = %v", got)
 	}
-	if got := Granularities(vals); !slices.Equal(got, []string{"M30", "M5"}) {
+	for gran, want := range map[string][]string{"M1": nil, "M5": {"ALP/SPY"}, "M30": {"ALP/AAPL"}, "H1": nil, "H4": nil} {
+		if got := AlpacaBots(vals, gran); !slices.Equal(got, want) {
+			t.Errorf("AlpacaBots %s = %v, want %v", gran, got, want)
+		}
+	}
+	if got := Granularities(vals); !slices.Equal(got, []string{"M1", "M30", "M5"}) {
 		t.Errorf("Granularities = %v", got)
 	}
 	if got := Granularities(map[string]any{"instrument": "ALA/SPY"}); len(got) != 0 {

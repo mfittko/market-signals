@@ -59,6 +59,7 @@ func TestAFlipOfTheLastBarOfASessionIsNoNewsInTheNextOne(t *testing.T) {
 	}{
 		{"a night", night, []int{0, 1}, 1, 1},
 		{"a weekend", weekend, []int{0, 1}, 1, 1},
+		{"a short day and a weekend", [2]time.Time{time.Date(2026, 11, 27, 17, 55, 0, 0, time.UTC), time.Date(2026, 11, 30, 14, 30, 0, 0, time.UTC)}, []int{0, 1}, 1, 1},
 		{"off over a night", night, nil, 1, 0},
 		{"off over a weekend", weekend, nil, 1, 0},
 		{"only the second cycle after the close", night, []int{1}, 1, 1},

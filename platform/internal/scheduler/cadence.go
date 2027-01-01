@@ -93,6 +93,11 @@ func WatchedAlpaca(vals map[string]any, gran string) []string {
 	return instruments(vals, gran, settings.AlpacaPair)
 }
 
+// AlpacaBots is WatchedAlpaca without the pairs that cannot have a paper bot.
+func AlpacaBots(vals map[string]any, gran string) []string {
+	return instruments(vals, gran, settings.AlpacaBotPair)
+}
+
 func oandaPair(pair string) bool { return !settings.NoSignals(pair) }
 
 func instruments(vals map[string]any, gran string, of func(pair string) bool) []string {
