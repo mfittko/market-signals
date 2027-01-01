@@ -372,6 +372,9 @@ OpenAPI and generated clients are not adopted. The console and the api build and
 hand-written schemas for the checked shapes cost less than a spec file, a generator and a build step. Revisit
 this when a second consumer of the api appears or the checked shapes outgrow `contract.ts`.
 
+The console reads its language from `ms-language` in the browser storage. A missing or unknown value means English, and
+Settings has no choice of a language yet. [languages.md](docs/languages.md) describes the fixed words and how to add a text.
+
 ## Check a change of the console
 
 Each change of a console page meets this standard, phones that are held sideways included.
