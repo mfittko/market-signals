@@ -4042,6 +4042,21 @@ Object.assign(PAGE_CHECKS, {
     await openSplit(page, state);
     await seesText(page, 'Bots could not be read. This list can be incomplete.');
     await shows('two paused bots without a read of the settings', 'Bot paused · M5 M15', 'Bitcoin');
+
+    // a later failure of the settings, while the health still answers
+    await page.unrouteAll();
+    const later = splitState();
+    later['/settings'].settings.bot.bots = { 'BTC/USD|M5': { enabled: true }, 'BTC/USD|M15': { enabled: true } };
+    later['/health'].bots = pauses(['M15']);
+    await openSplit(page, later);
+    await bitcoin.getByTitle(/Bot on · M5$/).waitFor({ timeout: SETTLE_CAP_MS });
+    delete later['/settings'];
+    await page.clock.fastForward(60_000);
+    await seesText(page, 'Bots could not be read. This list can be incomplete.');
+    for (const text of ['Bot paused · M15', 'Bot state unknown · M5']) await seesText(bitcoin, text);
+    later['/health'].bots = pauses(['M5', 'M15']);
+    await page.clock.fastForward(60_000);
+    await shows('both bots paused after a failed read of the settings', 'Bot paused · M5 M15', 'Bitcoin');
   },
   'the Desk "Split" starts with the view "Rows", keeps another choice after a reload, and shares no size with "Standard"': async (page) => {
     await page.addInitScript(() => { if (!localStorage.getItem('ms-desk-size')) localStorage.setItem('ms-desk-size', 'L'); });

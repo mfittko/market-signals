@@ -47,7 +47,7 @@ const agentText = (a: DeskRow['agents'][number]) => `${a.name}, ${a.granularity}
 
 type Props = {
   rows: DeskRow[] | null; favs: string[]; bots: Map<string, Grans> | null; isActive: (r: DeskRow) => boolean | undefined; pausedGrans: (symbol: string) => string[];
-  faults: Health['degraded']; agentPositions: ShadowPosition[]; paperPositions: PaperPosition[]; now: number; lost: boolean; healthy: boolean; reads: [string, boolean | undefined][];
+  faults: Health['degraded']; agentPositions: ShadowPosition[]; paperPositions: PaperPosition[]; now: number; lost: boolean; healthy: boolean; healthRead: boolean; reads: [string, boolean | undefined][];
   search: ReturnType<typeof useInstrumentSearch>; finder: (hint?: string) => ReactNode; foundLine: (matches: number) => ReactNode;
   href: (r: DeskRow, gran?: string) => string; star: (r: DeskRow) => ReactNode; warnings: (r: DeskRow, look: string, short?: string) => ReactNode;
   load: (key: string) => string | null; save: (key: string, value: string) => void; gran: string; candles: (note: string) => ReactNode;
@@ -91,8 +91,9 @@ export function DeskSplit(d: Props) {
   const item = (i: Ranked, heading?: ReactNode) => {
     const r = i.row, agents = r.agents.filter((a) => a.enabled).length, side = r.lastSignal === 'buy' ? 'Buy' : 'Sell', paused = d.pausedGrans(r.symbol), papers = d.paperPositions.filter((p) => p.instrument === r.symbol);
     // two reads name a paused bot: the health knows it also while the settings could not be read, or before the bots are read again
-    const known: Grans = d.bots?.get(r.symbol) ?? {}, others = known.on?.filter((g) => !paused.includes(g));
-    const bots: Grans = paused.length && !known['state unknown'] ? { on: others?.length ? others : undefined, paused: [...new Set([...known.paused ?? [], ...paused])] } : known, { on, ...off } = bots;
+    // after a failed read of the health its pauses are old, so an unknown state stays unknown
+    const known: Grans = d.bots?.get(r.symbol) ?? {}, others = (state: keyof Grans) => { const left = known[state]?.filter((g) => !paused.includes(g)); return left?.length ? left : undefined; };
+    const bots: Grans = paused.length && (d.healthRead || !known['state unknown']) ? { on: others('on'), paused: [...new Set([...known.paused ?? [], ...paused])], 'state unknown': others('state unknown') } : known, { on, ...off } = bots;
     const parts: Record<Mark, ReactNode> = {
       paper: papers.map(paperText), stopped: i.stopped && <span className="pill warn">Price data stopped</span>, bot: <BotBadge grans={bots} />, paused: <BotBadge grans={off} />,
       signal: r.lastSignal && <span className="signal"><span className={side === 'Buy' ? 'good-t' : 'bad-t'}><span aria-hidden="true">{side === 'Buy' ? '▲' : '▼'}</span> {side}</span> <span className="muted"><Ago iso={r.lastSignalAt} /></span></span>,

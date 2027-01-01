@@ -299,7 +299,7 @@ export default function Desk() {
     const reads: [string, boolean | undefined][] = [['instruments', error === undefined ? error : !error], ['system status', health === null ? false : health && true],
       ['positions', paperOk], ['positions', agentsOk], ['bots', botsOk]];
     return <DeskSplit {...{ rows, favs, bots, isActive, pausedGrans, faults: knownFaults, agentPositions, paperPositions, now, lost, reads, load, save, gran, candles, href, star, warnings, finder, foundLine, loading, errors, swingLines, noRows, modeChip, realized, readAt }}
-      healthy={!!status?.ok} statusText={(lost || !error) && statusText} equity={book?.portfolio.equity} search={search} />;
+      healthy={!!status?.ok} healthRead={!!health} statusText={(lost || !error) && statusText} equity={book?.portfolio.equity} search={search} />;
   }
 
   return (
