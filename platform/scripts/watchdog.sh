@@ -94,13 +94,13 @@ backup() { # health-failed(0|1) health-body
     [ "$1" = 0 ] || return 0
     age="$(jq -r '.backup.ageSeconds' <<<"$2" 2>/dev/null)" || age=""
     if [[ ! "$age" =~ ^(0|[1-9][0-9]{0,11})$ ]]; then
-      track backup-age 1 0 "The age of the newest backup is not known, because the health answer of the platform API does not hold it. Look into the folder backupDir." ""
+      track backup-age 1 0 "The age of the newest backup is not known, because the health answer of the platform API does not hold it. Look into the folder backupDir. After a change of backupDir, run MS_ALLOW_LIVE_SWITCH=1 platform/scripts/switch-launchd.sh up again." ""
       return 0
     fi
     track backup-age 0 0 "" "The age of the newest backup is known again."
     if [ "$age" -gt "$BACKUP_MAX_S" ]; then old=1; fi
   fi
-  track backup "$old" 0 "No backup newer than 26 hours in backupDir, or backupDir is unset or missing." "Backups are current again."
+  track backup "$old" 0 "No backup newer than 26 hours in backupDir, or backupDir is unset or missing. After a change of backupDir, run MS_ALLOW_LIVE_SWITCH=1 platform/scripts/switch-launchd.sh up again." "Backups are current again."
 }
 
 # A condition name becomes a state file name, so only [a-z_]{1,40} is accepted. The launchd job runs /bin/bash 3.2:

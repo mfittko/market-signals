@@ -1661,7 +1661,7 @@ test('watchdog notifies once when the newest backup is older than 26 hours, then
       newest(26 * 3600 + 1);
       for (const t of [1000, 1300]) assert.equal(run(t).status, 0);
       assert.equal(notes().length, 1);
-      assert.match(notes()[0], /^No backup newer than 26 hours/);
+      assert.match(notes()[0], /^No backup newer than 26 hours.* After a change of backupDir, run .*switch-launchd\.sh up again\.$/);
       assert.equal(existsSync(join(dir, 'push.body')), false, 'no Pushover settings means no push');
       newest(0);
       for (const t of [1600, 1900]) assert.equal(run(t).status, 0);
@@ -1681,7 +1681,7 @@ test('watchdog says once that the age of the newest backup is not known, does no
       newest(age);
       for (const t of [1000, 1300]) assert.equal(run(t).status, 0);
       assert.equal(notes().length, 1, String(age));
-      assert.match(notes()[0], /^The age of the newest backup is not known/);
+      assert.match(notes()[0], /^The age of the newest backup is not known.* After a change of backupDir, run .*switch-launchd\.sh up again\.$/);
       assert.doesNotMatch(notes()[0], /No backup|missing/);
       assert.equal(existsSync(join(dir, 'state', 'backup')), false);
       newest(30 * 3600);
