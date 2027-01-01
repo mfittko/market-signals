@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { findItems, groupOf, isMine, marksOf, needCount, rankItems, readText, sectionsOf, shortName, viewsOf } from './desk-order.ts';
+import { findItems, groupOf, isMine, keepOrder, marksOf, needCount, onlyStopped, rankItems, readText, sectionsOf, shortName, viewsOf } from './desk-order.ts';
 
 const { markets } = JSON.parse(readFileSync(new URL('../../../config/candle-symbols.json', import.meta.url), 'utf8'));
 const OANDA = Object.entries(markets).flatMap(([market, list]) => list.map((r) => ({ ...r, market })));
@@ -50,6 +50,17 @@ test('more than three markets that only have stopped prices stay in their sectio
   assert.deepEqual(shown(sectionsOf(four)), ['Needs you 3: P/USD,B/USD', 'Your other instruments 1: S0/USD', 'Commodities 3, 3 above: S1/USD,S2/USD,S3/USD']);
   assert.deepEqual([needCount(three), needCount(four)], [5, 3]);
   assert.deepEqual(shown(sectionsOf(rankItems(stopped(4)))).slice(0, 2), ['Needs you 1: ', 'Your other instruments 1: S0/USD'], 'the line alone');
+});
+
+test('an order that rests keeps the places, the sections and the members of "Mine", and shows the new values', () => {
+  const kept = rankItems([item('A/USD', { favourite: 0 }), item('B/USD'), item('C/USD'), item('GONE/USD')]);
+  const now = rankItems([item('A/USD'), item('B/USD', { paper: true, used: true }), item('C/USD', { favourite: 0 }), item('NEW/USD', { paused: true })]), rests = keepOrder(kept, now);
+  assert.deepEqual(shown(sectionsOf(rests)), ['Your instruments 1: A/USD', 'Commodities 3, 1 above: B/USD,C/USD,GONE/USD']);
+  assert.deepEqual(rests.map((i) => [i.paper, i.favourite, i.mine]), [[false, -1, true], [true, -1, false], [false, 0, false], [false, -1, false]]);
+  assert.equal(needCount(now), 2);
+  // the line for the stopped prices stays too, and its number comes from the new values
+  const stopped = (n) => rankItems(Array.from({ length: 5 }, (_, i) => item(`S${i}/USD`, { stopped: i < n }))), line = keepOrder(stopped(4), stopped(1));
+  assert.deepEqual([needCount(line), line.filter((i) => i.folded).length, line.filter(onlyStopped).length], [1, 4, 1]);
 });
 
 test('a position without its market gives the section "Needs you"', () => {

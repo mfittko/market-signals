@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
 import { alerts } from './texts/alerts.ts';
+import { desk } from './texts/desk.ts';
 import { notFound } from './texts/not-found.ts';
 
 // The Spanish, the German and the French text of each English text. A name in braces stands for a value.
 export type Texts = Record<string, readonly [es: string, de: string, fr: string]>;
-export const TEXTS = { ...notFound, ...alerts };
+export const TEXTS = { ...desk, ...notFound, ...alerts };
 export type Text = keyof typeof TEXTS;
 
 const LANGUAGES = ['es', 'de', 'fr'];

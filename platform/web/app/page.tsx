@@ -262,7 +262,7 @@ export default function Desk() {
     {show(favRows)}
   </section>;
 
-  const candles = (note?: string) => <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select>{note && <span className="bars-note"> {note}</span>}</label>;
+  const candles = (note?: string) => <label className="small muted"><span>Candles </span><select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select>{note && <span className="bars-note"> {note}</span>}</label>;
   // they stand above the tiles or, on a phone, below them; globals.css hides the other copy
   const controls = <>
     <span className="small muted">Tiles</span>
