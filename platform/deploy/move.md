@@ -285,7 +285,7 @@ Stop the copy for 15 minutes:
 kubectl -n "$space" scale deployment/market-signals --replicas=0
 ```
 
-Expected: one message on the phone about the stop, after about 10 minutes.
+Expected: one message on the phone about the stop, about 10 to 11 minutes after the last call.
 
 Check before the start: no other database was restored since Rehearsal 10. Then start the copy:
 

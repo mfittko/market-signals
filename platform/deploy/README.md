@@ -205,14 +205,15 @@ Choose a service with these properties:
 
 - It does not run in the same cluster.
 - It gives each check its own secret `https` address, which counts a call with `GET`.
-- It sends a push message to the phone when no call arrives for 10 minutes, and another one when the calls come back.
+- It sends a push message to the phone when no call arrives for about 10 minutes, and another one when the calls come back.
 - It has a button that pauses a check.
 - A paused check ignores calls until you press "Resume". At some services the next call ends the pause, and only an option
   prevents this. Switch this option on. Without it, a planned stop can cause a false message.
 
-Create one check for each copy and set its limit to 10 minutes. When the service has two values, an interval and an extra
-time, their sum is the limit. Everyone who knows the address of the check can fake a call, so keep it like a password. It
-becomes the value of `MS_HEARTBEAT_URL` in the secret of the copy.
+Create one check for each copy. When the service has one value, set the limit to 10 minutes. When it has a period and a grace
+time, set the period to 1 minute and the grace time to 10 minutes. The message then comes about 11 minutes after the last
+call. Everyone who knows the address of the check can fake a call, so keep it like a password. It becomes the value of
+`MS_HEARTBEAT_URL` in the secret of the copy.
 
 Test the check when the copy is ready. A new copy makes its first call after its first backup.
 
@@ -226,8 +227,8 @@ Test the check when the copy is ready. A new copy makes its first call after its
 
 2. Press "Pause" and wait 2 minutes. Expected: the check is still paused. Otherwise a call ends the pause at this service, so
    look for the option. Then press "Resume" when the check is still paused.
-3. Stop the copy for 15 minutes. Expected: one message, after about 10 minutes. Otherwise correct the limit or the push
-   message of the check.
+3. Stop the copy for 15 minutes. Expected: one message, about 10 to 11 minutes after the last call. Otherwise correct the
+   time values or the push message of the check.
 
    ```sh
    kubectl -n <space> scale deployment/market-signals --replicas=0
