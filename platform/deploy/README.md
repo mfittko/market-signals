@@ -217,10 +217,11 @@ becomes the value of `MS_HEARTBEAT_URL` in the secret of the copy.
 Test the check when the copy is ready. A new copy makes its first call after its first backup.
 
 1. Look at the check. Expected: a new call each minute. Otherwise read the log. It names the reason for each missing call and
-   never holds the address. When the log is empty, the calls go to another address than the one of this check.
+   never holds the address. When the command prints nothing, the calls go to another address than the one of this
+   check.
 
    ```sh
-   kubectl -n <space> logs deployment/market-signals -c heartbeat --tail=20
+   kubectl -n <space> logs deployment/market-signals -c heartbeat --since=2m
    ```
 
 2. Press "Pause" and wait 2 minutes. Expected: the check is still paused. Otherwise a call ends the pause at this service, so

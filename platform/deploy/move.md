@@ -531,12 +531,12 @@ Press "Resume" for the check at the outside service. When a call already ended t
 the check is not paused, and a call arrives within 2 minutes. Otherwise read the log:
 
 ```sh
-kubectl -n "$space" logs deployment/market-signals -c heartbeat --tail=20
+kubectl -n "$space" logs deployment/market-signals -c heartbeat --since=2m
 ```
 
 `no call` names the fault of the copy, which Move 13 also shows. `the call failed` names the fault of the outside service or
-of the address. When the log is empty, the calls go to another address. Correct the address in the recipe. Then do the check
-of Move 10 again and install the version `$commit` again.
+of the address. When the command prints nothing, the calls go to another address. Correct the address in the recipe. Then do
+the check of Move 10 again and install the version `$commit` again.
 
 ### Move 12: Log in and set the address of the links (live data)
 
