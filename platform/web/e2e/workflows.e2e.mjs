@@ -1792,9 +1792,10 @@ scenario('each card shows the change as the server read it, runs with the keyboa
 
 scenario('an open page Bots shows a bot and an open Settings page the messages of a pair as the click on a card left them, and its next save works', async (page) => {
   const chats = await holdChats(page), pair = 'SMOKE/TEST|M5', object = 'SMOKE/TEST M5', saves = [], sent = [];
-  let revision = 4, answer;
+  let revision = 4, answer, down = false;
   const settings = { watchers: pair, bot: { reviewTriggerPct: 2, bots: { [pair]: { enabled: true, allocationPct: 20 }, 'WTICO/USD|M5': { enabled: false } } } };
   await page.route(BASE + '/api/v1/settings', (route) => {
+    if (down) return route.fulfill({ status: 500, json: { error: 'store down' } });
     if (route.request().method() === 'PATCH') {
       const { baseRevision, ...patch } = route.request().postDataJSON();
       if (baseRevision !== revision) return route.fulfill({ status: 409, json: { error: 'stale', code: 'stale_base_revision', currentRevision: revision } });
@@ -1828,6 +1829,7 @@ scenario('an open page Bots shows a bot and an open Settings page the messages o
     await cardShows(card, [step.title, object, `Now: ${old}`, `New: ${step.next}`, ...step.notes], []);
     await card.getByRole('button', { name: `Switch ${step.next}`, exact: true }).press('Enter');
     await focused(page, step.said);
+    await step.failedRead?.();
     await expect(control, `${step.action} after "${step.said}"`).toBeChecked({ checked: step.next === 'on', timeout: WAIT_MS });
     expect(sent.splice(0)).toEqual([{ id: `card:${n}`, threadId: null }]);
     return card;
@@ -1849,7 +1851,15 @@ scenario('an open page Bots shows a bot and an open Settings page the messages o
   await main.getByLabel('Operator token', { exact: true }).fill('e2e');
   await main.getByRole('dialog').getByRole('button', { name: 'Switch on', exact: true }).click();
   await see(main.getByText('Paid decisions are on.', { exact: true }), 'Paid decisions are on.', 'console.log');
-  for (const [n, name, path, control, step] of [[2, 'Bots page', '/bots', box, bot('off', { status: 500, json: { error: 'internal error' } }, 'The result is unknown. Check the Bots page.', ['The bot has no open position.'])],
+  // the read after the next click fails, and its error shows once, beside the message of the paid decisions
+  down = true;
+  const failedRead = async () => {
+    await expect(main.getByText('The settings could not be read: store down', { exact: true })).toHaveCount(1, { timeout: WAIT_MS });
+    await expect(main.getByText('Paid decisions are on.', { exact: true })).toBeVisible();
+    down = false;
+    await main.getByRole('button', { name: 'Reload', exact: true }).click();
+  };
+  for (const [n, name, path, control, step] of [[2, 'Bots page', '/bots', box, { ...bot('off', { status: 500, json: { error: 'internal error' } }, 'The result is unknown. Check the Bots page.', ['The bot has no open position.']), failedRead }],
     [3, 'Settings page', '/settings#alerts', alerts, messages('off', { status: 502, body: 'Bad Gateway' }, 'The result is unknown. Check the Settings page.')]]) {
     if (path !== '/bots') await goTo(page, path);
     const card = await run(n, control, step), link = card.getByRole('link', { name, exact: true });

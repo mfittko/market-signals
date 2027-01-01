@@ -90,10 +90,10 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
         </div>}>
         {pauses && unreadAlert}
         {strategies === null && <p className="msg err" role="alert">The strategies could not be read. Reload the page to try again.</p>}
-        {/* one box for the messages of both saves; a failed read of the settings, also after a Reload, shows in one of them */}
+        {/* one box for the messages of both saves; a failed read of the settings shows at most once, in a free note and never beside a conflict */}
         <div className="save-notes">
           <SaveNote saving={saving} reload={reload} card={card} ownOnly={!!signals.saving.note?.conflict} />
-          <SaveNote saving={signals.saving} reload={reload} card={card} ownOnly />
+          <SaveNote saving={signals.saving} reload={reload} card={card} ownOnly={!saving.note || !!saving.note.conflict} />
         </div>
         <AddBot loading={loading} add={(pair) => {
           const name = pair.replace('|', ' ');
