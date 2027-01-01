@@ -465,7 +465,7 @@ is `disabled`. While the account is halted, the reason of an enabled bot is `hal
 pause sends one message. A pause does not end when you change a setting or a strategy, switch the bot off and on, or
 reset a halt.
 
-The **Paper bots** card on the console Settings page shows each paused bot with its reason, also while it is switched
+The **Paper bots** card on the console page Bots shows each paused bot with its reason, also while it is switched
 off. Press `Resume` there to resume the bot. For a bot that is off the button is `Clear pause`, and the bot stays off.
 The Desk and the chart header show the pause too.
 
@@ -620,7 +620,7 @@ Do not revert the handoff change, and do not deploy a commit from before it. The
 
 - `notesFile`, `piBin`, `claudeBin`, `notifierBin` and `sttBin` keep their stored values. No route changes them, because
   `PATCH /api/v1/settings` refuses file and executable paths.
-- The **Paper bots** card changes the enabled state, the strategy and the allocation of a bot, and its button **Add bot**
+- The **Paper bots** card on the page Bots changes the enabled state, the strategy and the allocation of a bot, and its button **Add bot**
   adds a bot that is off. Change the risk and leverage of a bot with `PATCH /api/v1/settings`, as in step 4 of the
   [live switch](#live-switch). Send the whole `bot` block.
 - No console field changes `consoleUrl`. Change it with `PATCH /api/v1/settings`. `switch-launchd.sh up` does not set it.

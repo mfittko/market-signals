@@ -1,12 +1,54 @@
 'use client';
 import { useSearchParams } from 'next/navigation';
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useAddressed } from '@/lib/alerts';
+import { loadSettings, useSettings, type GoSettings } from '@/lib/settings';
+import { Loading } from '@/components/ui';
 
-const TABS = [['bots', 'Bots'], ['alerts', 'Alerts'], ['models', 'Models'], ['providers', 'Providers'], ['filter', 'Filter'], ['theme', 'Theme']] as const;
+const TABS = [['models', 'Models'], ['providers', 'Providers'], ['filter', 'Filter'], ['alerts', 'Alerts'], ['theme', 'Theme']] as const;
 type Tab = (typeof TABS)[number][0];
 type Area = [Tab, ReactNode];
-const tabOf = (hash: string): Tab => (hash === 'notifications' ? 'alerts' : TABS.find(([tab]) => tab === hash)?.[0] ?? 'bots');
+const tabOf = (hash: string): Tab => (hash === 'notifications' ? 'alerts' : TABS.find(([tab]) => tab === hash)?.[0] ?? 'models');
+
+type Loaded = { s: GoSettings['settings']; busy: boolean; reload: () => Promise<boolean>; epoch: number };
+// A page whose cards show the settings. row stands above the title, and aside beside it.
+export function SettingsFrame({ title, row, aside, children }: { title: string; row?: ReactNode; aside?: ReactNode; children: (loaded: Loaded) => ReactNode }) {
+  // The cards wait for the first read of this visit, which waits for the queued saves. If it fails while the tab already holds
+  // settings, the cards start from the held values and each card shows the error. Without held settings there is no card.
+  const [loaded, setLoaded] = useState(false);
+  const load = useCallback(async () => {
+    const ok = await loadSettings();
+    setLoaded(true);
+    return ok;
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const { data, error, loading } = useSettings();
+  // the Reload action of a conflict: the cards start again from the values just read
+  const [epoch, setEpoch] = useState(0);
+  const reload = useCallback(async () => {
+    const ok = await load();
+    if (ok) setEpoch((n) => n + 1); // a failed read keeps the drafts
+    return ok;
+  }, [load]);
+  // the Reload button of the page for a failed first read: it goes away on success, so the heading takes the focus
+  const [recovered, setRecovered] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { if (recovered) heading.current?.focus({ preventScroll: true }); }, [recovered]);
+
+  if (!loaded) return <main className="wrap settings-page">{row}<Loading full /></main>;
+  if (!data) return (
+    <main className="wrap settings-page">{row}<h1>{title}</h1>
+      <div className="msg err" role="alert">The settings could not be read: {error}</div>
+      <p><button type="button" onClick={() => void load().then(setRecovered)}>{loading > 0 ? 'Loading…' : 'Reload'}</button></p>
+    </main>
+  );
+  return (
+    <main className="wrap settings-page">{row}
+      <div className="top"><div className="left"><h1 ref={heading} tabIndex={-1}>{title}</h1></div>{aside}</div>
+      {children({ s: data.settings, busy: loading > 0, reload, epoch })}
+    </main>
+  );
+}
 
 // The cards of the Settings page: one area at a time below a row of tabs. A hidden card stays mounted, so a change of the
 // tab keeps typed text, messages and running saves.

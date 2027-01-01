@@ -4,7 +4,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { api, LOADING_RETRY_MS, money, noSignals, type ApiError, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
-import { BotBadge, decisionsLink, useActiveBots, usePauses } from '@/lib/bots';
+import { BotBadge, decisionsLink, rowId, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
 import { AgentsPanel } from '@/components/AgentsPanel';
 import { useCopilot } from '@/components/Copilot';
@@ -34,12 +34,11 @@ export default function InstrumentPage() {
   return <InstrumentView key={slug} />;
 }
 
-const BOT_SETTINGS = '/settings#bots';
-
-// The bots of the instrument in all timeframes. Each poll of the page reads them again.
+// The bots of the instrument in all timeframes, each with a link to its own row. Each poll of the page reads them again.
 function ActiveBot({ detail }: { detail: InstrumentDetail }) {
-  const grans = useActiveBots(detail).bots?.get(detail.symbol);
-  return grans && <Link href={BOT_SETTINGS} className="chips"><BotBadge grans={grans} /></Link>;
+  const grans = useActiveBots(detail).bots?.get(detail.symbol) ?? {};
+  return Object.entries(grans).flatMap(([state, list]) => list.map((g) => (
+    <Link key={g} href={`/bots#${rowId(`${detail.symbol}|${g}`)}`} className="chips"><BotBadge grans={{ [state]: [g] }} /></Link>)));
 }
 
 function GoBot({ detail }: { detail: InstrumentDetail }) {
@@ -59,7 +58,7 @@ function GoBot({ detail }: { detail: InstrumentDetail }) {
     : paused ? 'paused' : !pauses.active ?'state unknown' : bot.enabled ? 'on' : 'off';
   return (
     <span role="group" aria-label="Paper bot" className="left small">
-      <Link href={BOT_SETTINGS} className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</Link>
+      <Link href={`/bots#${rowId(pair)}`} className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</Link>
       {bot.strategyName && <span>{bot.strategyName}</span>}
       {position && <span>{position.side} {money(position.unrealized)}</span>}
       {/* the margin takes back the height that the tap area adds */}

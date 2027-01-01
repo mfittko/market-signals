@@ -314,7 +314,7 @@ export default function Desk() {
         {shown.length > 0 ? show(shown) : !query && (
           <Card><div className="empty">{rows.length === 0 ? noRows
             // a bot can be on for an instrument that is not listed, and bots is null before its first good read
-            : active && bots?.size === 0 && !rows.some(isActive) ? <>No bot or agent is on. <Link href="/strategies">Create a strategy</Link>. Then add a bot, or switch one on, under <Link href="/settings#bots">Paper bots in Settings</Link>. You can also add an agent on the page of an instrument.</>
+            : active && bots?.size === 0 && !rows.some(isActive) ? <>No bot or agent is on. <Link href="/strategies">Create a strategy</Link>. Then add a bot, or switch one on, under <Link href="/bots">Bots</Link>. You can also add an agent on the page of an instrument.</>
             : `No ${favRows.length ? 'other ' : ''}instruments match these filters.`}
             {rows.length > 0 && (active || market !== 'all') && <p><button type="button" className="show-all" onClick={() => {
               setMarket('all'); pickActive(false);

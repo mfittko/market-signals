@@ -61,7 +61,7 @@ func TestToolPredictionAndDrafts(t *testing.T) {
 	g.View = Thread{}
 	checkTool(t, g, "market_prediction", `{"instrument":"WTICO/USD","granularity":"M5"}`, want)
 	checkTool(t, g, "save_strategy", `{"name":"trend","prompt":"Wait for a confirmed breakout","active":true}`,
-		`{"id":1,"name":"trend","version":1,"note":"draft saved — NOT active; the operator activates it in the card Versions of the Strategies page, or on a card that you propose with activate_strategy in a new message, and assigns the strategy to a bot in the tab Bots of Settings"}`)
+		`{"id":1,"name":"trend","version":1,"note":"draft saved — NOT active; the operator activates it in the card Versions of the Strategies page, or on a card that you propose with activate_strategy in a new message, and assigns the strategy to a bot on the page Bots"}`)
 	for _, name := range []string{"save_strategy", "save_gate_prompt", "save_memory", "draft_alert_rule"} { // before any check of the arguments
 		if out, failed, err := g.Call(t.Context(), name, []byte("{}")); err != nil || !failed || !strings.Contains(out, "ask for the next change in a new message") {
 			t.Fatalf("a second draft with %s: %s %v", name, out, err)

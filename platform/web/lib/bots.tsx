@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { api, type BotPause, type Health } from '@/lib/api';
+import { api, slugOf, type BotPause, type Health } from '@/lib/api';
 import type { GoSettings } from '@/lib/settings';
 import { watcherEntries } from '@/lib/watcher-merge';
 
@@ -12,6 +12,9 @@ export function decisionsLink(pair: string) {
   const [instrument, granularity] = pair.split('|');
   return `/evaluation?${new URLSearchParams({ instrument, granularity })}#bot-decisions`;
 }
+
+// The id of the row of one pair on the page Bots, for example wtico-usd-m5.
+export const rowId = (pair: string) => slugOf(pair).replace('|', '-');
 
 // The active pauses of the paper bots by pair.
 export const pausesOf = (health: Health) => new Map(health.bots?.flatMap((b) => (b.pause ? [[b.combo, b.pause] as [string, BotPause]] : [])));
@@ -75,7 +78,7 @@ export function useActiveBots(refresh?: unknown, tick?: number) {
 export function BotBadge({ grans }: { grans?: Grans }) {
   return STATES.map((state) => grans?.[state] && (
     <span key={state} className={state === 'on' ? 'bot-on' : state === 'paused' ? 'chip warn' : 'chip'}
-      title={state === 'on' ? 'The paper bot is on for this instrument' : state === 'paused' ? 'The paper bot is paused above its loss limit. Resume it on the Settings page' : 'The state of the paper bot could not be read'}>
+      title={state === 'on' ? 'The paper bot is on for this instrument' : state === 'paused' ? 'The paper bot is paused above its loss limit. Resume it on the page Bots' : 'The state of the paper bot could not be read'}>
       {state === 'on' && <span className="dot" aria-hidden="true" />}Bot {state} · {grans[state].join(' ')}
     </span>
   ));

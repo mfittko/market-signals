@@ -495,7 +495,7 @@ func (s *Server) switchBot(ctx context.Context, tx *sql.Tx, args map[string]any)
 	block, _ := cfg.Values["bot"].(map[string]any)
 	bots, _ := block["bots"].(map[string]any)
 	if len(bots) == 0 { // also a flat bot block of an older store
-		return c, chat.Refuse("the settings hold no bot that can be switched. Tell the operator: add the bot in Settings")
+		return c, chat.Refuse("the settings hold no bot that can be switched. Tell the operator: add the bot on the page Bots")
 	}
 	pair := pairArg(args)
 	key, entry := strategy.BotEntry(bots, pair)
@@ -579,7 +579,7 @@ func botNotes(ctx context.Context, tx *sql.Tx, values map[string]any, pair strin
 		reasons = append(reasons, "the strategy "+active.Name+" does not cover this pair")
 	}
 	if !paidDecisions(values) {
-		reasons = append(reasons, "paid decisions are off, and only you can switch them on in Settings")
+		reasons = append(reasons, "paid decisions are off, and only you can switch them on, on the page Bots")
 	}
 	if len(reasons) > 0 {
 		return []string{"The bot will be on, but it opens nothing: " + strings.Join(reasons, "; ") + "."}, state, nil

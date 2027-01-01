@@ -25,11 +25,11 @@
 // checks of the Desk "Split" open 64 instruments with prepared answers and read its sections, categories, texts, parts, prices, search and requests. The
 // landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
-// check measures each tab of the Settings page, one follows the links to a tab, and one
+// check measures the page Bots and each tab of the Settings page, one follows the links to a tab, and one
 // measures the Desk and the instrument page in every design. One check compares the headings of number columns with their
 // figures in the design Ledger, and one reads the sizes of headings and footnote marks in a Markdown answer. The checks of failed reads
 // read what the Desk, the instrument page and the position page keep and say. The copilot checks measure its panel and its button
-// at twelve sizes on eight pages, and the bar and the strip of a voice conversation on two, and compare the layout of a page beside it with the one of a narrower window.
+// at twelve sizes on nine pages, and the bar and the strip of a voice conversation on two, and compare the layout of a page beside it with the one of a narrower window.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -71,6 +71,7 @@ const getJSON = async (path) => {
 const ROUTES = {
   '/': async () => '/',
   '/alerts': async () => '/alerts',
+  '/bots': async () => '/bots',
   '/catalogue': async () => '/catalogue',
   '/evaluation': async () => '/evaluation',
   '/instruments/[slug]': async () => '/instruments/smoke-test',
@@ -237,9 +238,9 @@ const unnamedControls = () => {
 // Runs in the page: each visible control that is too low, with its height and the start of its markup. Buttons that look like
 // a link and the row buttons in the table of versions have no smallest height. The star keeps its own smallest size of
 // 28 by 28 px, which this check does not read.
-const lowControls = () => [...document.querySelectorAll('button, select, input:not([type=checkbox]), summary, .seg, .nav a')]
+const lowControls = () => [...document.querySelectorAll('button, select, input:not([type=checkbox]), summary, .seg, :is(.nav, .settings-tabs) a')]
   .filter((el) => el.checkVisibility() && !el.matches('.linkish, .fav, .versions button'))
-  .map((el) => ({ el, height: el.getBoundingClientRect().height, want: el.matches('.desk-page :is(.seg, select), .settings-tabs button, .nav a') ? 44 : el.matches('.json summary') ? 24 : 40 }))
+  .map((el) => ({ el, height: el.getBoundingClientRect().height, want: el.matches('.desk-page :is(.seg, select), .settings-tabs > *, .nav a') ? 44 : el.matches('.json summary') ? 24 : 40 }))
   .filter(({ height, want }) => height < want)
   .map(({ el, height, want }) => `${height} px, want ${want}: ${el.outerHTML.slice(0, 120)}`);
 // the texts of a chart that touch another text or a mark of a signal
@@ -377,9 +378,9 @@ const PAGE_CHECKS = {
     await row(/^traded.* 0 agents · 1 bot no trades$/).waitFor({ timeout: SETTLE_CAP_MS });
     expect(await row('free').count() === 0, 'the strategy without a bot is under In use');
     // the page opens the first strategy in use
-    await page.getByText('Used by 1 bot. A saved text is active there at once. Archive unlocks when none use it. Switch each bot off or change its strategy under Paper bots in Settings.', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-    const target = await page.getByRole('link', { name: 'Paper bots in Settings', exact: true }).getAttribute('href');
-    expect(target === '/settings#bots', `the link opens ${target}`);
+    await page.getByText('Used by 1 bot. A saved text is active there at once. Archive unlocks when none use it. Switch each bot off or change its strategy under Paper bots.', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const target = await page.locator('main p').getByRole('link', { name: 'Paper bots', exact: true }).getAttribute('href');
+    expect(target === '/bots', `the link opens ${target}`);
     expect(await page.getByRole('button', { name: 'Archive', exact: true }).isDisabled(), 'Archive is enabled while a bot uses the strategy');
     await page.getByRole('button', { name: /^Unused/ }).click();
     await row(/^free.* 0 agents · 0 bots Mean R after costs -0\.21 · 3 trades$/).waitFor({ timeout: SETTLE_CAP_MS });
@@ -948,12 +949,12 @@ Object.assign(PAGE_CHECKS, {
   // the menu has its phone form below 560 px
   ...Object.fromEntries([320, 390, 559, 560, 1440].map((width) => [`the menu shows its links and marks the section of each page at ${width} px`, async (page) => {
     const phone = width < 560;
-    const names = [...(phone ? [] : ['Market Signals']), 'Desk', 'Portfolio', 'Strategies', 'Runs', 'Alerts', 'Settings'];
+    const names = [...(phone ? [] : ['Market Signals']), 'Desk', 'Portfolio', 'Bots', 'Runs', 'Alerts', 'Settings'];
     await stubMarket(page);
     await page.setViewportSize({ width, height: 844 });
     for (const [route, label, href] of [
       ['/', 'Desk', '/'], ['/instruments/[slug]', 'Desk', '/'], ['/portfolio', 'Portfolio', '/portfolio'], ['/evaluation', 'Portfolio', '/portfolio'], ['/positions/[id]', 'Portfolio', '/portfolio'],
-      ['/strategies', 'Strategies', '/strategies'], ['/runs', 'Runs', '/runs'], ['/runs/[id]', 'Runs', '/runs'], ['/runs/coverage', 'Runs', '/runs'], ['/alerts', 'Alerts', '/alerts'], ['/settings', 'Settings', '/settings'],
+      ['/bots', 'Bots', '/bots'], ['/strategies', 'Bots', '/bots'], ['/runs', 'Runs', '/runs'], ['/runs/[id]', 'Runs', '/runs'], ['/runs/coverage', 'Runs', '/runs'], ['/alerts', 'Alerts', '/alerts'], ['/settings', 'Settings', '/settings'],
     ]) {
       await page.goto(BASE + targets[route], { waitUntil: 'load' });
       const links = await page.locator('.nav a').evaluateAll((els) => els.map((el) => {
@@ -969,6 +970,9 @@ Object.assign(PAGE_CHECKS, {
       // the half pixel is for the rounding of the positions
       const wrong = shown.filter((l, i) => l.height < 44 || Math.abs(l.top - shown[0].top) > 0.5 || l.left < (shown[i - 1]?.right ?? 0) - 0.5 || l.right > width + 0.5);
       expect(!phone || !wrong.length, `menu links that are low, outside the row or the window, or overlap: ${JSON.stringify(wrong)}`);
+      if (label !== 'Bots') continue;
+      const parts = await page.locator('main > .settings-tabs:first-child a').evaluateAll((els) => els.map((el) => `${el.textContent} ${el.getAttribute('href')} ${el.getAttribute('aria-current')} ${el.getBoundingClientRect().height >= 44}`));
+      expect(parts.join() === [['Paper bots', '/bots'], ['Strategies', '/strategies']].map(([text, to]) => `${text} ${to} ${to === route ? 'page' : null} true`).join(), `${route} starts with the row ${parts}`);
     }
     await page.goto(BASE + targets['/instruments/[slug]'], { waitUntil: 'load' });
     const reached = [];
@@ -1712,7 +1716,7 @@ Object.assign(PAGE_CHECKS, {
     expect(Math.abs(waiting.height - chart.height) <= 1, `the placeholder is ${waiting.height} px high and the chart ${chart.height} px`);
   },
   'wide screens put the parts of a page side by side and limit the length of a line': async (page) => {
-    const settings = (hash) => () => openSettings(page, hash);
+    const settings = (path) => () => openSettings(page, path);
     const portfolio = async () => {
       const book = FEED.portfolio.portfolio;
       await page.route(/\/api\/v1\/portfolio$/, (route) => route.fulfill({ json: { portfolio: { ...book, trades: book.trades.slice(0, 1) } } })); // so low that all three lists start beside the chart
@@ -1725,9 +1729,9 @@ Object.assign(PAGE_CHECKS, {
     const card = (name) => cardOf(page, name), bot = (name) => page.locator('.bot-table').getByRole('link', { name, exact: true });
     const laptop = { width: 1728, height: 1000 }, desktop = { width: 2560, height: 1300 };
     for (const [viewport, open, part, pairs] of [
-      [laptop, settings('#bots'), bot, [['WTICO/USD M5', 'NAS100/USD M15'], ['XAG/USD M15', 'EUR/USD H1']]],
-      [laptop, settings('#alerts'), card, [[/^Signal alerts per instrument/, 'Alerts and notifications']]],
-      [laptop, settings('#models'), card, [['Chat and model', 'Model of the alert filter']]],
+      [laptop, settings('/bots'), bot, [['NAS100/USD M15', 'EUR/USD H1'], ['WTICO/USD M5', 'XAG/USD M15']]], // the paused ones first
+      [laptop, settings('/settings#alerts'), card, [[/^Signal alerts per instrument/, 'Alerts and notifications']]],
+      [laptop, settings('/settings#models'), card, [['Chat and model', 'Model of the alert filter']]],
       [laptop, portfolio, card, [['Equity', 'Open positions (1)'], ['Equity', 'Closed trades (1)'], ['Equity', /^Agent positions/]]],
       [laptop, () => openFeed(page), card, [['Alert rules', 'Recent'], ['Follow-through watches', 'Recent']]],
       [desktop, instrument, card, [['Prediction', 'Agents']]],
@@ -1840,7 +1844,7 @@ Object.assign(PAGE_CHECKS, {
       await openAlert(page, `granularity=${granularity}`);
       const link = page.locator('.top').getByRole('link', { name: 'Bot on · M5', exact: true });
       await link.waitFor({ timeout: SETTLE_CAP_MS });
-      expect(await link.getAttribute('href') === '/settings#bots', `${granularity}: the label links to ${await link.getAttribute('href')}`);
+      expect(await link.getAttribute('href') === '/bots#smoke-test-m5', `${granularity}: the label links to ${await link.getAttribute('href')}`);
       expect(await page.locator('.top').getByText(/^Bot /).count() === 1, `${granularity}: the header shows more than one bot state`);
     }
     await openAlert(page, 'granularity=M5', ALERT_SIGNALS, { halted: true });
@@ -2096,18 +2100,18 @@ const openDesk = async (page, state, viewport) => {
   await page.goto(BASE + '/', { waitUntil: 'load' });
   await deskTile(page, 'Silver').getByText('Bot paused · M15', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
 };
-// the Settings page with a paused bot, a paused pair without a bot entry and long strategy names, once the late rows of
-// its cards are there
-const openSettings = async (page, hash = '') => {
+// the Settings page or the page Bots with a paused bot, a paused pair without a bot entry and long strategy names, once the
+// late rows of its cards are there
+const openSettings = async (page, path = '/settings') => {
   const bot = (enabled) => ({ enabled, allocationPct: 40, strategyName: 'a-strategy-with-a-very-long-name-of-48-characters' });
   const state = deskState();
   state['/settings'].settings.bot = { bots: { 'WTICO/USD|M5': bot(true), 'NAS100/USD|M15': bot(true), 'XAG/USD|M15': bot(false) } };
   state['/health'].bots = ['NAS100/USD|M15', 'EUR/USD|H1'].map((combo, i) => ({ combo, pause: { id: i + 1, reason: 'closed trades lost 690.00, limit 666.67' } }));
   await stubDesk(page, state);
   await page.goto('about:blank'); // a change of the hash alone loads no page
-  await page.goto(`${BASE}/settings${hash}`, { waitUntil: 'load' });
+  await page.goto(BASE + path, { waitUntil: 'load' });
   // attached, because the tabs hide the cards of the other areas
-  for (const name of ['Resume NAS100/USD M15 paper bot', 'Resume EUR/USD H1 paper bot', 'EUR/USD H1 alerts']) await page.locator(`[aria-label="${name}"]`).waitFor({ state: 'attached', timeout: SETTLE_CAP_MS });
+  for (const name of path === '/bots' ? ['Resume NAS100/USD M15 paper bot', 'Resume EUR/USD H1 paper bot'] : ['EUR/USD H1 alerts']) await page.locator(`[aria-label="${name}"]`).waitFor({ state: 'attached', timeout: SETTLE_CAP_MS });
 };
 const deskTile = (page, name) => page.locator('.tile').filter({ has: page.getByRole('heading', { name, exact: true }) });
 const tileNames = (page) => page.locator('a.card.inst h3').allInnerTexts();
@@ -2474,28 +2478,28 @@ Object.assign(PAGE_CHECKS, {
     // 40 px is the height of the switch with its text in one line
     expect(alerts.height <= 41 && Math.abs(alerts.y + alerts.height / 2 - frames.y - frames.height / 2) <= 1 && alerts.x + alerts.width <= frames.x, `the switch is at ${JSON.stringify(alerts)}, the timeframes are at ${JSON.stringify(frames)}`);
   },
-  'a link to a card of the Settings page shows its title on a landscape phone': async (page) => {
+  'a link to a card of the Settings page and to the page Bots shows its title on a landscape phone': async (page) => {
     for (const viewport of Object.values(LANDSCAPE)) {
       await page.setViewportSize(viewport);
-      for (const [hash, name] of [['#bots', 'Paper bots'], ['#notifications', 'Alerts and notifications']]) {
-        await openSettings(page, hash);
+      for (const [path, name] of [['/bots', 'Paper bots'], ['/settings#notifications', 'Alerts and notifications']]) {
+        await openSettings(page, path);
         const { top, bottom, menu, screen } = await page.getByRole('heading', { name, exact: true }).evaluate((el) => {
           const box = el.getBoundingClientRect();
           return { top: box.top, bottom: box.bottom, menu: document.querySelector('.nav').getBoundingClientRect().bottom, screen: innerHeight };
         });
-        expect(top >= Math.max(0, menu) && bottom > top && bottom <= screen, `${hash}: the title is from ${top} to ${bottom} px, the menu ends at ${menu} px, the screen at ${screen} px`);
+        expect(top >= Math.max(0, menu) && bottom > top && bottom <= screen, `${path}: the title is from ${top} to ${bottom} px, the menu ends at ${menu} px, the screen at ${screen} px`);
         await page.unrouteAll();
       }
     }
   },
-  'each tab of the Settings page has no layout fault at any size, keeps its space above the title, names each control and gives it its height, and the six tabs take at most two rows at 390 px': async (page) => {
+  'the page Bots and each tab of the Settings page have no layout fault at any size, keep their space above the title, name each control and give it its height, and the five tabs take at most two rows at 390 px': async (page) => {
     await openSettings(page);
     const tabs = page.getByRole('tab');
     const names = await tabs.allTextContents();
-    expect(names.join() === 'Bots,Alerts,Models,Providers,Filter,Theme', `the tabs are ${names}`);
-    for (const name of names) {
-      await page.getByRole('tab', { name, exact: true }).click();
-      await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(names.join() === 'Models,Providers,Filter,Alerts,Theme', `the tabs are ${names}`);
+    for (const name of [...names, 'Bots']) {
+      await (name === 'Bots' ? openSettings(page, '/bots') : page.getByRole('tab', { name, exact: true }).click());
+      if (name !== 'Bots') await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       if (name === 'Alerts') await page.getByRole('checkbox', { name: 'EUR/USD H1 alerts', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       // at 721 px, the smallest width with one row for each bot, the row has the least space
       const faults = await measureLayout(page, name === 'Bots' ? [...LAYOUT_SIZES, ...[561, 720, 721].map((width) => ({ ...VIEWPORTS.desktop, width }))] : undefined);
@@ -2860,7 +2864,7 @@ Object.assign(PAGE_CHECKS, {
     await reload(true, 'an unknown stored value');
   },
   'the Desk names the next step only while no bot or agent is on': async (page) => {
-    const step = page.locator('.empty').filter({ hasText: /^No bot or agent is on\. Create a strategy\. Then add a bot, or switch one on, under Paper bots in Settings\. You can also add an agent on the page of an instrument\./ });
+    const step = page.locator('.empty').filter({ hasText: /^No bot or agent is on\. Create a strategy\. Then add a bot, or switch one on, under Bots\. You can also add an agent on the page of an instrument\./ });
     const none = page.locator('.empty').filter({ hasText: /^No instruments match these filters\./ });
     const noStep = async (why) => {
       await none.waitFor({ timeout: SETTLE_CAP_MS });
@@ -2894,7 +2898,7 @@ Object.assign(PAGE_CHECKS, {
     await page.goto(BASE + '/', { waitUntil: 'load' });
     await step.waitFor({ timeout: SETTLE_CAP_MS });
     expect(await none.count() === 0, 'the text about the filters shows too');
-    for (const [name, href] of [['Create a strategy', '/strategies'], ['Paper bots in Settings', '/settings#bots']]) {
+    for (const [name, href] of [['Create a strategy', '/strategies'], ['Bots', '/bots']]) {
       const got = await step.getByRole('link', { name, exact: true }).getAttribute('href');
       expect(got === href, `"${name}" links to ${got}`);
     }
@@ -3898,7 +3902,7 @@ Object.assign(PAGE_CHECKS, {
       }
     };
     for (const [what, load] of [['the Desk', () => openDesk(page, deskState())], ['Portfolio', () => CHART_PAGES.portfolio(page)], ['Strategies', strategies], ['Runs', goto('/runs')],
-      ['Alerts', () => openFeed(page)], ['Settings', () => openSettings(page)], ['Missed decisions', goto('/runs/coverage')], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
+      ['Alerts', () => openFeed(page)], ['Settings', () => openSettings(page)], ['Bots', () => openSettings(page, '/bots')], ['Missed decisions', goto('/runs/coverage')], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
       // the answer on the instrument page also opens a page with the longest name, and the way back keeps the line "Opened". It ends with
       // the card of a changed rule with four conditions, and the next answer has the card of a bot with an open position.
       // the answer on the Alerts page switches a rule off, so the page reads its rules again and shows the mark

@@ -133,7 +133,7 @@ func fitPage(data map[string]any, lists map[string]pageList) (json.RawMessage, e
 // The proposal text of an open run is the exception: it goes in as untrusted data and can mention a headline or a signal reason.
 func (s *Server) pageData(ctx context.Context, p chatPage) (json.RawMessage, error) {
 	switch p.Page {
-	case "desk", "settings":
+	case "desk", "bots", "settings":
 		return s.systemPage(ctx, p.Page == "desk")
 	case "portfolio", "evaluation", "position":
 		return s.paperPage(ctx)
