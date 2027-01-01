@@ -281,6 +281,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
   /* the controls stand in a second row, and the view control at its right side */
   .split-title { gap: 4px 10px; } .split-title > :is(.category, .find) { flex: 1 1 0; } .split-title:has(> .ghost) .category { flex-grow: 2; } .split-title > .ghost { padding-inline: 8px; } .split-title::after { content: ''; flex-basis: 100%; order: 1; } .split-title > label { order: 2; } .split-title .view-select { margin-left: auto; }
   .rows { --chart: 40px; } .rows .split-row > a { grid-template: 'name price' auto 'chart chart' auto 'facts facts' auto / minmax(0, 1fr) auto; gap: 3px 12px; } .rows .fav { height: 44px; margin-top: -6px; }
+  .rows .split-price { display: flex; flex-direction: row-reverse; gap: 8px; } /* an old price and its time on one line, so that no line grows when they arrive */
   .slim .split-row > a { display: grid; grid-template: 'name price' auto 'facts facts' auto / minmax(0, 1fr) auto; gap: 0 10px; padding-block: 2px; } .slim .split-facts { font-size: 12px; line-height: 17px; } .slim .signal { min-width: 0; } .slim .bot-on { padding: 0; background: none; box-shadow: none !important; /* the outline of the design Ledger */ }
 }
 @container page (min-width: 1180px) {

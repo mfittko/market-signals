@@ -3285,17 +3285,16 @@ Object.assign(PAGE_CHECKS, {
     expect(await missing(49).count() === 1, 'a timeframe that the instrument does not have: the text goes away with the tile');
     await put(page, 49);
     expect(lives(49, 'H1') === 1 && await missing(49).count() === 1, `a timeframe that the instrument does not have: the tile asks ${lives(49, 'H1')} times`);
-    // this answer arrives after the tile left, so the tile asks one more time
+    // this answer arrives after the tile left, and the tile shows it after its return without a second request
     held = hold(5, 'live');
     await put(page, 5);
     await settles(page, () => held.length, 1);
     await put(page, 5, -1000);
     await held[0].fulfill(refusal(400, 'no_timeframe'));
     await still(page);
-    answers(5, 'live', refusal(400, 'no_timeframe'));
     await put(page, 5);
     await seen(missing(5));
-    expect(lives(5, 'H1') === 2, `a late answer about the timeframe: the tile asks ${lives(5, 'H1')} times`);
+    expect(lives(5, 'H1') === 1, `a late answer about the timeframe: the tile asks ${lives(5, 'H1')} times`);
     reply = () => false;
     await frames.selectOption('M15');
     await put(page, 49);
@@ -3863,6 +3862,13 @@ Object.assign(PAGE_CHECKS, {
       });
       const wide = viewport.width >= 900, want = view === 'slim' ? { low: wide ? 28 : 44, columns: wide ? 2 : 1, chart: undefined } : { low: viewport.height === 340 ? 48 : 66, columns: 1, chart: viewport.width === 740 || wide ? 56 : 40 };
       expect(Math.floor(found.low) >= want.low && found.columns === want.columns && found.chart === want.chart && (view === 'rows' ? !wide || found.plain <= 70 : !wide || found.plain === 28), `${when}: the rows are ${JSON.stringify(found)}`);
+      if (view === 'rows' && viewport.width === 390) for (const slug of ['de30-eur', 'btc-usd']) { // an old price and its time stand on one line
+        const price = page.locator(`.split-row a[href^="/instruments/${slug}"] .split-price`);
+        await price.scrollIntoViewIfNeeded();
+        await price.locator('.small').waitFor({ timeout: SETTLE_CAP_MS });
+        const { height } = await price.boundingBox();
+        expect(height <= 20, `${when}: the old price of ${slug} is ${height} px high`);
+      }
       await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
       await priced(page);
       const covered = await page.evaluate(() => {

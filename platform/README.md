@@ -453,7 +453,9 @@ instrument in each of them, and the classes `.slim` and `.rows` in `web/app/glob
   this timeframe. "Slim" has no "Candles", and its links name no timeframe. The timeframe of a paused bot comes first.
 - Only a row at most 200 px outside the screen asks for candles. `MiniCandles` keeps the newest 96 bars of an answer and
   the last refusal for the page, so a change of the view within 29 seconds sends no request for an instrument with a stored
-  answer or refusal.
+  answer or refusal. A row of "Rows" asks with `tile=1` and follows the rules of a Desk tile, also for the 4 places and the
+  reuse of bars. A row without the chosen timeframe asks again only when it starts anew, for example after a change of the
+  view, and its refusal is more than 29 seconds old.
 
 A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
 `config/candle-symbols.json`.

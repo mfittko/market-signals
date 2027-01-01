@@ -50,10 +50,11 @@ export function MiniCandles({ slug, gran, near, height: H = 44, bars = 48, price
         refused.delete(key);
         if (!dead) { setCs(cache.get(key)!.cs); setOff(null); }
       } catch (e) {
+        const error = e as ApiError, loading = error.code === 'candles_loading';
+        // also for a card that left; as above, a late answer never replaces a newer one
+        if (!loading && (refused.get(key)?.at ?? -1) <= started) refused.set(key, { at: started, error });
         if (dead) return;
-        const error = e as ApiError;
-        if (error.code === 'candles_loading') { clearTimeout(soon); soon = setTimeout(again, LOADING_RETRY_MS); return; } // the tile stays as it is
-        refused.set(key, { at: started, error });
+        if (loading) { clearTimeout(soon); soon = setTimeout(again, LOADING_RETRY_MS); return; } // the tile stays as it is
         refuse(error);
       }
     };
