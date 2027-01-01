@@ -1806,8 +1806,8 @@ newest trade count. Signals, alerts, agents, predictions and bots never get this
 
 While the source works, the card "Alpaca prices" has the field "Ticker". Enter for example AAPL and press "Find". A dialog
 shows the ticker, the name and the exchange. "Add" stores the instrument, and nothing is stored before. The new instrument
-has the same charts, the same price and the same [signal alerts](#signal-alerts-of-alpaca) as the first funds, and it has no
-bots, agents, predictions or alert rules.
+has the same charts, the same price and the same [signal alerts](#signal-alerts-of-alpaca) as the first funds, and it can have
+[paper bots](#paper-bots-of-alpaca). It has no agents, predictions or alert rules.
 The card also writes it into the favourites of the Desk in this browser, so the Desk "Standard" shows it with each filter.
 "Split" shows it under "All instruments" and under its category "US stocks" or "Funds", also with "Mine". An open Desk in
 another tab can overwrite this entry. To see the instrument then, enter its ticker in the box "Find an instrument" on the
