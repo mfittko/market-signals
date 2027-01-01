@@ -459,7 +459,7 @@ same command with the same folder again until it prints this word.
 
 From now on, the volume holds the live data. An install starts a copy that trades and sends alerts.
 
-### Move 8: Compare the files
+### Move 8: Compare the files (live data)
 
 ```sh
 sums="$(cd "$dir" && shasum -a 256 $files)" && diff <(echo "$sums") \
@@ -479,7 +479,7 @@ kubectl -n "$space" exec market-signals-restore -- sqlite3 /app/platform/.dev/ms
 
 Expected: `1`. Otherwise read the name of the setting again. The alert filter then reads `data/notes.md`.
 
-### Move 9: Create a recovery code
+### Move 9: Create a recovery code (live data)
 
 ```sh
 kubectl -n "$space" exec market-signals-restore -- /app/platform/deploy/entry.sh recovery-code "$login"
@@ -504,8 +504,10 @@ Check before the start: nothing runs on the Mac.
 platform/scripts/switch-launchd.sh status | grep platform-; lsof -nP -iTCP:8080 -sTCP:LISTEN; lsof platform/.dev/ms.db*; echo checked
 ```
 
-Expected: six lines with `not loaded:`, then `checked`, and nothing else. Otherwise do not install. Begin again at Move 4,
-because the Mac can have written new data.
+Expected: six lines with `not loaded:`, then `checked`, and nothing else. Otherwise do not install, because the Mac can have
+written new data. Run the first line of the command in Move 1 again. When the Mac shows another commit than `$commit`, write
+it down and run `commit="<that commit>"`. Then begin again at Move 4. When the Mac shows no commit, follow
+[Back to the Mac before the start](#back-to-the-mac-before-the-start).
 
 Hand over to the recipe: install the version `$commit`. Expected: the copy is ready. From now on, only the cluster trades and
 sends alerts. For every other result, follow [The install fails](#the-install-fails).
@@ -518,7 +520,7 @@ Press "Resume" for the check at the outside service. Expected: a call within 2 m
 kubectl -n "$space" logs deployment/market-signals -c heartbeat --tail=20
 ```
 
-### Move 12: Log in and set the address of the links
+### Move 12: Log in and set the address of the links (live data)
 
 Open the address of the copy. Log in with the recovery code and
 [set up the authenticator](../README.md#set-up-the-authenticator). Expected: the Desk. Otherwise follow the linked section.
@@ -617,7 +619,11 @@ Expected: six lines with `loaded:` and `console: answering`. Otherwise wait a mi
 still does not run, use `MS_ALLOW_LIVE_SWITCH=1 platform/scripts/switch-launchd.sh up`.
 
 The folder of the last backup is void now, because the Mac writes new data. After Move 7, the cluster volume still holds the
-live data, so do not install there. A new try begins at Move 4 and makes a new backup.
+live data, so do not install there.
+
+Before a new try, run the first line of the command in Move 1 again. Expected: the value of `$commit`. When the Mac shows
+another commit, write it down and run `commit="<that commit>"`. Without a commit, do not begin. A new try begins at Move 4
+and makes a new backup.
 
 ## The install fails
 
@@ -737,7 +743,7 @@ platform/scripts/backup.sh restore "$dir"
 Type `restore`. Expected: `restored.`. The Mac has no mark for an incomplete restore, so do not go on without this word. Run
 the same command again with the same folder until it prints this word.
 
-### Way back 5: Prepare the checkout
+### Way back 5: Prepare the checkout (live data)
 
 ```sh
 git fetch origin && git switch --detach "$commit" && git rev-parse HEAD
@@ -799,7 +805,9 @@ When you created a recovery code in Way back 5, log in with it and
 [set up the authenticator](../README.md#set-up-the-authenticator). Then go on with Way back 7.
 
 Otherwise the Mac has the backup that Way back 3 made. With the same login name, the authenticator of the cluster copy works
-on the Mac too. When the Mac asks for a login with another name than the cluster, create a code for that name:
+on the Mac too. When you did not set up an authenticator in Move 12, log in with the recovery code of Move 9
+and [set up the authenticator](../README.md#set-up-the-authenticator). When the Mac asks for a login with another name than the
+cluster, create a code for that name:
 
 ```sh
 (cd platform && go run ./cmd/api -db .dev/ms.db -recovery-code "<login name of the Mac>")
@@ -808,7 +816,7 @@ on the Mac too. When the Mac asks for a login with another name than the cluster
 Expected: one line with 16 characters and one line with the login name of the Mac. With another name, correct it and repeat
 the command. Then [set up the authenticator](../README.md#set-up-the-authenticator).
 
-### Way back 7: Set the address of the links back
+### Way back 7: Set the address of the links back (live data)
 
 ```sh
 sqlite3 -cmd '.timeout 10000' platform/.dev/ms.db \
