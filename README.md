@@ -1,6 +1,6 @@
 # Market Signals
 
-Market Signals is a signal desk for one trader. It alerts you when a market move starts. Agents read the context and advise you. Breaking news for the markets that have a news query comes from a free stack and, with a key, from NewsAPI.ai (the preferred provider). Plain rules guard the exits of every open position. Every trade uses paper money.
+Market Signals is a signal desk for one trader. It alerts you when a market move starts. Agents read the context and advise you. Breaking news for the instruments that have a news query comes from a free stack. Plain rules guard the exits of every open position. Every trade uses paper money.
 
 Project site: https://market-signals.io (vision, architecture and a usage guide).
 
@@ -85,7 +85,7 @@ No command restores the files of the Node engine. If `data/settings.json` is los
 
 ## Testing
 
-Node unit tests of the skills, the platform shell scripts and the console helpers. They make no calls to outside services, with one exception: the test of the `--json` payload in `test/sentinel-news.test.mjs` runs the news CLI without `SENTINEL_NEWS_OFFLINE`, so it reads the free public news sources. It uses no paid provider.
+Node unit tests of the skills, the platform shell scripts and the console helpers. They make no calls to outside services.
 
 ```sh
 npm test

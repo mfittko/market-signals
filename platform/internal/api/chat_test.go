@@ -319,6 +319,8 @@ func TestChatTurn(t *testing.T) {
 	}
 }
 
+const allSources = "Request all the data sources that you need in one reply, with at most 4 tool calls."
+
 func TestChatWithoutInstrument(t *testing.T) {
 	var calls [][]chatMsg
 	s := chatServer(t, func(r *http.Request) string {
@@ -331,7 +333,7 @@ func TestChatWithoutInstrument(t *testing.T) {
 		}
 		return chatAnswer
 	})
-	s.cfg.ChatTools.Sentinel = func(context.Context, string, int, int) ([]byte, error) { t.Error("read the news"); return nil, nil }
+	s.cfg.ChatTools.Sentinel = func(context.Context, string, int) ([]byte, error) { t.Error("read the news"); return nil, nil }
 	if _, err := memory.Save(t.Context(), s.st.DB, "Wait for close", nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +360,7 @@ func TestChatWithoutInstrument(t *testing.T) {
 		t.Errorf("the model did not get the refusal: %v", calls)
 	}
 	const rule = "instruments lists every instrument of the console. Match a common name such as WTI or gold with it, and ask which one is meant only when several fit or none fits."
-	if system := calls[0][0].Content; !strings.Contains(system, rule) {
+	if system := calls[0][0].Content; !strings.Contains(system, rule) || !strings.Contains(system, allSources) {
 		t.Errorf("the system text is %q", system)
 	}
 }

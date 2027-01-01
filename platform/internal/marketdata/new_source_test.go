@@ -116,7 +116,7 @@ func TestAFaultOfANewSourceIsOnlyItsReason(t *testing.T) {
 		}
 		clock := open()
 		k, _, log := newKeeper(t, newStore(map[string]any{"watchers": "ALP/SPY|M5"}), &clock, empty)
-		k.Feeds, k.NewSources = feeds, true
+		k.Feeds = feeds
 		if tick(t, k); strings.Contains(log.String(), secret) || !strings.Contains(log.String(), c.want.Reason) {
 			t.Errorf("log %s", log)
 		}

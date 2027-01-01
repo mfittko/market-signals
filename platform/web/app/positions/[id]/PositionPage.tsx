@@ -30,14 +30,15 @@ export default function PositionPage({ id }: { id: string }) {
     const t = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 10000);
     return () => { alive = false; clearInterval(t); };
   }, [id]);
-  if (err && !d) return <main className="wrap"><p className="msg err">{err}</p></main>;
+  const back = <Link href="/portfolio">← Portfolio</Link>;
+  if (err && !d) return <main className="wrap">{back}<p className="msg err">{err}</p></main>;
   if (!d) return <main className="wrap"><Loading full /></main>;
   const p = d.position, v = pnl(p);
   const events = [...d.events].reverse(); // newest first
   const raised = events.find((e) => ATTENTION.includes(e.kind))?.payload;
   return (
     <main className="wrap grid">
-      <h1><Link href={chartLink(p.instrument, p.granularity)}>{p.instrument}</Link> {p.granularity} {p.side} <span className="muted">advisory #{p.id}</span></h1>
+      <div className="top" style={{ marginBottom: 0 }}><div className="left">{back}<h1><Link href={chartLink(p.instrument, p.granularity)}>{p.instrument}</Link> {p.granularity} {p.side} <span className="muted">advisory #{p.id}</span></h1></div></div>
       {err && <div className="msg err" role="alert" style={{ overflowWrap: 'anywhere' }}>This page shows data from {when(readAt)}, because the last read failed: {err}</div>}
       {p.needsAttention && <p className="msg err">This position needs attention: {raised?.why || raised?.note || GENERAL}. The stop stays in force. Check the events below.</p>}
       <div className="grid stats">

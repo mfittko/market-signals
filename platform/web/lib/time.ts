@@ -11,10 +11,11 @@ export const when = (t: string | number, extra?: Intl.DateTimeFormatOptions) =>
 export const day = (at: string) => when(at, { hour: undefined, minute: undefined });
 export const time = (at: string | number) => when(at, { month: undefined, day: undefined });
 
-// The weekday and time of the last trade of an Alpaca instrument when it is older than 15 minutes at `now`, else undefined.
-// The prefix ALP belongs to the one source whose price is the last trade.
-export const oldTrade = (symbol: string, at: string | null | undefined, now: number) =>
-  (at && symbol.startsWith('ALP/') && now - timeMs(at) > 15 * 60_000 ? when(at, { month: undefined, day: undefined, weekday: 'short' }) : undefined);
+// The weekday and time of a price that is older than 15 minutes at `now`, else undefined.
+export const oldPrice = (at: string | null | undefined, now: number) =>
+  (at && now - timeMs(at) > 15 * 60_000 ? when(at, { month: undefined, day: undefined, weekday: 'short' }) : undefined);
+// The same only for the last trade of an Alpaca instrument. The prefix ALP belongs to the one source whose price is the last trade.
+export const oldTrade = (symbol: string, at: string | null | undefined, now: number) => (symbol.startsWith('ALP/') ? oldPrice(at, now) : undefined);
 
 // The regular trading hours of the exchanges in New York: Monday to Friday, 9:30 to 16:00. It knows no holiday.
 export function inTradingHours(t: number): boolean {

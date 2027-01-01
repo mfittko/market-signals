@@ -175,16 +175,16 @@ test('the check finds a text outside t in each form, and no text in code', () =>
 
 // a file leaves this list when all its texts go through t
 const UNTRANSLATED = `
-  app/alerts/page.tsx app/evaluation/page.tsx app/instruments/[slug]/InstrumentPage.tsx app/page.tsx app/portfolio/alpaca/page.tsx
+  app/alerts/page.tsx app/bots/page.tsx app/evaluation/page.tsx app/instruments/[slug]/InstrumentPage.tsx app/page.tsx app/portfolio/alpaca/page.tsx
   app/portfolio/page.tsx app/positions/[id]/PositionPage.tsx app/runs/[id]/RunPage.tsx app/runs/coverage/page.tsx app/runs/page.tsx
   app/settings/page.tsx app/strategies/page.tsx
   components/ActionCard.tsx components/AgentList.tsx components/AgentsPanel.tsx components/AlertRules.tsx components/AlpacaKey.tsx
   components/AlpacaPrices.tsx components/AutoGrill.tsx components/CandleChart.tsx components/ChatPanel.tsx components/Copilot.tsx
-  components/EquityChart.tsx components/GrillPanel.tsx components/LoginPage.tsx components/MainNav.tsx components/Microphone.tsx
+  components/DeskSplit.tsx components/EquityChart.tsx components/GoBots.tsx components/GrillPanel.tsx components/LoginPage.tsx components/MainNav.tsx components/Microphone.tsx
   components/MiniCandles.tsx components/MoreSettings.tsx components/OandaPrices.tsx components/PredictionPanel.tsx components/RuleDraft.tsx
   components/SettingsTabs.tsx components/ShadowPositions.tsx components/StrategyWizard.tsx components/Voice.tsx components/Watches.tsx components/ui.tsx
-  lib/alerts.ts lib/api.ts lib/bots.tsx lib/chat-stream.ts lib/contract.ts lib/copilot-fill.ts lib/copilot-pages.ts lib/governed-by.ts
-  lib/health-text.ts lib/llm-patch.ts lib/rule-text.ts lib/settings.ts lib/signal-class.ts lib/strategy-conflict.ts`.trim().split(/\s+/);
+  lib/alerts.ts lib/api.ts lib/bots.tsx lib/chat-stream.ts lib/contract.ts lib/copilot-fill.ts lib/copilot-pages.ts lib/desk-order.ts lib/governed-by.ts
+  lib/health-text.ts lib/live-price.ts lib/llm-patch.ts lib/rule-text.ts lib/settings.ts lib/signal-class.ts lib/strategy-conflict.ts`.trim().split(/\s+/);
 // a page for developers, the title of the document, prompts for a model, and the two scripts in the head
 const EXCEPTIONS = ['app/catalogue/page.tsx', 'app/layout.tsx', 'lib/strategy-prompt.ts', 'lib/text.ts', 'lib/theme.ts'];
 

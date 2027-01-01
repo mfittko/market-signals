@@ -112,7 +112,11 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .login { min-height: 100dvh; display: grid; place-content: center; place-items: center; gap: 16px 32px; padding: 12px 16px; }
 .login-brand { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 18px; font-weight: 700; }
 .login form { width: min(340px, calc(100vw - 32px)); overflow-wrap: anywhere; }
-@media (max-height: 500px) and (min-width: 560px) { .login { grid-auto-flow: column; padding-block: 4px; } } /* the form alone needs the height of a phone that is held sideways */
+.login form p { margin: 0; } .login form a { display: inline-block; line-height: 40px; } .login form .mono { font-size: inherit; }
+@media (max-height: 500px) and (min-width: 560px) { /* the form alone needs the height of a phone that is held sideways, so two fields share a row */
+  .login { grid-auto-flow: column; padding-block: 4px; }
+  .login form { width: min(420px, calc(100vw - 260px)); grid-template-columns: 1fr 1fr; align-items: end; } .login form > :is(h1, p, .msg) { grid-column: 1 / -1; } .login form .msg { order: 1; }
+}
 .agent { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .agent:last-child { border-bottom: 0; }
 .tools { display: flex; flex-wrap: wrap; gap: 4px; grid-column: 1 / -1; }
@@ -204,7 +208,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 /* an old price: its time stands beside it in a tile and below it in the list, and no row grows */
 .desk-page .tile .inst .price.old { font-size: inherit; line-height: inherit; white-space: nowrap; }
 .line .mid.old { line-height: 1.2; } .line .old .small { display: block; white-space: nowrap; }
-.line .marks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; } .line .marks > * { white-space: normal; }
+.line .marks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; } :is(.line .marks, .split-facts) > * { white-space: normal; }
 .lines .warnings { grid-column: 7; padding-right: 12px; } .lines .warnings:empty { display: none; }
 .notice { display: flex; align-items: center; width: fit-content; min-height: 44px; color: var(--warn); font-weight: 600; }
 .lines :focus-visible { outline-offset: -2px; } /* the list cuts off everything outside the rows */
@@ -225,6 +229,33 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
   .show-all { min-height: 44px; }
   .tap { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
 }
+/* the other Desk of DeskSplit.tsx: one column, and from 1180 px of page width on the categories stand beside the list */
+.split-desk { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; }
+.split-desk .system { min-height: 0; } .split-desk .msg { margin-bottom: 12px; }
+.split-account { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin-bottom: 8px; }
+.split-views { display: none; }
+.split-views button { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 3px 10px; background: transparent; color: var(--text); font-weight: 500; text-align: left; }
+.split-views button.sub { padding-left: 24px; } .split-views small { display: block; font-size: 12px; font-weight: 600; }
+.split-views button[aria-pressed=true] { background: var(--info-bg); color: var(--info); font-weight: 650; }
+.split-tools, .split-title { display: flex; align-items: center; gap: 8px 12px; } .split-tools > * { flex: 1 1 0; min-width: 0; } .split-tools select { height: 44px; }
+.split-title { flex-wrap: wrap; padding: 8px 0; } .split-title h2 { flex: 1; font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--text); } .split-title > :is(button, .switch) { min-height: 44px; }
+.split-notice { margin: 0; font-weight: 600; } .split-notice:not(:empty) { margin-bottom: 12px; }
+.split-list h3 { margin: 16px 0 6px; font-size: 13px; color: var(--muted); } .split-list section:first-of-type h3 { margin-top: 0; }
+.split-lines, .split-swing { list-style: none; margin: 0; padding: 0; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-card); } .split-swing { padding: 8px 12px; }
+.split-row { display: grid; grid-template-columns: 44px minmax(0, 1fr); } .split-row + .split-row { border-top: 1px solid var(--border); } .split-row:hover { background: var(--surface-2); color: var(--text); }
+.split-row .fav { width: 44px; height: 44px; } :is(.split-row, .split-views) :focus-visible { outline-offset: -2px; }
+.split-row > a { display: grid; grid-template: 'name facts price' auto / minmax(0, 280px) minmax(0, 1fr) auto; gap: 2px 16px; align-items: center; min-height: 44px; padding: 4px 12px 4px 4px; color: inherit; overflow-wrap: anywhere; } .split-row > a:hover { text-decoration: none; }
+.split-row > :is(a, span):first-child { grid-column: 1 / -1; padding-left: 12px; } /* a line without a star */
+.split-name { grid-area: name; } .split-facts { grid-area: facts; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; } .split-facts:empty { display: none; }
+.split-price { grid-area: price; display: grid; min-width: 86px; line-height: 18px; text-align: right; font-weight: 600; white-space: nowrap; } .split-price.muted { font-weight: 400; } /* the time of an old price has room in the lowest row, so nothing moves */
+.split-row .warnings { grid-column: 2; padding-left: 4px; } .split-row .warnings:empty { display: none; }
+@container page (max-width: 699px) { .split-row > a { grid-template: 'name price' auto 'facts facts' auto / minmax(0, 1fr) auto; align-content: center; } }
+@container page (min-width: 1180px) {
+  .split-desk { grid-template-columns: 200px minmax(0, 1fr); column-gap: 24px; } .split-top { grid-column: 1 / -1; }
+  .split-side { position: sticky; top: var(--menu); align-self: start; max-height: calc(100dvh - var(--menu)); overflow-y: auto; }
+  .split-account { display: grid; justify-items: start; gap: 4px; padding: 4px 10px 8px; } .split-views { display: block; } .split-desk .split-tools select, .split-title > button { display: none; }
+}
+@media (max-height: 500px) { @container page (max-width: 1179px) { .split-side { order: 1; margin-top: 8px; } } } /* on a phone that is held sideways the list comes first */
 .good-t { color: var(--good); } .bad-t { color: var(--bad); }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .seg button { border: 0; background: transparent; color: var(--muted); padding: 4px 12px; cursor: pointer; font: inherit; }
@@ -315,15 +346,18 @@ input:not([type=checkbox]) { background: var(--surface); color: var(--text); bor
 .bot-on { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); font-weight: 600; color: var(--good); background: var(--good-bg); border-radius: 999px; padding: 2px 10px; white-space: nowrap; }
 .bot-on .dot { background: var(--good); }
 a:is(.bot-on, .chip), a.chips > *, label.chip { border-radius: var(--radius); } /* a mark that can be pressed is no pill */
+.inst-top :is(a.chips, [aria-label="Paper bot"] > a:first-child) { position: relative; }
+.inst-top :is(a.chips, [aria-label="Paper bot"] > a:first-child)::after { content: ''; position: absolute; inset: -11px 0; } /* a tap area of 44 px */
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: -4px 0 12px; }
 .tabs button { background: none; color: var(--muted); border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; font-weight: 600; }
 .tabs button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); }
 .tabs button:hover:not(:disabled) { filter: none; color: var(--text); }
-/* the Settings page: a row of tabs above one column */
+/* the Settings page and the page Bots: a row of tabs or links above one column */
 .settings-page > * { max-width: 760px; margin-inline: auto; }
-.settings-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; }
-.settings-tabs button { min-height: 44px; padding: 0 8px; background: transparent; color: var(--text); border: 1px solid var(--border); }
-.settings-tabs button[aria-selected=true] { color: var(--accent); border-color: var(--accent); }
+.settings-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; } .grid > .settings-tabs { margin-bottom: 0; }
+.settings-tabs > * { min-height: 44px; padding: 0 8px; background: transparent; color: var(--text); border: 1px solid var(--border); }
+.settings-tabs a { display: flex; align-items: center; border-radius: var(--radius); font-weight: 600; }
+.settings-tabs :is([aria-selected=true], [aria-current]) { color: var(--accent); border-color: var(--accent); }
 .settings-page .bot-fields button:not(.ghost) { border: 1px solid var(--accent); font-weight: 500; } /* the size of the ghost button, so a draft moves nothing */
 .source-funds { margin: 0; padding: 0; list-style: none; } .source-funds li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 0; }
 .source-funds a { display: inline-flex; align-items: center; min-height: 44px; min-width: 0; overflow-wrap: anywhere; } .source-funds button { flex: none; }
@@ -332,12 +366,13 @@ a:is(.bot-on, .chip), a.chips > *, label.chip { border-radius: var(--radius); } 
 .source-choice li { list-style: none; } .source-choice label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .save-note { scroll-margin-bottom: 72px; } /* the message of a save scrolls into view above the bubble */
 /* the message of a save stays at the lower edge of the window beside the bubble, so that a tick at the top of the list does not scroll the page */
-details[open]:has(.source-choice) + div { position: sticky; bottom: 8px; scroll-margin-bottom: 0; margin-right: 36px; background: var(--surface); box-shadow: 0 8px var(--surface); }
-.source-choice input { scroll-margin-bottom: 148px; } /* the message covers no focused checkbox */
+:is(details[open]:has(.source-choice) + div, .scroll:has(> .bot-table) ~ .save-note) { position: sticky; bottom: 8px; scroll-margin-bottom: 0; margin-right: 36px; background: var(--surface); box-shadow: 0 8px var(--surface); }
+.source-choice input, .bot-table :is(a, button, input, select) { scroll-margin-bottom: 148px; } /* the message covers no focused control */
+.bot-control strong { display: inline-block; margin-right: -24px; white-space: nowrap; } /* one line that does not widen the column at 320 px */
 /* a label and its unit share one line above the field */
 .settings-page .filter-form label { display: block; } .settings-page .filter-form label > :is(input, select) { display: block; width: 100%; margin-top: 3px; }
 @media (min-width: 561px) {
-  .settings-tabs { gap: 6px; } .settings-tabs button { padding: 0 12px; }
+  .settings-tabs { gap: 6px; } .settings-tabs > * { padding: 0 12px; }
   .settings-page .filter-form { grid-template-columns: repeat(6, minmax(0, 1fr)); align-items: end; }
   .settings-page .filter-form > * { grid-column: span 3; }
   .settings-page .filter-form > :is(div, :has([type=checkbox])) { grid-column: 1 / -1; }
@@ -421,7 +456,7 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
   .filters:has(> .seg) { flex-wrap: nowrap; margin-bottom: 8px; } .filters > .switch { flex: 1 1 0; min-width: 180px; }
   .desk-page { padding-top: 4px; } .desk-page .top { margin-bottom: 4px; }
   .desk-page .system:not(:has(.msg)) { flex: none; }
-  .desk-page .finder { flex: 1 1 150px; min-width: 0; max-width: 240px; } .desk-page .find { width: 100%; } .desk-page .realized .won { display: none; } /* the box shares the row of the title, and the number of trades won would take its room */
+  .desk-page .finder { flex: 1 1 150px; min-width: 0; max-width: 240px; } .desk-page .find { width: 100%; } .desk-page .top .realized .won { display: none; } /* the box shares the row of the title, and the number of trades won would take its room */
   .desk-page .top .controls { display: none; }
   .desk-page .controls.below { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
   /* the instrument page: the title has the first row, the alerts and the timeframes share the second one */
@@ -435,7 +470,6 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
   .strat textarea { max-width: 120ch; }
   .settings-page > * { max-width: 1776px; margin-inline: 0; }
   .settings-area { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-  .settings-area > :has(.bot-table) { grid-column: 1 / -1; }
   @media (height > 500px) { /* higher than a landscape phone; from this height the two table rows of a bot are one */
     .chart-wait { min-height: calc(clamp(380px, 50vh, 640px) + 66px); } /* the chart with its toolbar and its legend */
     .settings-page .scroll:has(> .bot-table) { grid-template-columns: repeat(2, auto minmax(0, 2fr) minmax(0, 5fr)); } /* two bots share a row */

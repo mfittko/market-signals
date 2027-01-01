@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { api, type BotPause, type Health } from '@/lib/api';
+import { api, slugOf, type BotPause, type Health } from '@/lib/api';
 import type { GoSettings } from '@/lib/settings';
 import { watcherEntries } from '@/lib/watcher-merge';
 
@@ -12,6 +12,9 @@ export function decisionsLink(pair: string) {
   const [instrument, granularity] = pair.split('|');
   return `/evaluation?${new URLSearchParams({ instrument, granularity })}#bot-decisions`;
 }
+
+// The id of the row of one pair on the page Bots, for example wtico-usd-m5.
+export const rowId = (pair: string) => slugOf(pair).replace('|', '-');
 
 // The active pauses of the paper bots by pair.
 export const pausesOf = (health: Health) => new Map(health.bots?.flatMap((b) => (b.pause ? [[b.combo, b.pause] as [string, BotPause]] : [])));
@@ -31,12 +34,14 @@ export function usePauses(refresh: unknown): Pauses | undefined {
 }
 
 const STATES = ['on', 'paused', 'state unknown'] as const;
-type Grans = Partial<Record<(typeof STATES)[number], string[]>>;
+export type Grans = Partial<Record<(typeof STATES)[number], string[]>>;
 
 // Instruments whose paper bot is switched on or paused, with the timeframes of each state. A changed refresh reads again.
 // A changed tick reads again only when a part of the last read failed, because each read also reads the settings and the health.
-export function useActiveBots(refresh?: unknown, tick?: number): Map<string, Grans> | null {
+// ok tells whether the last read got both, and is undefined before the first one ends.
+export function useActiveBots(refresh?: unknown, tick?: number) {
   const [bots, setBots] = useState<Map<string, Grans> | null>(null);
+  const [ok, setOk] = useState<boolean>();
   const last = useRef<Map<string, BotPause>>(new Map()); // the pauses of the last successful health read
   const failed = useRef(false);
   const [retry, setRetry] = useState(0);
@@ -59,20 +64,21 @@ export function useActiveBots(refresh?: unknown, tick?: number): Map<string, Gra
       return m;
     };
     // a failed read keeps the pairs of the last answer with an unknown state; without one it shows no indicator
-    read().then((m) => { if (!dead) setBots(m); }, () => {
+    read().then((m) => { if (!dead) { setBots(m); setOk(!failed.current); } }, () => {
       if (dead) return;
       failed.current = true;
+      setOk(false);
       setBots((old) => old && new Map([...old].map(([inst, grans]) => [inst, { 'state unknown': Object.values(grans).flat() }])));
     });
     return () => { dead = true; };
   }, [refresh, retry]);
-  return bots;
+  return { bots, ok, setOk };
 }
 
 export function BotBadge({ grans }: { grans?: Grans }) {
   return STATES.map((state) => grans?.[state] && (
     <span key={state} className={state === 'on' ? 'bot-on' : state === 'paused' ? 'chip warn' : 'chip'}
-      title={state === 'on' ? 'The paper bot is on for this instrument' : state === 'paused' ? 'The paper bot is paused above its loss limit. Resume it on the Settings page' : 'The state of the paper bot could not be read'}>
+      title={state === 'on' ? 'The paper bot is on for this instrument' : state === 'paused' ? 'The paper bot is paused above its loss limit. Resume it on the page Bots' : 'The state of the paper bot could not be read'}>
       {state === 'on' && <span className="dot" aria-hidden="true" />}Bot {state} · {grans[state].join(' ')}
     </span>
   ));

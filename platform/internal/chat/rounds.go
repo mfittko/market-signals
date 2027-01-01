@@ -4,14 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 )
 
-const maxRounds = 8
+const (
+	maxRounds = 8
+	maxCalls  = 4 // of one round
+)
 
 // ModelSteps runs one turn under StreamReply. The model buffers each message,
 // so only the final answer yields a delta. Use a fresh ToolGateway per turn.
@@ -49,33 +54,51 @@ func ModelSteps(model runtime.Chatter, g *ToolGateway, system, user string) iter
 				if err := ctx.Err(); err != nil {
 					return "", err
 				}
+				start := time.Now()
 				msg, _, err := model.Chat(runtime.WithCall(ctx, site, 0), req)
-				if err != nil {
-					return "", err
+				took := time.Since(start)
+				if err == nil {
+					calls, err = validateReply(msg, allowed, round)
 				}
-				calls, err = validateReply(msg, allowed, round)
+				content, _ := msg["content"].(string)
+				g.logStep("round", site, took, len(content), "calls", len(calls))
 				if err != nil {
 					return "", err
 				}
 				if len(calls) == 0 {
-					return msg["content"].(string), nil
+					return content, nil
 				}
 				messages = append(messages, map[string]any{"role": "assistant", "content": msg["content"], "tool_calls": msg["tool_calls"]})
 				return "", nil
 			})) || len(calls) == 0 {
 				return
 			}
-			for _, c := range calls {
+			give := func(c toolCall, result string) {
+				messages = append(messages, map[string]any{"role": "tool", "tool_call_id": c.id, "content": result})
+			}
+			waiting, refused := calls[:min(len(calls), maxCalls)], calls[min(len(calls), maxCalls):]
+			for len(waiting) > 0 {
+				n := 1 // the next call and, after a read, the reads that directly follow
+				for isRead(waiting[0]) && n < len(waiting) && isRead(waiting[n]) {
+					n++
+				}
+				group := waiting[:n]
+				waiting = waiting[n:]
 				if !yield(chatStep(func(ctx context.Context) (string, error) {
-					result, _, err := g.Call(ctx, c.name, c.args)
+					results, err := g.callAll(ctx, group)
 					if err != nil {
 						return "", err
 					}
-					messages = append(messages, map[string]any{"role": "tool", "tool_call_id": c.id, "content": result})
+					for i, c := range group {
+						give(c, results[i].text)
+					}
 					return "", nil
 				})) {
 					return
 				}
+			}
+			for _, c := range refused {
+				give(c, toolOutput(fmt.Sprintf("one reply can make at most %d tool calls, so this one did not run. Ask for it in the next reply", maxCalls)))
 			}
 		}
 	}
@@ -107,7 +130,7 @@ func validateReply(msg map[string]any, allowed map[string]map[string]any, round 
 	if len(raw) == 0 && strings.TrimSpace(content) == "" {
 		return nil, errors.New("empty chat answer")
 	}
-	if len(raw) > 4 || (round == maxRounds && len(raw) > 0) {
+	if round == maxRounds && len(raw) > 0 {
 		return nil, errors.New("chat tool budget exhausted")
 	}
 	seen := make(map[string]bool)

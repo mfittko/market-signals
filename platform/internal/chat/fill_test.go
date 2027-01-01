@@ -13,9 +13,9 @@ import (
 
 func TestFillFormFieldsOfTheMap(t *testing.T) {
 	raw := string(pagesJSON)
-	for _, paid := range []string{"filterMaxCompletionTokens", "Filter completion token limit", "NEWSAPI_AI_MODE", "NewsAPI.ai mode", "GNEWS_MODE", "GNews mode"} {
-		if strings.Contains(raw, paid) {
-			t.Errorf("the map holds %s, which changes paid calls", paid)
+	for _, setting := range []string{"filterMaxCompletionTokens", "Filter completion token limit", "NEWSAPI_AI_MODE", "NewsAPI.ai mode", "GNEWS_MODE", "GNews mode"} {
+		if strings.Contains(raw, setting) {
+			t.Errorf("the map must not hold %s", setting)
 		}
 	}
 	for _, p := range Pages {
@@ -143,7 +143,7 @@ func TestModelStepsFillForm(t *testing.T) {
 		"key field":                {"settings", settingsForm + `{"field":"Pushover user key","value":"x"}]}`, "", numbers},
 		"filters":                  {"alerts", `{"form":"filters","fields":[{"field":"Kind","value":"Alert rules"},{"field":"hide filtered-out signals","value":"off"}]}`, `Kind: Alert rules, hide filtered-out signals: off [{"field":"Kind","value":"Alert rules"},{"field":"hide filtered-out signals","value":"off"}]`, ""},
 		"unknown value":            {"alerts", `{"form":"filters","fields":[{"field":"Kind","value":"rule"}]}`, "", "Kind: unknown value, expected one of: All, Signals, Agent proposals"},
-		"address as value":         {"settings", `{"form":"filters","fields":[{"field":"Tab","value":"https://example.com/"}]}`, "", "Tab: unknown value, expected one of: Bots, Alerts, Models, Providers, Filter, Theme"},
+		"address as value":         {"settings", `{"form":"filters","fields":[{"field":"Tab","value":"https://example.com/"}]}`, "", "Tab: unknown value, expected one of: Models, Providers, Filter, Alerts, Theme"},
 		"filter of another page":   {"alerts", `{"form":"filters","fields":[{"field":"Filter strategies","value":"All"}]}`, "", "field: Filter strategies is on the page strategies. Open it first with open_page"},
 		"unknown filter":           {"alerts", `{"form":"filters","fields":[{"field":"Side","value":"buy"}]}`, "", "field: unknown, expected one of: Kind, hide filtered-out signals"},
 		"page without filters":     {"portfolio", `{"form":"filters","fields":[{"field":"Side","value":"buy"}]}`, "", "form: this page has no filters. The system text lists the pages with filters."},

@@ -1,7 +1,8 @@
 'use client';
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { api, type ApiError } from '@/lib/api';
 import { ContractError, evaluationSchema, reviewsSchema, type Evaluation, type Reviews } from '@/lib/contract';
 import { FILLED, unmarkReplaced } from '@/lib/copilot-fill';
@@ -9,6 +10,7 @@ import { STRATEGIES_CHANGED, strategyConflict } from '@/lib/strategy-conflict';
 import { day } from '@/lib/time';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { useCopilot } from '@/components/Copilot';
+import { BotsRow } from '@/components/MainNav';
 import { Sharpen, type Scope } from '@/components/AutoGrill';
 import { StrategyWizard } from '@/components/StrategyWizard';
 
@@ -135,8 +137,11 @@ const beside = (failed: string, result: Msg): Msg => {
 };
 // a stable ref, so only the opening of the wizard scrolls and not each render
 const intoView = (el: HTMLElement | null) => { el?.scrollIntoView({ block: 'start' }); };
+// the list stands above the details, and beside them on a landscape phone of any width, where a long list has scrolled them away
+const onPhone = () => document.querySelector('.page')!.clientWidth <= 900 || window.matchMedia('(max-height: 500px) and (min-width: 560px)').matches;
 
 export default function StrategiesPage() {
+  const router = useRouter();
   const [list, setList] = useState<Summary[] | null>(null);
   const [sel, setSel] = useState<string | null>(null);
   const [versions, setVersions] = useState<Version[]>([]);
@@ -179,12 +184,12 @@ export default function StrategiesPage() {
     msgEl.current?.scrollIntoView({ block: 'center' });
     if (document.activeElement?.matches('body, :disabled')) msgEl.current?.focus({ preventScroll: true });
   }, [msg]);
-  // a tap in the list on a phone shows the details once they have loaded
+  // a tap in the list or an address with a name on a phone shows the details once they and the list above them have loaded
   useEffect(() => {
-    if (!versions.length || !toDetails.current) return;
+    if (!list || !versions.length || !toDetails.current) return;
     toDetails.current = false;
     intoView(details.current);
-  }, [versions]);
+  }, [versions, list]);
 
   const loadList = useCallback(async () => {
     const r = await api<{ strategies: Summary[] }>('/strategies');
@@ -243,6 +248,8 @@ export default function StrategiesPage() {
     loadList().then((l) => {
       if (intent.current !== own) return;
       const target = l.find((s) => s.name === want);
+      if (want && !target) return setMsg({ ok: false, text: `The strategy ${want} does not exist` });
+      toDetails.current = !!target && onPhone();
       if (target) setFilter(target.archived ? "archived" : inUse(target) ? "inuse" : "unused");
       const first = target?.name ?? l.find((s) => matches(s, "inuse"))?.name ?? l[0]?.name;
       if (first) return open(first);
@@ -275,16 +282,26 @@ export default function StrategiesPage() {
 
   // Asks before an action that replaces unsaved text or closes a named wizard. Safari does not focus a clicked button, so
   // the opener focuses itself and the dialog returns the focus to it.
-  function askFirst(e: MouseEvent<HTMLButtonElement>, go: () => void) {
+  function askFirst(e: { currentTarget: HTMLElement }, go: () => void) {
     if (!unsaved && !(wizard && wizardName.current.trim())) return go();
     e.currentTarget.focus();
     afterDiscard.current = go;
     discardDialog.current?.showModal();
   }
+  // A link to the page Bots can stand anywhere in the window, also in the menu. A click that opens a new tab passes.
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      const link = (e.target as Element).closest<HTMLAnchorElement>('a[href^="/bots"]:not([target])');
+      if (!link || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault(); // before the link of the router sees the click
+      askFirst({ currentTarget: link }, () => router.push(link.pathname + link.hash));
+    };
+    addEventListener('click', onClick, true);
+    return () => removeEventListener('click', onClick, true);
+  });
   const tap = (name: string) => {
     intent.current++;
-    // the list stands above the details, and beside them on a landscape phone of any width, where a long list has scrolled them away
-    const phone = document.querySelector('.page')!.clientWidth <= 900 || window.matchMedia('(max-height: 500px) and (min-width: 560px)').matches;
+    const phone = onPhone();
     // the Discard dialog can keep the tap of an old render, so the refs hold the strategy and the text that are open now
     const text = activeText.current;
     if (latest.current?.name === name && text != null) {
@@ -330,11 +347,12 @@ export default function StrategiesPage() {
 
   return (
     <main className="wrap grid">
+      <BotsRow />
       <h1>Strategies</h1>
       <p className="muted small" style={{ margin: 0 }}>
         Agents and paper bots judge entries with the active version of their strategy. Saving adds a new version and makes it active. Older versions stay, so any change can be rolled back.
       </p>
-      {msg && <p ref={msgEl} tabIndex={-1} className={`msg ${msg.ok ? 'ok' : 'err'}`} role={msg.ok ? 'status' : 'alert'}>{msg.text}{(msg.reload || !list) && <> <button className="ghost" disabled={busy} onClick={(e) => (list ? void run(sel!, async () => {}) : askFirst(e, () => window.location.reload()))}>Reload</button></>}</p>}
+      {msg && <p ref={msgEl} tabIndex={-1} className={`msg ${msg.ok ? 'ok' : 'err'}`} style={{ overflowWrap: 'anywhere' }} role={msg.ok ? 'status' : 'alert'}>{msg.text}{(msg.reload || !list) && <> <button className="ghost" disabled={busy} onClick={(e) => (list ? void run(sel!, async () => {}) : askFirst(e, () => window.location.reload()))}>Reload</button></>}</p>}
       <div className="grid strat">
         <Card title="All strategies">
           <div role="group" aria-label="Filter strategies" data-copilot="Filter strategies" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
@@ -353,7 +371,8 @@ export default function StrategiesPage() {
                   <button className={s.name === sel ? '' : 'ghost'} style={{ width: '100%', textAlign: 'left' }} onClick={(e) => askFirst(e, () => tap(s.name))} aria-current={s.name === sel}>
                     <strong>{s.name}</strong>
                     <div className="small">{s.archived ? "archived" : (s.activeVersion == null ? "no active version" : `v${s.activeVersion} active`)} · {count(s.versions, 'version')} · {count(s.agents, 'agent')} · {count(s.bots, 'bot')}</div>
-                    <div className="small num">{activeResult(s, board)}</div>
+                    {/* the line keeps its height, so a late answer does not push the opened strategy off a phone screen */}
+                    <div className="small num" style={{ minHeight: '1lh' }}>{activeResult(s, board)}</div>
                   </button>
                 </li>
               ))}
@@ -382,7 +401,7 @@ export default function StrategiesPage() {
               : <button ref={archiveToggle} className="ghost" disabled={busy || inUse(cur)} title={(cur?.agents ?? 0) > 0 ? "Assign its agents another strategy first" : inUse(cur) ? "Switch its bots off or give them another strategy first" : "Archive this strategy"}
                   onClick={(e) => { e.currentTarget.focus(); archiveDialog.current?.showModal(); }}>Archive</button>}>
               {archived && <p className="msg" style={{ marginTop: 0 }}>This strategy is archived. It is read-only and no agent can use it.</p>}
-              {!archived && cur && inUse(cur) && <p className="muted small" style={{ marginTop: 0 }}>Used by {[cur.agents > 0 && count(cur.agents, 'agent'), cur.bots > 0 && count(cur.bots, 'bot')].filter(Boolean).join(' and ')}. Archive unlocks when none use it.{cur.bots > 0 && <> Switch each bot off or change its strategy under <Link href="/settings#bots">Paper bots in Settings</Link>.</>}</p>}
+              {!archived && cur && inUse(cur) && <p className="muted small" style={{ marginTop: 0 }}>Used by {[cur.agents > 0 && count(cur.agents, 'agent'), cur.bots > 0 && count(cur.bots, 'bot')].filter(Boolean).join(' and ')}. A saved text is active there at once. Archive unlocks when none use it.{cur.bots > 0 && <> Switch each bot off or change its strategy under <Link href="/bots">Paper bots</Link>.</>}</p>}
               <form onSubmit={(e) => { e.preventDefault(); void run(sel, () => save(sel, draft), `${sel}: Saved as a new version. It is active now.`); }}>
                 <textarea ref={editor} value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} aria-label="Strategy prompt" data-copilot="Strategy prompt" readOnly={archived || busy}
                   style={{ width: '100%', fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5, boxSizing: 'border-box' }} />

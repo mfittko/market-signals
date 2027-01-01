@@ -56,13 +56,13 @@
 :root[data-design=ledger] .tool { background: none; color: var(--muted); box-shadow: inset 0 0 0 1px var(--border); }
 
 /* controls */
-:root[data-design=ledger] :is(button.ghost, .seg, .settings-tabs button) { background: var(--surface); border-color: var(--field); color: var(--text); }
+:root[data-design=ledger] :is(button.ghost, .seg, .settings-tabs > *) { background: var(--surface); border-color: var(--field); color: var(--text); }
 :root[data-design=ledger] .seg { border-radius: 3px; }
 :root[data-design=ledger] .seg button { border-radius: 0; }
 :root[data-design=ledger] .seg button + button { border-left: 1px solid var(--border); }
 :root[data-design=ledger] .seg button[aria-pressed=true] { font-weight: 600; }
 :root[data-design=ledger] .tabs button[aria-selected=true] { background: var(--surface-2); color: var(--text); }
-:root[data-design=ledger] .settings-tabs button[aria-selected=true] { background: var(--surface-2); border-color: var(--accent); color: var(--accent); }
+:root[data-design=ledger] .settings-tabs :is([aria-selected=true], [aria-current]) { background: var(--surface-2); border-color: var(--accent); color: var(--accent); }
 
 /* Grid: content hangs from a heavy rule, the choice stands on one. Ink shows structure, ultramarine shows what you can press. */
 :root[data-design=grid] {
@@ -107,10 +107,10 @@
 :root[data-design=grid] :is(.nav a, .seg button, .tabs button) { background: none; color: var(--text); }
 :root[data-design=grid] .seg { border-color: transparent transparent var(--field); border-radius: 0; }
 :root[data-design=grid] .settings-tabs { border-bottom: 1px solid var(--field); }
-:root[data-design=grid] .settings-tabs button { border-color: transparent; }
-:root[data-design=grid] :is(.nav a, .tabs button, .settings-tabs button) { border-radius: var(--radius) var(--radius) 0 0; }
+:root[data-design=grid] .settings-tabs > * { border-color: transparent; }
+:root[data-design=grid] :is(.nav a, .tabs button, .settings-tabs > *) { border-radius: var(--radius) var(--radius) 0 0; }
 :root[data-design=grid] .seg button { border-radius: var(--radius); } /* a row that wraps has no rule below its first line */
-:root[data-design=grid] :is(.nav a[aria-current]:not(.brand), .seg button[aria-pressed=true], [role=tab][aria-selected=true], .wizard-steps li.on) { background: var(--rule); border-color: var(--rule); color: var(--on-rule); text-decoration: none; }
+:root[data-design=grid] :is(.nav a[aria-current]:not(.brand), .seg button[aria-pressed=true], [role=tab][aria-selected=true], .settings-tabs a[aria-current], .wizard-steps li.on) { background: var(--rule); border-color: var(--rule); color: var(--on-rule); text-decoration: none; }
 :root[data-design=grid] [role=tab][aria-selected=true] .muted { background: none; color: inherit; }
 :root[data-design=grid] .nav a[aria-current]:not(.brand):focus-visible { outline-color: currentColor; outline-offset: -4px; }
 @media (max-width: 559px) { :root[data-design=grid] .nav a[aria-current] img { border-bottom-color: transparent; } }
@@ -178,8 +178,8 @@
 /* status signs have the corners of a plate */
 :root[data-design=signpost] :is(.chip, .pill, .bot-on, .tool, .tools li, .wizard-steps li) { border-radius: 3px; }
 /* controls: solid when chosen, outlined when not */
-:root[data-design=signpost] :is(button.ghost, .seg, .settings-tabs button, .choice) { background: var(--surface); border-color: var(--field); border-radius: var(--radius); color: var(--text); }
+:root[data-design=signpost] :is(button.ghost, .seg, .settings-tabs > *, .choice) { background: var(--surface); border-color: var(--field); border-radius: var(--radius); color: var(--text); }
 :root[data-design=signpost] .seg button { background: none; color: var(--text); font-weight: 500; }
-:root[data-design=signpost] :is(.seg button[aria-pressed=true], .settings-tabs button[aria-selected=true]) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+:root[data-design=signpost] :is(.seg button[aria-pressed=true], .settings-tabs :is([aria-selected=true], [aria-current])) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 :root[data-design=signpost] .choice:is([aria-pressed=true], [aria-current]) { border-color: var(--accent); }
 :root[data-design=signpost] input[type=checkbox] { accent-color: var(--accent); }

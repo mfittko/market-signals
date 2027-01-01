@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -61,7 +63,7 @@ func TestToolPredictionAndDrafts(t *testing.T) {
 	g.View = Thread{}
 	checkTool(t, g, "market_prediction", `{"instrument":"WTICO/USD","granularity":"M5"}`, want)
 	checkTool(t, g, "save_strategy", `{"name":"trend","prompt":"Wait for a confirmed breakout","active":true}`,
-		`{"id":1,"name":"trend","version":1,"note":"draft saved — NOT active; the operator activates it in the card Versions of the Strategies page, or on a card that you propose with activate_strategy in a new message, and assigns the strategy to a bot in the tab Bots of Settings"}`)
+		`{"id":1,"name":"trend","version":1,"note":"draft saved — NOT active; the operator activates it in the card Versions of the Strategies page, or on a card that you propose with activate_strategy in a new message, and assigns the strategy to a bot on the page Bots"}`)
 	for _, name := range []string{"save_strategy", "save_gate_prompt", "save_memory", "draft_alert_rule"} { // before any check of the arguments
 		if out, failed, err := g.Call(t.Context(), name, []byte("{}")); err != nil || !failed || !strings.Contains(out, "ask for the next change in a new message") {
 			t.Fatalf("a second draft with %s: %s %v", name, out, err)
@@ -80,7 +82,7 @@ func TestToolPredictionAndDrafts(t *testing.T) {
 func TestToolsWithoutChartNameTheMissingInstrument(t *testing.T) {
 	g := predictionGateway(t)
 	g.View = Thread{}
-	g.Sentinel = func(context.Context, string, int, int) ([]byte, error) { t.Error("read the news"); return nil, nil }
+	g.Sentinel = func(context.Context, string, int) ([]byte, error) { t.Error("read the news"); return nil, nil }
 	const chart = "name an instrument and a granularity"
 	for _, tc := range [][3]string{
 		{"sentinel_news", "{}", "name an instrument"},
@@ -102,8 +104,10 @@ func TestToolsWithoutChartNameTheMissingInstrument(t *testing.T) {
 
 func TestToolNewsAndRates(t *testing.T) {
 	const articles = `{"articles":[{"title":"Test","fullUrl":"https://example.test/a"}],"meta":{"degraded":false}}`
-	const sentinel = `{"items":[{"source":"gdelt","title":"Alert","timeIso":null,"summary":null,"url":null,"tone":-6,"themes":null,"escalation":true,"provider":"gdelt"}],"escalation":true,"asOf":"2026-01-01T00:00:00.000Z","meta":{"instrument":"WTICO/USD","hours":12,"yahooSymbol":null}}`
+	const alert = `{"source":"gdelt","title":"Alert","time":"2026-01-01T00:00:00Z","summary":"s","url":"https://example.test/n","escalation":true`
+	const sentinel = `{"items":[` + alert + `}],"escalation":true,"newest":"2026-01-01T00:00:00Z","oldest":"2026-01-01T00:00:00Z","lastRead":"2026-01-01T01:00:00Z","missing":["yahoo"],"leftOut":%d}`
 	const url = "https://www.fxempire.com/api/v1/en/commodities/rates?instruments=gold%2Csilver&includeFullData=true&includeSparkLines=false"
+	older := ""
 	g := &ToolGateway{
 		View: Thread{Instrument: new("WTICO/USD")},
 		Articles: func(ctx context.Context, hours, maxItems int) (string, error) {
@@ -112,11 +116,11 @@ func TestToolNewsAndRates(t *testing.T) {
 			}
 			return articles, nil
 		},
-		Sentinel: func(ctx context.Context, instrument string, hours, maxItems int) ([]byte, error) {
-			if instrument != "WTICO/USD" || hours != 12 || maxItems != 15 {
-				t.Fatalf("sentinel: %s %d %d", instrument, hours, maxItems)
+		Sentinel: func(ctx context.Context, instrument string, hours int) ([]byte, error) {
+			if instrument != "WTICO/USD" || hours != 12 && hours != 336 {
+				t.Fatalf("sentinel: %s %d", instrument, hours)
 			}
-			return []byte(strings.TrimSuffix(sentinel, "}") + `,"observed":[1],"shadowItems":[2],"gnewsShadowItems":[3]}`), nil
+			return []byte(`{"items":[` + older + alert + `,"rejected":true}],"query":"(oil)","lastRead":"2026-01-01T01:00:00Z","missing":["yahoo"]}`), nil
 		},
 		Rates: func(ctx context.Context, requestURL string) ([]byte, error) {
 			if requestURL != url {
@@ -126,7 +130,23 @@ func TestToolNewsAndRates(t *testing.T) {
 		},
 	}
 	checkTool(t, g, "fxempire_articles", `{"hours":72,"maxItems":20}`, articles)
-	checkTool(t, g, "sentinel_news", `{"instrument":"-","hours":73,"maxItems":0}`, sentinel)
+	checkTool(t, g, "sentinel_news", `{"instrument":"-","hours":337,"maxItems":0}`, fmt.Sprintf(sentinel, 0))
+	older = `{"title":"Hormuz","time":"2025-12-31T00:00:00Z"},`
+	for i := range 6 {
+		older += fmt.Sprintf(`{"title":"Newer %d","time":"2025-12-31T00:01:0%dZ"},`, i, i)
+	}
+	out, failed, err := g.Call(t.Context(), "sentinel_news", []byte(`{"hours":336,"maxItems":6,"about":"Hormuz"}`))
+	if err != nil || failed || !strings.Contains(out, `"leftOut":2`) || !strings.Contains(out, "Hormuz") || strings.Contains(out, "Newer 0") {
+		t.Errorf("14 days: %s %v", out, err)
+	}
+	for _, def := range g.Defs() {
+		if data, _ := json.Marshal(def); def.Name == "sentinel_news" && regexp.MustCompile(`(?i)paid|newsapi|gnews`).MatchString(string(data)+out) {
+			t.Errorf("%s promises paid news", data)
+		}
+		if def.Name == "sentinel_news" && !strings.Contains(def.Description, "GDELT is in missing only when its last finished read failed") {
+			t.Errorf("%q does not say when GDELT is missing", def.Description)
+		}
+	}
 	checkTool(t, g, "live_rates", `{"market":"commodities","slugs":"gold,,silver"}`,
 		`{"ok":true,"mode":"rates","market":"commodities","slugs":["gold","silver"],"requestUrl":"`+url+`","count":2,"rates":[
 		{"slug":"gold","name":"Gold","symbol":"XAU","last":0,"change":2,"percentChange":3,"lastUpdate":"now","currency":"USD","vendor":"v"},
@@ -307,28 +327,16 @@ func TestToolOutputLimit(t *testing.T) {
 	}
 }
 
-func TestToolSentinelNestedDiagnostics(t *testing.T) {
-	const diagnostics = `"newsApiAi":{"mode":"shadow","requestMade":true,"ok":true,"status":200,"shadow":true,"itemsReturned":1,"authoritative":false},"providersAttempted":["newsapi-ai"]`
-	const want = `{"items":[{"title":"Public","source":"Example","provider":"gnews","providerItemId":"123","sourceUri":null,"timeIso":null,
-		"summary":null,"url":null,"eventUri":null,"sentiment":null,"concepts":null,"isDuplicate":false,"tone":null,"themes":null,"escalation":false}],
-		"escalation":false,"asOf":"2026-01-01T00:00:00.000Z",` + diagnostics + `,"meta":{"yahooSymbol":null,"primaryProvider":"newsapi-ai",` + diagnostics + `}}`
-	g := &ToolGateway{View: Thread{Instrument: new("WTICO/USD")}, Sentinel: func(context.Context, string, int, int) ([]byte, error) {
-		return []byte(strings.NewReplacer(`"title":`, `"shadowItems":["private"],"title":`, `"mode":`, `"gnewsShadowItems":["private"],"mode":`,
-			`"primaryProvider":`, `"observed":["private"],"primaryProvider":`).Replace(want)), nil
-	}}
-	checkTool(t, g, "sentinel_news", "{}", want)
-}
-
 func TestToolDeadlines(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := &ToolGateway{Archive: func(ctx context.Context) ([]byte, error) {
 			<-ctx.Done()
-			return []byte("[]"), nil
+			return nil, ctx.Err()
 		}}
 		start := time.Now()
-		_, _, err := g.Call(t.Context(), "truthsocial_posts", []byte("{}"))
-		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 45*time.Second {
-			t.Fatalf("elapsed %v, %v", time.Since(start), err)
+		out, failed, err := g.Call(t.Context(), "truthsocial_posts", []byte("{}"))
+		if err != nil || !failed || !strings.Contains(out, "tool unavailable") || time.Since(start) != 45*time.Second {
+			t.Fatalf("elapsed %v, %s, %v", time.Since(start), out, err)
 		}
 	})
 	ctx, cancel := context.WithCancel(t.Context())
@@ -343,9 +351,9 @@ func TestToolRejectsBadInputAndHidesProviderErrors(t *testing.T) {
 	bad := errors.New("private upstream error")
 	g := &ToolGateway{
 		View: Thread{Instrument: new("EUR/USD")},
-		Sentinel: func(ctx context.Context, instrument string, hours, maxItems int) ([]byte, error) {
-			if instrument != "EUR/USD" || hours != 72 || maxItems != 30 {
-				t.Fatal(instrument, hours, maxItems)
+		Sentinel: func(ctx context.Context, instrument string, hours int) ([]byte, error) {
+			if instrument != "EUR/USD" || hours != 72 {
+				t.Fatal(instrument, hours)
 			}
 			return nil, bad
 		},
@@ -375,7 +383,7 @@ func TestToolRejectsBadInputAndHidesProviderErrors(t *testing.T) {
 	reject("live_rates", `{"market":"indices","slugs":"a&b"}`)
 	reject("live_rates", `{"market":"indices","slugs":",,"}`)
 	g.Archive = func(context.Context) ([]byte, error) { return []byte("{"), nil }
-	g.Sentinel = func(context.Context, string, int, int) ([]byte, error) { return []byte("{}"), nil }
+	g.Sentinel = func(context.Context, string, int) ([]byte, error) { return []byte("{}"), nil }
 	g.Rates = func(context.Context, string) ([]byte, error) { return []byte("["), nil }
 	reject("truthsocial_posts", "{}")
 	reject("sentinel_news", "{}")

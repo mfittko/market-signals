@@ -58,16 +58,16 @@ node skills/market-sentinel/scripts/sentinel_briefing.mjs --output-file /tmp/sen
 
 ## Who runs this skill
 
-The chat tool `sentinel_news` of the console runs `sentinel_news.mjs --json` (`platform/cmd/api/chat_tools.go`).
-The control plane polls the free sources with its own Go code (`platform/internal/news`) for the alert filter,
+You run it from an agent or cron prompt, or directly with `node`. The control plane does not run it: its own Go code
+(`platform/internal/news`) reads the free sources for the chat tool `sentinel_news` of the console, the alert filter,
 the bots and the agents. News is advisory context.
 
 ## NewsAPI.ai preferred provider (issue #104)
 
 When `NEWSAPI_AI_KEY` is set, NewsAPI.ai (Event Registry) is the **preferred, effectively-primary** provider.
 **NewsAPI.ai-first, union (#115 revisited, #149):** in-window NewsAPI.ai and free-stack items are **merged**,
-not either/or — completeness beats speed. NewsAPI.ai items go first, so on a canonical (url/fuzzy-title)
-collision the richer NewsAPI.ai item wins the dedup. `out.newsApiAi.authoritative` is now diagnostic only: it
+not either/or. GDELT, NewsAPI.ai and GNews have at most 3.5 seconds each, and a later answer is left out.
+NewsAPI.ai items go first, so on a canonical (url/fuzzy-title) collision the richer NewsAPI.ai item wins the dedup. `out.newsApiAi.authoritative` is now diagnostic only: it
 flags that the paid provider returned in-window items and is not in shadow mode. Without a key, behavior is
 byte-for-byte the free stack. Never a single point of failure: any error/timeout/quota falls back to the free
 sources, and news stays advisory — it never bypasses the deterministic risk clamps or opens a trade.
@@ -77,7 +77,7 @@ the allowlist is empty or holds the `--instrument` value. A run without `--instr
 with more than 15 keywords makes no paid request, and `SENTINEL_NEWS_OFFLINE=1` stops all requests. No budget limits
 the paid requests.
 
-The script reads its config from the environment. The chat tool passes the values of the console's settings store:
+The script reads its config from the environment:
 
 - `NEWSAPI_AI_KEY` enables NewsAPI.ai.
 - `NEWSAPI_AI_MODE` is `auto` (default), `shadow` (fetch, but keep the articles out of the output) or `off`.

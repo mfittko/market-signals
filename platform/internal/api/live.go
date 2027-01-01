@@ -64,7 +64,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, errNotLoaded) {
 		body := map[string]any{"error": err.Error()}
 		pair := symbol + "|" + gran
-		if feed := s.cfg.FeedHealth.Load(); feed != nil && (slices.Contains(feed.Failing, pair) || slices.Contains(feed.Stale, pair)) {
+		if feed := s.cfg.FeedHealth.Load(); feed != nil && (slices.Contains(feed.Failing, pair) || slices.Contains(feed.Stale, pair) || slices.Contains(feed.Changed, pair)) {
 			body["hint"] = staleHint
 		}
 		writeJSON(w, http.StatusServiceUnavailable, body)

@@ -193,6 +193,24 @@ scenario('an answer continues over two quick page changes, and each question car
   expect(sent).toEqual(want);
 });
 
+scenario('each running tool call has its own mark, and it ends when this call ends', async (page) => {
+  const chats = await holdChats(page);
+  await openCopilotOn(page, '/portfolio');
+  await ask(page, 'What is new?');
+  const tool = (state, ...names) => names.map((name) => ({ type: 'tool', name, state }));
+  const marks = conversation(page).getByRole('list', { name: 'Tools used', exact: true }).getByRole('listitem');
+  await chats.send(0, { type: 'turn', id: 'go:message:1' }, ...tool('running', 'sentinel_news', 'fxempire_articles', 'fxempire_articles'));
+  await expect(marks).toHaveText(['sentinel_news running', 'fxempire_articles running', 'fxempire_articles running'], { timeout: WAIT_MS });
+  await chats.send(0, ...tool('done', 'fxempire_articles'));
+  await expect(marks).toHaveText(['sentinel_news running', 'fxempire_articles done', 'fxempire_articles running']);
+  await expect(conversation(page).getByText(/^Fetching data… \d+s$/)).toBeVisible();
+  await chats.send(0, ...tool('done', 'sentinel_news'));
+  await expect(marks).toHaveText(['sentinel_news done', 'fxempire_articles done', 'fxempire_articles running']);
+  await chats.send(0, ...tool('done', 'fxempire_articles'));
+  await expect(marks).toHaveText(['sentinel_news done', 'fxempire_articles done', 'fxempire_articles done']);
+  await expect(conversation(page).getByText(/^Reading the results… \d+s$/)).toBeVisible();
+});
+
 const suggestions = (page) => copilot(page).getByRole('group', { name: 'Questions about this page', exact: true }).getByRole('button');
 
 scenario('the copilot names the data of each page, and a tap or a double click on a suggestion sends it once and keeps the typed text', async (page) => {
@@ -216,6 +234,7 @@ scenario('the copilot names the data of each page, and a tap or a double click o
     ['/runs/1', 'Sees Run 1: its proposal, status and check result', { page: 'run', id: '1' }, 'Did it pass the check?'],
     ['/runs/coverage', 'Sees Missed decisions: newest runs with proposal and check result', { page: 'coverage' }, 'When did each agent run last?'],
     ['/alerts', 'Sees Alerts: alert rules and follow-through watches', { page: 'alerts' }, 'Which rule fired last?'],
+    ['/bots', 'Sees Bots: system state, model spend and bots', { page: 'bots' }, 'Which bots are paused?'],
     ['/settings', 'Sees Settings: system state, model spend and bots, no other setting', { page: 'settings' }, 'How much of the daily cap is used?'],
     ['/catalogue', 'Catalogue: the copilot sees no data of this page', { page: 'catalogue' }, 'What does a supertrend flip mean?'],
   ]) {
@@ -1771,7 +1790,7 @@ scenario('each card shows the change as the server read it, runs with the keyboa
   }
 });
 
-scenario('an open Settings page shows a bot and the messages of a pair as the click on a card left them, and its next save works', async (page) => {
+scenario('an open page Bots shows a bot and an open Settings page the messages of a pair as the click on a card left them, and its next save works', async (page) => {
   const chats = await holdChats(page), pair = 'SMOKE/TEST|M5', object = 'SMOKE/TEST M5', saves = [], sent = [];
   let revision = 4, answer;
   const settings = { watchers: pair, bot: { reviewTriggerPct: 2, bots: { [pair]: { enabled: true, allocationPct: 20 }, 'WTICO/USD|M5': { enabled: false } } } };
@@ -1788,7 +1807,7 @@ scenario('an open Settings page shows a bot and the messages of a pair as the cl
   // each answer comes with a change that the page does not know yet, of the click or of another tab
   await page.route(CONFIRM, (route) => { sent.push(route.request().postDataJSON()); answer.change(); revision++; return route.fulfill(answer.reply); });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await openCopilotOn(page, '/settings');
+  await openCopilotOn(page, '/bots');
   const main = page.locator('main'), box = main.getByRole('checkbox', { name: `${object} paper bot`, exact: true }), alerts = main.getByRole('checkbox', { name: `${object} alerts`, exact: true });
   const share = main.getByRole('spinbutton', { name: `${object} allocation %`, exact: true });
   await expect(box).toBeChecked({ timeout: WAIT_MS });
@@ -1798,9 +1817,8 @@ scenario('an open Settings page shows a bot and the messages of a pair as the cl
   const messages = (next, reply, said) => ({ action: 'switch_pair_messages', next, reply, said, notes: ['The pair stays watched. Its bot and its alert rules do not change.'], name: `Switch flip and impulse messages ${next}`,
     title: `Switch the flip and impulse messages of this pair ${next}?`, change: () => { settings.mutedPairs = next === 'on' ? '' : pair; } });
   const stays = 'The open long position stays open. Entry 63.20, stop 62.80, target 64.10. Its stop and target are still checked at each completed bar. The bot makes no decision about it any more, so only its stop, its target or a safety limit closes it.';
-  const run = async (n, tab, control, step) => {
+  const run = async (n, control, step) => {
     const old = step.next === 'on' ? 'off' : 'on';
-    await main.getByRole('tab', { name: tab, exact: true }).click();
     await expect(control).toBeChecked({ checked: old === 'on' });
     answer = step;
     await askOpen(page, chats, n, { type: 'card', id: `card:${n}`, action: step.action, object, old, new: step.next, notes: step.notes });
@@ -1810,26 +1828,36 @@ scenario('an open Settings page shows a bot and the messages of a pair as the cl
     await cardShows(card, [step.title, object, `Now: ${old}`, `New: ${step.next}`, ...step.notes], []);
     await card.getByRole('button', { name: `Switch ${step.next}`, exact: true }).press('Enter');
     await focused(page, step.said);
-    await expect(control, `${tab} after "${step.said}"`).toBeChecked({ checked: step.next === 'on', timeout: WAIT_MS });
+    await expect(control, `${step.action} after "${step.said}"`).toBeChecked({ checked: step.next === 'on', timeout: WAIT_MS });
     expect(sent.splice(0)).toEqual([{ id: `card:${n}`, threadId: null }]);
     return card;
   };
-  await run(0, 'Bots', box, bot('off', done, 'The bot is off.', [stays, stays]));
+  await run(0, box, bot('off', done, 'The bot is off.', [stays, stays]));
   // typed text stays, and its save uses the new revision and the new state of the bot
   await expect(share).toHaveValue('35');
   await main.getByRole('button', { name: `Save ${object} allocation`, exact: true }).click();
   await see(main.getByText(`Saved. The allocation of the ${object} paper bot is 35%.`, { exact: true }), 'Saved. The allocation', 'console.log');
   expect(saves.splice(0)).toEqual([{ bot: { reviewTriggerPct: 2, bots: { [pair]: { enabled: false, allocationPct: 35 }, 'WTICO/USD|M5': { enabled: false } } } }]);
+  revision++; // of another tab, so the click is a conflict
+  await box.click();
+  await see(main.getByText(/^Not saved\. Another tab or client changed the settings\./), 'Not saved. Another tab', 'console.log');
   // the page also reads the settings again when the click did nothing and when its result is unknown
-  await run(1, 'Bots', box, bot('on', refused, 'Not done. The state changed. Ask again.', ['The bot will be on, but it opens nothing: the paper account is halted.']));
-  for (const [n, tab, control, step] of [[2, 'Bots', box, bot('off', { status: 500, json: { error: 'internal error' } }, 'The result is unknown. Check the Settings page.', ['The bot has no open position.'])],
-    [3, 'Alerts', alerts, messages('off', { status: 502, body: 'Bad Gateway' }, 'The result is unknown. Check the Settings page.')]]) {
-    const card = await run(n, tab, control, step), link = card.getByRole('link', { name: 'Settings page', exact: true });
-    await expect(link).toHaveAttribute('href', `/settings#${tab.toLowerCase()}`);
+  await run(1, box, bot('on', refused, 'Not done. The state changed. Ask again.', ['The bot will be on, but it opens nothing: the paper account is halted.']));
+  // that read ended the conflict, so the next change of the paid decisions shows only its own result
+  await page.route(BASE + '/api/v1/operator/bot-model-calls', (route) => route.fulfill({ json: { botModelCalls: true } }));
+  await main.getByRole('button', { name: 'Switch on paid decisions', exact: true }).click();
+  await main.getByLabel('Operator token', { exact: true }).fill('e2e');
+  await main.getByRole('dialog').getByRole('button', { name: 'Switch on', exact: true }).click();
+  await see(main.getByText('Paid decisions are on.', { exact: true }), 'Paid decisions are on.', 'console.log');
+  for (const [n, name, path, control, step] of [[2, 'Bots page', '/bots', box, bot('off', { status: 500, json: { error: 'internal error' } }, 'The result is unknown. Check the Bots page.', ['The bot has no open position.'])],
+    [3, 'Settings page', '/settings#alerts', alerts, messages('off', { status: 502, body: 'Bad Gateway' }, 'The result is unknown. Check the Settings page.')]]) {
+    if (path !== '/bots') await goTo(page, path);
+    const card = await run(n, control, step), link = card.getByRole('link', { name, exact: true });
+    await expect(link).toHaveAttribute('href', path);
     await expect(link).toHaveAttribute('target', '_blank');
   }
-  await run(4, 'Alerts', alerts, messages('on', done, 'The flip and impulse messages are on.'));
-  await run(5, 'Alerts', alerts, messages('off', done, 'The flip and impulse messages are off.'));
+  await run(4, alerts, messages('on', done, 'The flip and impulse messages are on.'));
+  await run(5, alerts, messages('off', done, 'The flip and impulse messages are off.'));
   await alerts.click();
   await see(main.getByText(`Saved. Signal alerts for ${object} are on.`, { exact: true }), 'Saved. Signal alerts', 'console.log');
   expect(saves).toEqual([{ mutedPairs: '' }]);
@@ -2774,6 +2802,35 @@ scenario('unsaved strategy text is replaced only after a question', async (page)
   await holds(editor, 'Stored text of the other strategy.', 'api.log');
 });
 
+scenario('no link to the page Bots drops unsaved strategy text without a question', async (page) => {
+  const name = 'E2E way to the bots', stored = 'Stored text.', text = 'Text that nobody saved.';
+  await createStrategy(name, stored);
+  await page.route(BASE + '/api/v1/strategies', async (route) => { // a bot uses it, so its page has the sentence with the link
+    const response = await route.fetch(), { strategies } = await response.json();
+    return route.fulfill({ response, json: { strategies: strategies.map((s) => (s.name === name ? { ...s, bots: 1 } : s)) } });
+  });
+  for (const [what, link] of [
+    ['the row', page.getByRole('navigation', { name: 'Bots', exact: true }).getByRole('link', { name: 'Paper bots', exact: true })],
+    ['the menu', page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Bots', exact: true })],
+    ['the sentence', page.locator('main p').getByRole('link', { name: 'Paper bots', exact: true })],
+  ]) {
+    const editor = await openStrategy(page, name, stored);
+    await editor.fill(text);
+    await press(link, what, 'console.log');
+    await asked(page);
+    await answer(discard(page), 'Cancel');
+    await holds(editor, text, 'console.log');
+    await expect(link, what).toBeFocused();
+    await press(link, what, 'console.log');
+    await answer(discard(page), 'Discard');
+    await page.waitForURL(BASE + '/bots', { timeout: WAIT_MS });
+    await openStrategy(page, name, stored);
+    await press(link, what, 'console.log');
+    await page.waitForURL(BASE + '/bots', { timeout: WAIT_MS });
+    await notAsked(page);
+  }
+});
+
 scenario('a late strategy answer replaces no typed text', async (page) => {
   const name = 'E2E pending answer', stored = 'Stored text of the pending answer check.', saved = 'Saved while the answer is late.';
   const other = 'E2E pending other', otherText = 'Stored text of the other pending check.', typed = 'Typed after a later tap.';
@@ -2840,15 +2897,25 @@ scenario('a late strategy answer replaces no typed text', async (page) => {
   await editor.fill('Typed after the answer.'); // fill waits until the editor takes text again
 });
 
-scenario('a list tap opens the strategy on a phone and in place of the wizard', async (page) => {
+scenario('an address and a list tap open the strategy on a phone, an unknown name opens none, and a tap replaces the wizard', async (page) => {
   const name = 'E2E tap first', other = 'E2E tap second', text = 'Stored text of the first strategy.', otherText = 'Stored text of the second strategy.';
   await createStrategy(name, text);
   await createStrategy(other, otherText);
   await page.setViewportSize(SIZES[1]);
-  const editor = await openStrategy(page, name, text);
-  await see(page.getByText('No trades to score.', { exact: true }), 'No trades to score.', 'console.log');
-  if (await page.evaluate(() => scrollY)) throw new Error(`${current}: the first page load scrolled`);
+  await page.goto(BASE + '/strategies', { waitUntil: 'load' });
+  await see(promptBox(page), 'the first strategy', 'console.log');
+  if (await page.evaluate(() => scrollY)) throw new Error(`${current}: a page load without a name scrolled`);
+  await page.goto(BASE + '/strategies?name=E2E%20missing', { waitUntil: 'load' });
+  await expect(page.locator('main').getByRole('alert')).toHaveText('The strategy E2E missing does not exist', { timeout: WAIT_MS });
+  if (await promptBox(page).count()) throw new Error(`${current}: an unknown name opens a strategy`);
+  // the results arrive after the scroll and must not push the strategy away
+  let editor;
+  const results = await heldBy(page, BASE + '/api/v1/evaluation', async () => { editor = await openStrategy(page, name, text); });
   const heading = (n) => page.getByRole('heading', { name: `${n} · v1 active`, exact: true });
+  await onScreen(heading(name), name);
+  await results.continue();
+  await see(page.getByText('No trades to score.', { exact: true }), 'No trades to score.', 'console.log');
+  await onScreen(heading(name), name);
   await press(listRow(page, other), other, 'console.log');
   await holds(editor, otherText, 'api.log');
   await onScreen(heading(other), other);
@@ -4294,7 +4361,7 @@ scenario('each filter and form field of the map has its control, and the copilot
     strategies: [['Filter strategies', 'Archived', () => expect(listRow(page, 'e2e-filter')).toHaveCount(0)], ['Filter strategies', 'All', () => expect(listRow(page, 'e2e-filter')).toHaveCount(1)]],
     runs: [['Instrument', 'SMOKE/TEST', has('#9003', false)], ['Only failed or rejected', 'on', has('#9001', false)], ['Instrument', 'All instruments', has('#9002')]],
     alerts: [['hide filtered-out signals', 'off', has('Buy flip SMOKE/TEST M5 at 70')], ['Kind', 'Agent proposals', has('Buy flip SMOKE/TEST M5 at 70', false)], ['Kind', 'Signals', has('Agent 9001 proposes to open long', false)]],
-    settings: [['Tab', 'Theme', () => expect(main.getByRole('group', { name: 'Colours', exact: true })).toBeVisible()], ['Tab', 'Bots', () => expect(main.getByRole('group', { name: 'Colours', exact: true })).toBeHidden()]],
+    settings: [['Tab', 'Theme', () => expect(main.getByRole('group', { name: 'Colours', exact: true })).toBeVisible()], ['Tab', 'Models', () => expect(main.getByRole('group', { name: 'Colours', exact: true })).toBeHidden()]],
   };
   const chats = await holdChats(page), writes = writesOf(page);
   for (const { name, title, filters = [], forms = [], values = {} } of map.filter((p) => p.filters || p.forms)) {
@@ -4318,6 +4385,32 @@ scenario('each filter and form field of the map has its control, and the copilot
     await expect(page.locator('main [data-filled]')).toHaveCount(0);
   }
   expect(writes.map((r) => r.url())).toEqual([]);
+});
+
+scenario('on the Desk "Split" one answer with both filters gives the same list in both orders and from each start state', async (page) => {
+  const FILTERS = [['Market', 'indices'], ['Only with a bot or agent', 'on']];
+  const chats = await holdChats(page), title = page.locator('.split-title h2'), mine = control(page, 'Only with a bot or agent'), names = page.locator('.split-name');
+  await page.addInitScript(() => { localStorage.setItem('ms-desk', 'split'); localStorage.setItem('ms-desk-favs', '["DE30/EUR","XAU/USD"]'); });
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await openCopilotOn(page, '/');
+    await expect(names, `${width} px`).not.toHaveCount(0, { timeout: WAIT_MS });
+    await ask(page, 'Question 0');
+    const fill = async (fields) => {
+      const label = fields.map(([field, value]) => `${field}: ${value}`).join(', ');
+      await chats.send(0, filling(label, Object.fromEntries(fields)));
+      await expect(line(page)).toHaveText(`Filled in ${label}`, { timeout: WAIT_MS });
+    };
+    for (const market of ['all', 'commodities', 'indices']) for (const on of ['off', 'on']) for (const search of ['', 'gold']) for (const fields of [FILTERS, FILTERS.toReversed()]) {
+      if (search && width === 390) continue; // there the open copilot covers the search box
+      await fill([['Market', market], ['Only with a bot or agent', on]]);
+      if (search) await page.getByRole('textbox', { name: 'Find an instrument', exact: true }).fill(search);
+      await fill(fields);
+      await expect(title, `${width} px, from ${market}, ${on} and "${search}"`).toHaveText('Indices, only mine');
+      await expect(mine).toBeChecked();
+      await expect(names).toHaveText(['DAX 40, DE30/EUR']);
+    }
+  }
 });
 
 scenario('with typed text the copilot asks before it fills in a form, and it asks before it leaves its own text', async (page) => {
