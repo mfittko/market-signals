@@ -266,6 +266,8 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .slim { columns: 520px auto; column-gap: 0; column-rule: 1px solid var(--border); position: relative; border: 0; overflow: hidden; }
 .slim::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--border); border-radius: inherit; pointer-events: none; }
 .slim .split-row { break-inside: avoid; border-top: 1px solid var(--border); } .slim .split-row > a { display: flex; gap: 0 12px; }
+/* During a search the lines fill from left to right, so that a late match at the end moves no line. A grid has no column rule, so each line draws it at its right edge, and in the last column it lies under the border of the list. */
+.slim.by-line { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(520px, 100%), 1fr)); } .slim.by-line .split-row { box-shadow: inset -1px 0 var(--border); }
 /* the first name is always whole, and a second name without room wraps to a line that is cut off */
 .slim .split-name { flex: 1 0 0; display: flex; flex-wrap: wrap; gap: 0 8px; min-width: min-content; height: 20px; line-height: 20px; overflow: hidden; } .slim strong { white-space: nowrap; } .slim .comma { display: none; }
 .slim .signal { order: 1; min-width: 97px; } .slim .split-price { order: 1; display: flex; flex-direction: row-reverse; gap: 8px; min-width: 66px; }

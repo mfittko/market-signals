@@ -31,6 +31,7 @@
 // figures in the design Ledger, and one reads the sizes of headings and footnote marks in a Markdown answer. The checks of failed reads
 // read what the Desk, the instrument page and the position page keep and say. The copilot checks measure its panel and its button
 // at twelve sizes on nine pages, and the bar and the strip of a voice conversation on two, and compare the layout of a page beside it with the one of a narrower window.
+// The search checks hold the answers of the api and read both layouts of the Desk before and after them.
 // One check opens four unknown addresses in English and in German.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
@@ -2149,13 +2150,14 @@ const deskState = () => ({
   '/positions': { positions: [agentPosition(7, 'XAG/USD', 'open', true), agentPosition(8, 'XAU/USD', 'open', false), agentPosition(9, 'NAS100/USD', 'closed', true)] },
   '/portfolio': { portfolio: { positions: [{ id: 1, instrument: 'WTICO/USD', side: 'short', unrealized: 49.3 }, { id: 2, instrument: 'XAU/USD', side: 'long', unrealized: -66.63 }] } },
   '/swing-trades': { ok: true, trades: [], error: null },
+  '/search': { symbols: [] },
   '/alpaca': { connected: false, numberEnd: '' },
   '/sources': { sources: [{ id: 'alpaca', name: 'Alpaca, one exchange', state: 'off', reason: 'no_key', since: null, delay: 0, instruments: [] }] },
 });
 // state[path] is the answer of a route, and a missing one fails
 const stubDesk = async (page, state) => {
   await stubMarket(page);
-  await page.route(/\/api\/v1\/(?:desk|settings|health|positions|portfolio|swing-trades|alpaca|sources)(?:\?|$)/, (route) => {
+  await page.route(/\/api\/v1\/(?:desk|settings|health|positions|portfolio|search|swing-trades|alpaca|sources)(?:\?|$)/, (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
     const path = pathname.slice('/api/v1'.length);
     let json = state[path];
@@ -3670,7 +3672,7 @@ const LIST_CHECKS = {
       expect(got === text && (await colorOf(price) === (await colorVars(page)).muted) === grey && await price.evaluate((el) => el.title) === tip, `${name} shows "${got}" in ${await colorOf(price)}`);
     }
   },
-  'the search of the Desk "Split" covers categories and groups, and Enter opens the first match at once': async (page, view) => {
+  'the search of the Desk "Split" covers categories and groups, and Enter opens the first match': async (page, view) => {
     const box = searchBox(page), select = page.locator('.category'), nowhere = 'No instrument matches.';
     await openSplit(page, splitState());
     await seesText(page, CALM);
@@ -3699,7 +3701,7 @@ const LIST_CHECKS = {
     await box.press('Enter');
     await box.fill('nothing');
     await box.press('Enter');
-    expect(await searchLine(page).textContent() === nowhere, 'Enter does not apply the text at once');
+    await searchLine(page).getByText(nowhere, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     await page.setViewportSize(VIEWPORTS.phone);
     const { height } = await addLink(page).boundingBox();
     expect(height >= 44 && await addLink(page).getAttribute('href') === '/settings#providers', `the link to add a ticker is ${height} px high, or opens another page`);
@@ -3988,6 +3990,238 @@ Object.assign(PAGE_CHECKS, {
     }
   },
 });
+
+// The search of the Desk while the check holds each answer of the api. The clock of the page stands still and moves only with
+// `pass`. `lists` reads the favourites and the other instruments, and `changes` holds each pair of lists that the page showed.
+const OTHER_WORDS = 'Other words could not be searched.';
+const heldSearch = async (page) => {
+  const asked = [], state = deskState();
+  state['/desk'] = { instruments: [...DESK_ROWS, deskRow('GBP/USD', 'Pound Sterling', 'forex')] };
+  await page.addInitScript(() => localStorage.setItem('ms-desk-favs', '["XAU/USD","DE30/EUR"]'));
+  await page.clock.install();
+  await openDesk(page, state);
+  await page.route(/\/api\/v1\/search\?/, (route) => { asked.push({ text: new URL(route.request().url()).searchParams.get('q'), route }); });
+  await page.evaluate(() => {
+    const names = (scope) => [...document.querySelectorAll(`${scope} a.card.inst h3`)].map((el) => el.textContent).join();
+    window.lists = () => `${names('[aria-label=Favourites]')} | ${names('main > .inst-grid')}`;
+    window.changes = [window.lists()];
+    new MutationObserver(() => { if (window.lists() !== window.changes.at(-1)) window.changes.push(window.lists()); }).observe(document.querySelector('main'), { childList: true, subtree: true });
+  });
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  const before = await page.evaluate(() => window.lists());
+  const pass = async (ms) => { await page.clock.runFor(ms); await still(page); };
+  return {
+    asked, pass, before,
+    type: async (text) => {
+      const from = asked.length;
+      await searchBox(page).fill(text);
+      await pass(200);
+      for (const end = Date.now() + SETTLE_CAP_MS; asked.length === from && Date.now() < end;) await page.waitForTimeout(50);
+      expect(asked.at(-1)?.text === text && asked.length === from + 1, `"${text}" sends ${JSON.stringify(asked.slice(from).map((a) => a.text))}`);
+      return asked.at(-1).route;
+    },
+    shows: async (lists, line, when) => {
+      await page.waitForFunction(([want, said]) => window.lists() === want && document.querySelector('.found [role=status]').textContent === said, [lists, line], { timeout: SETTLE_CAP_MS })
+        .catch(async () => { throw new Error(`${when}: the lists are "${await page.evaluate(() => window.lists())}", the line is "${await searchLine(page).textContent()}"`); });
+    },
+    changes: () => page.evaluate(() => JSON.stringify(window.changes)),
+  };
+};
+const symbolsOf = (...symbols) => ({ json: { symbols } });
+Object.assign(PAGE_CHECKS, {
+  'an answer of the search after 100 ms changes the Desk once, in the order of the api, also with a paused bot': async (page) => {
+    const s = await heldSearch(page), route = await s.type('usd');
+    await s.pass(100);
+    expect(await s.changes() === JSON.stringify([s.before]), `before the answer the lists were ${await s.changes()}`);
+    // the api names a symbol that the Desk does not have and leaves out two that the page finds
+    await route.fulfill(symbolsOf('EUR/USD', 'DE30/EUR', 'XAU/USD', 'GONE/USD', 'WTICO/USD', 'XAG/USD'));
+    const want = 'Germany 40,Gold | Euro,WTI Crude Oil,Silver,US Nasdaq 100,Pound Sterling';
+    await s.shows(want, '7 matches', 'after 100 ms');
+    await s.pass(5000);
+    expect(await s.changes() === JSON.stringify([s.before, want]), `the lists were ${await s.changes()}`);
+  },
+  'an answer of the search after 1 second adds its other matches at the end of each section of the Desk': async (page) => {
+    const s = await heldSearch(page), route = await s.type('xa');
+    const first = async () => JSON.stringify(await page.locator('.tile').evaluateAll((els) => els.slice(0, 1).map((el) => [el.querySelector('h3').textContent, el.getBoundingClientRect().toJSON()])));
+    await s.pass(299);
+    expect(await s.changes() === JSON.stringify([s.before]), `299 ms after the request the lists were ${await s.changes()}`);
+    await s.pass(1);
+    const own = 'Gold | Silver';
+    await s.shows(own, '2 matches', 'without an answer');
+    const place = await first();
+    await s.pass(500);
+    await route.fulfill(symbolsOf('EUR/USD', 'DE30/EUR', 'XAG/USD', 'XAU/USD', 'WTICO/USD'));
+    const want = 'Gold,Germany 40 | Silver,Euro,WTI Crude Oil';
+    await s.shows(want, '5 matches', 'after 1 second');
+    expect(await first() === place, `the first instrument moved from ${place} to ${await first()}`);
+    await s.pass(5000);
+    expect(await s.changes() === JSON.stringify([s.before, own, want]), `the lists were ${await s.changes()}`);
+    // a changed favourite moves its own instrument, and the section "Favourites" keeps its place while the text stays the same
+    const star = async (name, lists, line, low) => {
+      await page.getByRole('button', { name, exact: true }).click();
+      await s.shows(lists, line, name);
+      const tops = await page.evaluate(() => ['[aria-label=Favourites]', '.filters'].map((part) => document.querySelector(part).getBoundingClientRect().top));
+      expect(tops[0] > tops[1] === low, `"${name}": the favourites are at ${tops[0]} px, the filters at ${tops[1]} px`);
+    };
+    await star('Remove Gold from favourites', 'Germany 40 | Silver,Gold,Euro,WTI Crude Oil', '5 matches', false);
+    await star('Add Gold to favourites', want, '5 matches', false);
+    // the first favourite comes with the answer, so its section stands below the instrument that already shows
+    const silver = await s.type('silver');
+    await s.pass(300);
+    await s.shows(' | Silver', '1 match', 'without an answer and without a favourite');
+    const alone = await first();
+    await s.pass(500);
+    await silver.fulfill(symbolsOf('XAU/USD', 'XAG/USD'));
+    await s.shows('Gold | Silver', '2 matches', 'after 1 second with the first favourite');
+    expect(await first() === alone, `the first instrument moved from ${alone} to ${await first()}`);
+    await s.pass(60_000); // the Desk reads everything again
+    await star('Add Silver to favourites', 'Silver,Gold | ', '2 matches', true);
+    await star('Remove Silver from favourites', 'Gold | Silver', '2 matches', true);
+    // a late answer without a favourite places nothing, so the first favourite then stands above the other instruments
+    const euro = await s.type('euro');
+    await s.pass(500);
+    await euro.fulfill(symbolsOf('WTICO/USD'));
+    await s.shows(' | Euro,WTI Crude Oil', '2 matches', 'after a late answer without a favourite');
+    await star('Add WTI Crude Oil to favourites', 'WTI Crude Oil | Euro', '2 matches', false);
+  },
+  'the Desk says that no instrument matches only after the answer of the search': async (page) => {
+    const s = await heldSearch(page), none = 'No instrument matches.';
+    const cable = await s.type('cable');
+    await s.pass(300);
+    await s.shows(' | ', '', 'without an answer');
+    expect(await addLink(page).count() === 0, 'the link to add a ticker shows before the answer');
+    await cable.fulfill(symbolsOf('GBP/USD'));
+    await s.shows(' | Pound Sterling', '1 match', 'after the answer');
+    await (await s.type('nowhere')).fulfill(symbolsOf());
+    await s.shows(' | ', none, 'a word without a match');
+    await addLink(page).waitFor({ timeout: SETTLE_CAP_MS });
+    const requests = s.asked.length;
+    await searchBox(page).fill('x'.repeat(61));
+    await s.pass(200);
+    await s.shows(' | ', none, '61 letters');
+    await searchBox(page).fill('');
+    await s.pass(200);
+    await s.shows(s.before, '', 'an empty box');
+    expect(s.asked.length === requests, '61 letters or an empty box cause a request');
+  },
+  'a failed or a late search keeps the matches of the Desk and says so, and an answer for an older text changes nothing': async (page) => {
+    const s = await heldSearch(page);
+    await (await s.type('xa')).fulfill({ status: 500, json: { error: 'down' } });
+    await s.shows('Gold | Silver', `2 matches. ${OTHER_WORDS}`, 'after a failure');
+    await (await s.type('nowhere')).fulfill({ json: {} });
+    await s.shows(' | ', `No instrument matches. ${OTHER_WORDS}`, 'after an answer without a list');
+    const held = await s.type('euro');
+    await s.pass(1999);
+    await s.shows(' | Euro', '1 match', 'after 1999 ms');
+    await s.pass(1);
+    await s.shows(' | Euro', `1 match. ${OTHER_WORDS}`, 'after 2 seconds');
+    const old = await s.type('silver'), fresh = await s.type('pound');
+    await fresh.fulfill(symbolsOf('GBP/USD'));
+    await s.shows(' | Pound Sterling', '1 match', 'the answer for the new text');
+    for (const route of [held, old]) await route.fulfill(symbolsOf('EUR/USD', 'XAG/USD')).catch(() => {}); // the page ended these requests
+    await s.pass(5000);
+    await s.shows(' | Pound Sterling', '1 match', 'after the answers for older texts');
+  },
+  'Enter on the Desk "Split" waits for the answer of the search or its failure and then opens the first match': async (page) => {
+    const oil = symbolsOf('WTICO/USD', 'BCO/USD', 'ALP/USO'), own = ['Brent Crude, BCO/USD', 'WTI Crude, WTICO/USD', 'USO, Oil fund'];
+    await page.clock.install();
+    // a late answer moves no row, so Enter then opens the first one of the page; without an answer it does this after 2 seconds
+    for (const [when, text, ms, names, answer, slug] of [['100 ms', 'oil', 100, null, oil, 'wtico-usd'], ['1 second', 'oil', 1000, own, oil, 'bco-usd'],
+      ['1 second', 'cable', 1000, [], symbolsOf('GBP/USD'), 'gbp-usd'], ['2 seconds', 'oil', 1999, own, null, 'bco-usd']]) {
+      await page.unrouteAll();
+      await openSplit(page, splitState());
+      await seesText(page, CALM);
+      let held;
+      await page.route(/\/api\/v1\/search\?/, (route) => { held = route; });
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+      await searchBox(page).fill(text);
+      const asked = page.waitForRequest(/\/api\/v1\/search\?/, { timeout: SETTLE_CAP_MS }); // without the wait of the box
+      await searchBox(page).press('Enter');
+      await asked;
+      await page.clock.runFor(ms);
+      await still(page);
+      const shown = await splitNames(page);
+      expect(page.url() === `${BASE}/` && (names ? shown.join('|') === names.join('|') : shown.length === 64), `"${text}", ${when}: before the answer the page is ${page.url()} with ${shown}`);
+      if (answer) await held.fulfill(answer);
+      await page.clock.resume();
+      await page.waitForURL(`${BASE}/instruments/${slug}?granularity=M5`, { timeout: SETTLE_CAP_MS }).catch(() => { throw new Error(`"${text}", ${when}: Enter opens ${page.url()}`); });
+    }
+  },
+  'a click on a row of the Desk "Split" or in the main menu wins over an earlier Enter that still waits for the answer of the search': async (page) => {
+    await page.clock.install();
+    for (const [path, link] of [['/instruments/alp-uso', page.locator('.split-row > a').nth(2)], ['/portfolio', page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Portfolio', exact: true })]]) {
+      await page.unrouteAll();
+      // the clicked page loads until the answer is there; its prefetch waits from the start, because a prefetched page opens at once
+      const answered = Promise.withResolvers(), load = (url) => url.pathname === path && url.searchParams.has('_rsc');
+      await page.route(load, async (route) => { await answered.promise; await route.continue(); });
+      await openSplit(page, splitState());
+      await seesText(page, CALM);
+      let search;
+      await page.route(/\/api\/v1\/search\?/, (route) => { search = route; });
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+      await searchBox(page).fill('oil');
+      const asked = page.waitForRequest(/\/api\/v1\/search\?/, { timeout: SETTLE_CAP_MS });
+      await searchBox(page).press('Enter');
+      await asked;
+      await page.clock.runFor(300);
+      const fourth = page.locator('.split-row').nth(3);
+      await fourth.waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+      const opens = page.waitForRequest((r) => load(new URL(r.url())) && !r.headers()['next-router-prefetch'], { timeout: SETTLE_CAP_MS });
+      await link.click();
+      await opens;
+      await search.fulfill(symbolsOf('GBP/USD')); // adds a fourth row
+      await fourth.waitFor({ timeout: SETTLE_CAP_MS });
+      expect(page.url() === `${BASE}/`, `the click opens ${page.url()} before the answer`);
+      answered.resolve();
+      await page.clock.resume();
+      await page.waitForURL((url) => url.pathname === path, { timeout: SETTLE_CAP_MS }).catch(() => { throw new Error(`the click on the link to ${path} opens ${page.url()}`); });
+    }
+  },
+});
+for (const view of ['rows', 'slim']) PAGE_CHECKS[`the view "${view}" of the Desk "Split" has the order, the lines and the first match of the search`] = async (page) => {
+  await page.clock.install();
+  await storeView(page, view);
+  await openSplit(page, splitState());
+  await seesText(page, CALM);
+  let held;
+  await page.route(/\/api\/v1\/search\?/, (route) => { held = route; });
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  for (const [text, answer, line, names] of [['nowhere', symbolsOf(), 'No instrument matches.', []], ['gold', { status: 500, json: {} }, `2 matches. ${OTHER_WORDS}`, ['Gold, XAU/USD', 'GLD, Gold fund']],
+    ['oil', symbolsOf('GBP/USD', 'WTICO/USD'), '4 matches', ['Pound Sterling, GBP/USD','WTI Crude, WTICO/USD', 'Brent Crude, BCO/USD', 'USO, Oil fund']]]) {
+    const asked = page.waitForRequest(/\/api\/v1\/search\?/, { timeout: SETTLE_CAP_MS });
+    await searchBox(page).fill(text);
+    await page.clock.runFor(200);
+    await asked;
+    await held.fulfill(answer);
+    await seesText(page.locator('.found'), line);
+    const shown = await page.locator(`.split-lines.${view} .split-name`).allTextContents();
+    expect(shown.join('|') === names.join('|'), `"${text}" shows ${shown}`);
+  }
+  await searchBox(page).press('Enter');
+  await page.waitForURL(`${BASE}/instruments/gbp-usd${view === 'rows' ? '?granularity=M5' : ''}`, { timeout: SETTLE_CAP_MS });
+};
+
+PAGE_CHECKS['an answer of the search after 1 second moves no instrument in the two columns of the view "slim" of the Desk "Split"'] = async (page) => {
+  await page.clock.install();
+  await storeView(page, 'slim');
+  await openSplit(page, splitState());
+  await seesText(page, CALM);
+  const held = await holdFirst(page, /\/api\/v1\/search\?/);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  await searchBox(page).fill('crude');
+  await page.clock.runFor(200);
+  const route = await held();
+  await page.clock.runFor(300);
+  const places = () => page.locator('.split-row').evaluateAll((els) => els.map((el) => { const { x, y } = el.getBoundingClientRect(); return { name: el.querySelector('strong').textContent, x, y }; }));
+  await seesText(page.locator('.found'), '2 matches');
+  const before = await places(), [brent, wti] = before;
+  expect(before.map((p) => p.name).join() === 'Brent Crude,WTI Crude' && brent.y === wti.y && brent.x < wti.x, `without an answer the list shows ${JSON.stringify(before)}`);
+  await page.clock.runFor(700);
+  await route.fulfill(symbolsOf('WTICO/USD', 'BCO/USD', 'ALP/USO'));
+  await seesText(page.locator('.found'), '3 matches');
+  const after = await places();
+  expect(after.length === 3 && after[2].name === 'USO' && JSON.stringify(after.slice(0, 2)) === JSON.stringify(before), `the answer changes ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
+};
 
 // Failed reads. While `state.fails`, each read of the path answers an error; otherwise the routes set before answer it.
 const READ_ERROR = 'the page read failed';

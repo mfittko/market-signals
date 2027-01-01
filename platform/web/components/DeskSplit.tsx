@@ -1,12 +1,13 @@
 'use client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { money, noSignals, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { BotBadge, type Grans } from '@/lib/bots';
 import { ATTENTION, findItems, isMine, needCount, PAPER, rankItems, readText, sectionsOf, shortName, viewsOf, type Ranked, type View } from '@/lib/desk-order';
 import { barMs } from '@/lib/forming-bar';
 import { priceStopped } from '@/lib/health-text';
+import { mergeMatches, type useInstrumentSearch } from '@/lib/instrument-search';
 import { liveTitle, useLivePrice } from '@/lib/live-price';
 import { oldPrice, oldTrade, timeMs, when } from '@/lib/time';
 import { MiniCandles } from '@/components/MiniCandles';
@@ -43,11 +44,11 @@ const paperText = (p: PaperPosition) => <span key={p.id}>Paper {p.side} <strong 
 type Props = {
   rows: DeskRow[] | null; favs: string[]; bots: Map<string, Grans> | null; isActive: (r: DeskRow) => boolean | undefined; pausedGran: (symbol: string) => string | undefined;
   faults: Health['degraded']; agentPositions: ShadowPosition[]; paperPositions: PaperPosition[]; now: number; lost: boolean; healthy: boolean; reads: [string, boolean | undefined][];
-  typed: string; query: string; search: (text: string) => void; finder: (onEnter: () => void) => ReactNode; foundLine: (matches: number) => ReactNode;
+  search: ReturnType<typeof useInstrumentSearch>; foundLine: (matches: number) => ReactNode;
   href: (r: DeskRow, gran?: string) => string; star: (r: DeskRow) => ReactNode; warnings: (r: DeskRow, look: string) => ReactNode;
   load: (key: string) => string | null; save: (key: string, value: string) => void; gran: string; candles: (note: string) => ReactNode;
   equity?: number; readAt: number; swingLines?: ReactNode[]; noRows: string;
-} & Record<'loading' | 'errors' | 'modeChip' | 'realized' | 'statusText', ReactNode>;
+} & Record<'finder' | 'loading' | 'errors' | 'modeChip' | 'realized' | 'statusText', ReactNode>;
 
 // The Desk with categories and one list by importance, which Settings switches on. The page reads everything and passes it in.
 export function DeskSplit(d: Props) {
@@ -58,7 +59,7 @@ export function DeskSplit(d: Props) {
   const display = DISPLAYS.find((v) => v.id === displayId) ?? ROWS;
   const show = (id: string) => { setDisplayId(id); d.save(DISPLAY_KEY, id); };
   const href = (r: DeskRow) => d.href(r, display.bars ? d.gran : undefined); // the chart opens in the timeframe that the list shows
-  const rows = d.rows ?? [], { query } = d;
+  const rows = d.rows ?? [], { found, clear, opened } = d.search, { query } = found;
   const attention = d.agentPositions.filter((p) => p.needsAttention);
   const all = rankItems(rows.map((row) => {
     const { symbol } = row, at = row.lastSignal && row.lastSignalAt ? timeMs(row.lastSignalAt) : 0;
@@ -73,18 +74,14 @@ export function DeskSplit(d: Props) {
 
   const views = viewsOf(rows), view = views.find((v) => v.id === chosen) ?? views[0];
   const of = (v: View) => all.filter((i) => v.has(i.row) && (!mine || isMine(i)));
-  const list = query ? findItems(all, query) : of(view);
+  const list = query ? mergeMatches(findItems(all, query).map((i) => i.row.symbol), found).flatMap((s) => all.filter((i) => i.row.symbol === s)) : of(view);
   const sections = query || view.id !== 'all' ? [] : sectionsOf(list, loneCount);
   const need = needCount(all, loneCount), needText = `${need} need${need === 1 ? 's' : ''} you`;
-  const pick = (id: string) => { setChosen(id); d.search(''); };
-  const only = (on: boolean) => { setMine(on); d.search(''); };
+  const pick = (id: string) => { setChosen(id); clear(); };
+  const only = (on: boolean) => { setMine(on); clear(); };
   // the button that calls this goes away, so the focus moves to a control that stays
   const showAll = () => { pick('all'); setMine(false); document.querySelector<HTMLInputElement>('.split-title [type=checkbox]')?.focus(); };
-  const openFirst = () => {
-    const text = d.typed.trim().toLowerCase(), first = text && findItems(all, text)[0];
-    if (text) d.search(d.typed); // now, without the wait of the box
-    if (first) router.push(href(first.row));
-  };
+  useEffect(() => { if (opened && list[0]) router.push(href(list[0].row)); }, [opened]); // only for Enter, so a later read opens nothing
 
   const item = (i: Ranked) => {
     const r = i.row, agents = r.agents.filter((a) => a.enabled).length, buy = r.lastSignal === 'buy', paused = d.pausedGran(r.symbol);
@@ -99,7 +96,7 @@ export function DeskSplit(d: Props) {
   };
   // the role stays in the markup, because WebKit hides a list without bullets from VoiceOver
   // the key starts each row anew in another view, so a row that was near the screen only in "Slim" asks for no candles in "Rows"
-  const lines = (content: ReactNode) => <ul key={display.id} className={`split-lines ${display.id}`} role="list">{content}</ul>;
+  const lines = (content: ReactNode) => <ul key={display.id} className={`split-lines ${display.id}${query ? ' by-line' : ''}`} role="list">{content}</ul>;
   const folded = list.filter((i) => i.folded).length;
   const needs = (items: Ranked[]) => lines(<>
     {items.filter((i) => i.rank === PAPER).map(item)}
@@ -132,7 +129,7 @@ export function DeskSplit(d: Props) {
       <div className="split-title"><h2>{query ? 'All instruments' : `${view.name}${mine ? ', only mine' : ''}`}</h2>
         {/* a search has an entry of its own, because a choice of the entry that is already selected fires no change */}
         <select className="category" aria-label="Category" value={query ? '' : view.id} onChange={(e) => pick(e.target.value)}>{query && <option value="" hidden>All instruments</option>}{views.map((v) => <option key={v.id} value={v.id}>{v.sub && '\u2003'}{v.name}{d.rows && ` (${of(v).length})`}</option>)}</select>
-        {d.finder(openFirst)}
+        {d.finder}
         {need > 0 && (query || view.id !== 'all' || mine) && <button type="button" className="ghost" onClick={showAll}>{needText}</button>}
         {display.bars > 0 && d.candles(`${display.bars} bars, ${spanText(d.gran, display.bars)}`)}
         {/* the width of the page shows one of the two forms */}

@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, money, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
 import { priceStopped, systemStatus } from '@/lib/health-text';
+import { mergeMatches, useInstrumentSearch } from '@/lib/instrument-search';
 import { useLive, useNow } from '@/lib/live';
 import { liveTitle, useLivePrice, type Tick } from '@/lib/live-price';
 import { oldTrade } from '@/lib/time';
@@ -17,7 +18,6 @@ const GRANS = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'];
 // Tile size: minimum tile width in the grid and candle strip height.
 const SIZES: Record<string, { min: number; candles: number }> = { S: { min: 220, candles: 32 }, M: { min: 300, candles: 44 }, L: { min: 440, candles: 80 } };
 const LIST = 'List', VIEWS = [...Object.keys(SIZES), LIST];
-const SEARCH_WAIT_MS = 200;
 const GRAN_KEY = 'ms-desk-gran', SIZE_KEY = 'ms-desk-size', FAV_KEY = 'ms-desk-favs', ACTIVE_KEY = 'ms-desk-active';
 
 // Per-browser Desk preferences. shortcut: localStorage only, so favourites do not follow you to another browser; move to settings if that matters.
@@ -97,9 +97,8 @@ export default function Desk() {
   const [size, setSize] = useState('M');
   const [favs, setFavs] = useState<string[]>([]);
   const box = useRef<HTMLInputElement>(null);
-  const [text, setText] = useState('');
-  const [query, setQuery] = useState(''); // the part of the text that the instruments follow
-  useEffect(() => { const t = setTimeout(() => setQuery(text.trim().toLowerCase()), SEARCH_WAIT_MS); return () => clearTimeout(t); }, [text]);
+  const search = useInstrumentSearch(), { text, found: answer } = search;
+  const { query } = answer; // the part of the text that the instruments follow
   const locked = !!(text.trim() || query); // a search ignores the filters
   useEffect(() => {
     const g = load(GRAN_KEY), s = load(SIZE_KEY);
@@ -185,9 +184,14 @@ export default function Desk() {
   // Favourites ignore the filters and keep the order they were starred in; the filtered grid below leaves them out.
   // A favourite missing from /desk is skipped, not deleted: a partial response must not wipe stored favourites.
   const found = (r: DeskRow) => query.split(/\s+/).every((word) => `${r.name} ${r.symbol}`.toLowerCase().includes(word));
-  const favRows = favs.map((s) => (rows ?? []).find((r) => r.symbol === s)).filter((r): r is DeskRow => !!r && found(r));
-  const shown = (rows ?? []).filter((r) => !favs.includes(r.symbol) && (query ? found(r) : (market === 'all' || r.market === market) && (!active || isActive(r))));
-  shown.sort((a, b) => Number(!!pausedGran(b.symbol)) - Number(!!pausedGran(a.symbol)));
+  const rowsOf = (symbols: string[]) => symbols.map((s) => (rows ?? []).find((r) => r.symbol === s)).filter((r) => !!r);
+  const others = (rows ?? []).filter((r) => !favs.includes(r.symbol) && (query ? found(r) : (market === 'all' || r.market === market) && (!active || isActive(r))));
+  others.sort((a, b) => Number(!!pausedGran(b.symbol)) - Number(!!pausedGran(a.symbol)));
+  const listed = rowsOf(mergeMatches([...rowsOf(favs).filter(found), ...others].map((r) => r.symbol), answer));
+  const favRows = listed.filter((r) => favs.includes(r.symbol)), shown = listed.filter((r) => !favs.includes(r.symbol));
+  // The first favourite of a late answer must not move the instruments that already show. Only an answer decides the place,
+  // so a later change of the favourites moves no section.
+  const favsLast = useMemo(() => answer.late && favRows.length > 0 && others.length > 0 && !rowsOf(favs).some(found), [answer]);
 
   const href = (r: DeskRow, tileGran?: string) => { const g = pausedGran(r.symbol) ?? tileGran; return `/instruments/${r.slug}${g ? `?granularity=${encodeURIComponent(g)}` : ''}`; };
   // shortcut: in a tile it is a button inside the card link; preventDefault keeps the click from navigating. Split the card into link + actions if more buttons arrive.
@@ -250,6 +254,10 @@ export default function Desk() {
   const show = (list: DeskRow[]) => (size === LIST ? <ul className="lines" role="list">{list.map(line)}</ul>
     : <div className="inst-grid" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(${SIZES[size].min}px, 100%), 1fr))` }}>{list.map(tile)}</div>);
   const matches = favRows.length + shown.length;
+  const favSection = favRows.length > 0 && <section aria-label="Favourites" style={favsLast ? { marginTop: 20 } : { marginBottom: 20 }}>
+    <h2 className="small muted" style={{ margin: '0 0 8px' }}>Favourites</h2>
+    {show(favRows)}
+  </section>;
 
   const candles = (note?: string) => <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select>{note && <span className="bars-note"> {note}</span>}</label>;
   // they stand above the tiles or, on a phone, below them; globals.css hides the other copy
@@ -267,8 +275,8 @@ export default function Desk() {
   const modeChip = (mode || health !== undefined) && <ModeChip mode={mode} />;
   const realized = rows && closed.trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={closed.realized >= 0 ? 'good-t' : 'bad-t'}>{money(closed.realized)}</span><span className="won"> · {closed.wins} of {closed.trades} trades won</span></Link>;
   // the search is no typed text of the page, so its input event stays away from the copilot
-  const finder = (onEnter?: () => void) => rows && <input ref={box} type="text" className="find" placeholder="Find an instrument" aria-label="Find an instrument" autoComplete="off" autoCorrect="off" value={text}
-    onInput={(e) => e.stopPropagation()} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setText(''); else if (e.key === 'Enter') onEnter?.(); }} />;
+  const finder = rows && <input ref={box} type="text" className="find" placeholder="Find an instrument" aria-label="Find an instrument" autoComplete="off" autoCorrect="off" value={text}
+    onInput={(e) => e.stopPropagation()} onChange={(e) => search.type(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') search.type(''); else if (e.key === 'Enter') search.enter(); }} />;
   const statusText = status && (status.ok ? <Link href="/runs" className="good-t"><span className="dot" aria-hidden="true" />{status.lines[0]}</Link>
     : <div className="msg err"><div>{status.lines.map((line) => <div key={line}>{line}</div>)}</div>{health?.oandaOff && <Link href="/settings#providers">Open Settings</Link>}<Link href="/runs">Open Runs</Link></div>);
   const errors = <>
@@ -277,16 +285,18 @@ export default function Desk() {
   </>;
   const swingLines = swing?.trades.map((t) => <SwingLine key={t.instrument + t.entryTime} t={t} />);
   const loading = !rows && !error && !lost && <Loading />;
-  const foundLine = (matches: number) => <div className="found"><span role="status">{query && (matches === 0 ? 'No instrument matches.' : `${matches} ${matches === 1 ? 'match' : 'matches'}`)}</span>
-    {query && matches === 0 && <Link href="/settings#providers">Add a US stock or fund by its ticker</Link>}
-    {query && <button type="button" className="ghost" onClick={() => { setText(''); box.current?.focus(); }}>Clear search</button>}</div>;
+  // while the answer is open, a list without a match says nothing yet
+  const foundLine = (matches: number) => <div className="found"><span role="status">{query && (matches > 0 ? `${matches} ${matches === 1 ? 'match' : 'matches'}${answer.failed ? '.' : ''}` : !answer.open && 'No instrument matches.')}
+    {answer.failed && ' Other words could not be searched.'}</span>
+    {query && matches === 0 && !answer.open && <Link href="/settings#providers">Add a US stock or fund by its ticker</Link>}
+    {query && <button type="button" className="ghost" onClick={() => { search.type(''); box.current?.focus(); }}>Clear search</button>}</div>;
   const noRows = 'No instruments yet. The api adds them when it starts. Read the api log, then restart the api.';
 
   if (split) {
     const reads: [string, boolean | undefined][] = [['instruments', error === undefined ? error : !error], ['system status', health === null ? false : health && true],
       ['positions', paperOk], ['positions', agentsOk], ['bots', botsOk]];
     return <DeskSplit {...{ rows, favs, bots, isActive, pausedGran, faults: knownFaults, agentPositions, paperPositions, now, lost, reads, load, save, gran, candles, href, star, warnings, finder, foundLine, loading, errors, swingLines, noRows, modeChip, realized, readAt }}
-      healthy={!!status?.ok} statusText={(lost || !error) && statusText} equity={book?.portfolio.equity} typed={text} query={query} search={(q) => { setText(q); setQuery(q.trim().toLowerCase()); }} />;
+      healthy={!!status?.ok} statusText={(lost || !error) && statusText} equity={book?.portfolio.equity} search={search} />;
   }
 
   return (
@@ -294,7 +304,7 @@ export default function Desk() {
       <div className="top"><div className="left"><h1>Desk</h1>{modeChip}
         {realized}</div>
         <div className="left finder">
-          {finder()}
+          {finder}
           <div className="left controls">{controls}</div></div>
         {(lost || !error) && <div className="system" role="status">{statusText}</div>}
       </div>
@@ -302,10 +312,7 @@ export default function Desk() {
       {!!swingLines?.length && <section aria-label="Swing trades" className="small" style={{ marginBottom: 16 }}>{swingLines}</section>}
       {!rows ? loading : <>
         {foundLine(matches)}
-        {favRows.length > 0 && <section aria-label="Favourites" style={{ marginBottom: 20 }}>
-          <h2 className="small muted" style={{ margin: '0 0 8px' }}>Favourites</h2>
-          {show(favRows)}
-        </section>}
+        {!favsLast && favSection}
         <div className="filters">
           <div className="seg" role="group" aria-label="Market" data-copilot="Market">
             {markets.map((m) => <button key={m} value={m} disabled={locked} aria-pressed={market === m} onClick={() => setMarket(m)}>{m}</button>)}
@@ -322,6 +329,7 @@ export default function Desk() {
               document.querySelector<HTMLButtonElement>('.filters button')?.focus(); // this button goes away
             }}>Show all instruments</button></p>}</div></Card>
         )}
+        {favsLast && favSection}
         <div className="controls below">{controls}</div>
       </>}
     </main>
