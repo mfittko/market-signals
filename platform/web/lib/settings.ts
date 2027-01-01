@@ -89,7 +89,7 @@ function refusal(e: ApiError, toggle: boolean): string {
     case 'position_needs_pair': return `Not saved. The paper bot holds an open position on ${pairList(e)}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change.`;
     case 'bot_needs_pair': return `Not saved. Each bot that is on needs its watched pair. Not watched: ${pairList(e)}. ${toggle
       ? 'First switch each of these bots off, then repeat your change.'
-      : 'Tick each of these pairs under "Signal alerts per instrument" in the tab Alerts of Settings, then repeat your change. Show a hidden instrument first in the tab Providers, then reload the page. Other pairs without a box cannot be added.'}`;
+      : 'Tick "Signal alerts" in the row of each of these bots, then repeat your change.'}`;
     default: return `Not saved. ${e.message || 'The settings could not be written.'}`;
   }
 }

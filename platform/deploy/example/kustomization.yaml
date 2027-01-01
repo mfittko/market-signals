@@ -15,3 +15,5 @@ configMapGenerator:
       # the hosts in the address bar of the browser: the public one, and the one of kubectl port-forward
       - MS_ALLOWED_ORIGINS=market-signals.example.com,127.0.0.1:3100
       - TZ=Europe/Berlin
+      # optional: records the forward test of docs/research/experiments/pullback/forward-test.md from this time on
+      # - MS_PULLBACK_START=<YYYY-MM-DDTHH:MM:SSZ>

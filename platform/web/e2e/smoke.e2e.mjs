@@ -1719,6 +1719,75 @@ Object.assign(PAGE_CHECKS, {
     const chart = await pageChart(page).locator('..').boundingBox({ timeout: SETTLE_CAP_MS });
     expect(Math.abs(waiting.height - chart.height) <= 1, `the placeholder is ${waiting.height} px high and the chart ${chart.height} px`);
   },
+  ...Object.fromEntries(Object.entries(VIEWPORTS).map(([vp, viewport]) => [`a click on another timeframe moves nothing below the chart on ${vp}, and the card keeps no old height`, async (page) => {
+    const choose = (name) => page.getByRole('button', { name: new RegExp(`^${name}`) }).evaluate((button) => button.click()); // a click of Playwright would scroll to the button
+    // the chart is drawn and the card has no limit
+    const drawn = async () => { await alertChart(page).waitFor({ timeout: SETTLE_CAP_MS }); await page.waitForFunction(() => !document.querySelector('.chart-card').style.minHeight, null, { timeout: SETTLE_CAP_MS }); };
+    const place = () => page.evaluate(() => [scrollY, document.querySelector('.chart-card + .card').getBoundingClientRect().top]);
+    for (const fails of [false, true]) {
+      await page.setViewportSize(viewport);
+      // both timeframes show the same live candles, or the same stored candles with the same message
+      const signals = Array.from({ length: 10 }, (_, i) => ({ ...ALERT_SIGNALS[1], granularity: 'H1', time: bar(i) })); // they make the page longer and are not in the chart
+      const live = await openAlert(page, 'granularity=M5', signals, { history: fails ? Array.from({ length: 80 }, (_, i) => candle(i)) : [] });
+      const held = await holdFirst(page, /\/instruments\/smoke-test\/live\?granularity=M1$/);
+      await page.getByRole('link', { name: 'Bot on · M5', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      let before = await place();
+      expect(before[0] > 0, 'the page does not scroll');
+      const stays = async (when) => { const now = await place(); expect(now.every((at, i) => Math.abs(at - before[i]) <= 1), `${when}, the scroll position and the top of the next card are ${now}, before the click ${before}`); };
+      await choose('M1');
+      await page.getByRole('heading', { name: 'Chart · M1', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      await page.locator('.chart-wait').waitFor({ timeout: SETTLE_CAP_MS });
+      await stays('while the live candles load');
+      await (await held()).fulfill(fails ? { status: 502, json: { error: 'no live data' } } : { json: { ...live, fetchedAt: bar(79) } }); // so the M1 candles are live too
+      await drawn();
+      expect(await page.getByText('Live data unavailable: no live data. Showing imported history.', { exact: true }).count() === Number(fails), 'the message below the chart');
+      await stays('after the new chart');
+      // a failed read goes back to the shown timeframe, whose candles are live again
+      await page.route(/\/instruments\/smoke-test\/live\?granularity=M1$/, (route) => route.fulfill({ json: { ...live, fetchedAt: bar(79) } }));
+      const read = await holdFirst(page, /\/instruments\/smoke-test\?granularity=M5$/);
+      await choose('M5');
+      await (await read()).fulfill({ status: 500, json: { error: READ_ERROR } });
+      await oldData(page).waitFor({ timeout: SETTLE_CAP_MS });
+      await drawn();
+      // one more click while the error line still shows, and the page answers before the live candles
+      const late = await holdFirst(page, /\/instruments\/smoke-test\/live\?granularity=M5$/);
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      before = await place();
+      before[0] -= await oldData(page).evaluate((line) => line.nextElementSibling.getBoundingClientRect().top - line.getBoundingClientRect().top); // the line above the chart leaves with the answer
+      await choose('M5');
+      await page.getByRole('heading', { name: 'Chart · M5', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      await page.locator('.chart-wait').waitFor({ timeout: SETTLE_CAP_MS });
+      await stays('while the live candles load after an error');
+      await (await late()).fallback();
+      await drawn();
+      await stays('after the new chart that follows an error');
+      // the live read of M1 fails before its page answers, and the operator goes back to M5
+      await page.route(/\/instruments\/smoke-test\/live\?granularity=M1$/, (route) => route.fulfill({ status: 502, json: { error: 'no live data' } }));
+      await holdFirst(page, /\/instruments\/smoke-test\?granularity=M1$/);
+      const back = await holdFirst(page, /\/instruments\/smoke-test\/live\?granularity=M5$/);
+      const twoFrames = () => page.evaluate(async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); });
+      await choose('M1');
+      await page.getByText('Live data unavailable: no live data.').waitFor({ timeout: SETTLE_CAP_MS });
+      await twoFrames();
+      before = await place(); // with the message, the card can be higher than before
+      await choose('M5');
+      await page.locator('.chart-wait').waitFor({ timeout: SETTLE_CAP_MS });
+      await twoFrames();
+      await stays('while the live candles load after a failed live read and the way back');
+      await (await back()).fallback();
+      await drawn();
+      for (const size of [...Object.values(VIEWPORTS).filter((v) => v !== viewport), viewport]) {
+        await page.setViewportSize(size);
+        await page.waitForFunction((height) => {
+          const card = document.querySelector('.chart-card'), last = card.lastElementChild, px = (el, side) => parseFloat(getComputedStyle(el)[side]);
+          const content = last.getBoundingClientRect().bottom + px(last, 'marginBottom') + px(card, 'paddingBottom') + px(card, 'borderBottomWidth');
+          return Math.round(card.querySelector('svg').getBoundingClientRect().height) === height && Math.abs(content - card.getBoundingClientRect().bottom) <= 1;
+        }, size === VIEWPORTS.phone ? 300 : 380, { timeout: SETTLE_CAP_MS }).catch(() => { throw new Error(`the card is not as high as its content at ${size.width} px`); });
+      }
+      await page.unrouteAll();
+    }
+  }])),
   'wide screens put the parts of a page side by side and limit the length of a line': async (page) => {
     const settings = (path) => () => openSettings(page, path);
     const portfolio = async () => {

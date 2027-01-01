@@ -768,6 +768,7 @@ scenario('the copilot opens a chart before the answer ends, and the way back lea
   const chart = '/instruments/smoke-test?granularity=H1', title = 'Smoke test, H1';
   await goTo(page, chart);
   await expect(copilot(page).locator('.copilot-sees strong')).toHaveText(title, { timeout: WAIT_MS });
+  await see(page.locator('.chart-card svg[role="img"]'), 'the chart', 'console.log');
   const changes = [[BASE + '/api/v1/instruments/smoke-test?granularity=M5', () => page.getByRole('button', { name: /^M5/ }).click()],
     [new RegExp(`/runs/${id}\\?.*_rsc=`), () => page.evaluate((path) => window.next.router.push(path), `/runs/${id}`)]];
   await page.setViewportSize({ width: 1440, height: 600 }); // the page scrolls, and the panel stands beside it
@@ -1792,9 +1793,10 @@ scenario('each card shows the change as the server read it, runs with the keyboa
 
 scenario('an open page Bots shows a bot and an open Settings page the messages of a pair as the click on a card left them, and its next save works', async (page) => {
   const chats = await holdChats(page), pair = 'SMOKE/TEST|M5', object = 'SMOKE/TEST M5', saves = [], sent = [];
-  let revision = 4, answer;
+  let revision = 4, answer, down = false;
   const settings = { watchers: pair, bot: { reviewTriggerPct: 2, bots: { [pair]: { enabled: true, allocationPct: 20 }, 'WTICO/USD|M5': { enabled: false } } } };
   await page.route(BASE + '/api/v1/settings', (route) => {
+    if (down) return route.fulfill({ status: 500, json: { error: 'store down' } });
     if (route.request().method() === 'PATCH') {
       const { baseRevision, ...patch } = route.request().postDataJSON();
       if (baseRevision !== revision) return route.fulfill({ status: 409, json: { error: 'stale', code: 'stale_base_revision', currentRevision: revision } });
@@ -1828,6 +1830,7 @@ scenario('an open page Bots shows a bot and an open Settings page the messages o
     await cardShows(card, [step.title, object, `Now: ${old}`, `New: ${step.next}`, ...step.notes], []);
     await card.getByRole('button', { name: `Switch ${step.next}`, exact: true }).press('Enter');
     await focused(page, step.said);
+    await step.failedRead?.();
     await expect(control, `${step.action} after "${step.said}"`).toBeChecked({ checked: step.next === 'on', timeout: WAIT_MS });
     expect(sent.splice(0)).toEqual([{ id: `card:${n}`, threadId: null }]);
     return card;
@@ -1849,7 +1852,26 @@ scenario('an open page Bots shows a bot and an open Settings page the messages o
   await main.getByLabel('Operator token', { exact: true }).fill('e2e');
   await main.getByRole('dialog').getByRole('button', { name: 'Switch on', exact: true }).click();
   await see(main.getByText('Paid decisions are on.', { exact: true }), 'Paid decisions are on.', 'console.log');
-  for (const [n, name, path, control, step] of [[2, 'Bots page', '/bots', box, bot('off', { status: 500, json: { error: 'internal error' } }, 'The result is unknown. Check the Bots page.', ['The bot has no open position.'])],
+  // the read after the next click fails, and its error shows once, beside the message of the paid decisions
+  down = true;
+  const failedRead = async () => {
+    const failed = main.getByText('The settings could not be read: store down', { exact: true }), reload = main.getByRole('button', { name: 'Reload', exact: true });
+    const held = [main.getByText('Paid decisions are on.', { exact: true }), main.getByText(/^Not saved\. One pair stays watched\./)];
+    await expect(failed).toHaveCount(1, { timeout: WAIT_MS });
+    await expect(held[0]).toBeVisible();
+    // the box of the only watched pair gets its message without a request, so both notes hold one when the next read fails
+    await main.getByRole('checkbox', { name: `Signal alerts ${object}`, exact: true }).click();
+    await expect(held[1]).toBeVisible();
+    await Promise.all([page.waitForResponse(BASE + '/api/v1/settings'), reload.click()]);
+    for (const part of [...held, failed, reload]) await expect(part, 'both messages, the error and its button, each once').toHaveCount(1);
+    down = false;
+    await reload.click();
+    await expect(failed).toHaveCount(0, { timeout: WAIT_MS });
+    await expect(reload).toHaveCount(0);
+    await expect(main.getByRole('group', { name: 'Paper bots', exact: true })).toBeFocused();
+    for (const part of held) await expect(part).toBeVisible();
+  };
+  for (const [n, name, path, control, step] of [[2, 'Bots page', '/bots', box, { ...bot('off', { status: 500, json: { error: 'internal error' } }, 'The result is unknown. Check the Bots page.', ['The bot has no open position.']), failedRead }],
     [3, 'Settings page', '/settings#alerts', alerts, messages('off', { status: 502, body: 'Bad Gateway' }, 'The result is unknown. Check the Settings page.')]]) {
     if (path !== '/bots') await goTo(page, path);
     const card = await run(n, control, step), link = card.getByRole('link', { name, exact: true });
