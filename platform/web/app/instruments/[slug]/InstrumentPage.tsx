@@ -160,9 +160,30 @@ function InstrumentView() {
     void load();
   }, [load, tick]);
 
+  // After a timeframe click, the live candles can arrive before the page of that timeframe. They show only under their own title.
+  const live = liveData?.granularity === d?.granularity ? liveData : null;
+  // After a failed read of another timeframe, no live candles of the shown one can arrive, so the card draws the stored candles.
+  const connecting = !live && !liveErr && (!error || gran === d?.granularity);
+  // The chart card keeps its height while another timeframe loads, so that nothing below it moves.
+  const aside = useRef<HTMLSpanElement>(null);
+  const chartCard = () => aside.current?.closest('section');
+  const release = useRef(0); // the frame that ends the limit
+  useEffect(() => {
+    if (connecting || gran !== d?.granularity) return; // the page of the chosen timeframe still loads
+    // in the next frame the new chart has its final height
+    const frame = release.current = requestAnimationFrame(() => chartCard()?.style.removeProperty('min-height'));
+    return () => cancelAnimationFrame(frame);
+  }, [connecting, liveData, liveErr, gran, d?.granularity]);
+
   // Live candles every 15s while the tab is visible. On failure the chart keeps its last data
   // (the last live candles, or the imported history when no live poll has succeeded yet).
   useEffect(() => {
+    // Set on the element, before the old chart leaves: a height from the same render comes too late, and the browser scrolls up.
+    const card = chartCard();
+    if (card && (liveData || liveErr)) {
+      cancelAnimationFrame(release.current); // the effect above can request it in the same pass, and its cleanup can run after the frame
+      card.style.minHeight = `${card.getBoundingClientRect().height}px`;
+    }
     if (!gran) return;
     let dead = false, soon: ReturnType<typeof setTimeout> | undefined;
     const pull = async () => {
@@ -187,6 +208,8 @@ function InstrumentView() {
     const t = setInterval(refresh, POLL_MS);
     document.addEventListener('visibilitychange', refresh);
     return () => { dead = true; clearInterval(t); clearTimeout(soon); document.removeEventListener('visibilitychange', refresh); };
+    // the live data is no dependency: only another timeframe starts the reads again
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug, gran, load]);
 
   // Near-live price every 2s while the tab is visible. It moves the forming candle of the latest
@@ -233,10 +256,6 @@ function InstrumentView() {
   if (error && !d) return <main className="wrap"><Link href="/">← Desk</Link><div className="msg err" role="alert" style={{ marginTop: 12 }}>{error}</div></main>;
   if (!d) return <main className="wrap"><Loading full /></main>;
 
-  // After a timeframe click, the live candles can arrive before the page of that timeframe. They show only under their own title.
-  const live = liveData?.granularity === d.granularity ? liveData : null;
-  // After a failed read of another timeframe, no live candles of the shown one can arrive, so the card draws the stored candles.
-  const connecting = !live && !liveErr && (!error || gran === d.granularity);
   const won = d.trades.filter((t) => t.realized > 0).length;
   const pnl = d.trades.reduce((s, t) => s + t.realized, 0);
   const candles = live?.candles.length ? withPrice(live.candles, price, live.granularity, pollRange) : d.candles;
@@ -270,7 +289,7 @@ function InstrumentView() {
       <div className="grid desk">
         <div className="grid">
       <Card title={`Chart · ${d.granularity}`} className="chart-card" aside={
-        <span className="muted small chart-aside">
+        <span ref={aside} className="muted small chart-aside">
           {connecting ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
             ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>live data unavailable · last update {liveAt}</span>

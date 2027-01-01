@@ -29,7 +29,7 @@ func TestAPredictionARunAndACheckNameTheSwitch(t *testing.T) {
 	}
 	const pair = `{"instrument":"WTICO/USD","granularity":"M5"}`
 	answers("predict", pair, 404)
-	storeBars(t, a.st, 300, time.Now().UTC().Truncate(5*time.Minute).Add(-10*time.Minute)) // one bar too old for a prediction and a run
+	storeBars(t, a.st, 300, time.Now().UTC().Add(-12*time.Minute)) // two to three bars old: the store still gives it, and it is too old for a prediction and a run
 	answers("predict", pair, 503)
 	answers("runs", `{"agentId":"a1"}`, 503)
 	_, click := a.card(checkCall("a1"))

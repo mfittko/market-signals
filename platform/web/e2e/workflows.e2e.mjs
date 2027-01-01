@@ -768,6 +768,7 @@ scenario('the copilot opens a chart before the answer ends, and the way back lea
   const chart = '/instruments/smoke-test?granularity=H1', title = 'Smoke test, H1';
   await goTo(page, chart);
   await expect(copilot(page).locator('.copilot-sees strong')).toHaveText(title, { timeout: WAIT_MS });
+  await see(page.locator('.chart-card svg[role="img"]'), 'the chart', 'console.log');
   const changes = [[BASE + '/api/v1/instruments/smoke-test?granularity=M5', () => page.getByRole('button', { name: /^M5/ }).click()],
     [new RegExp(`/runs/${id}\\?.*_rsc=`), () => page.evaluate((path) => window.next.router.push(path), `/runs/${id}`)]];
   await page.setViewportSize({ width: 1440, height: 600 }); // the page scrolls, and the panel stands beside it
