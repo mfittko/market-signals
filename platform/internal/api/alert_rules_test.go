@@ -147,8 +147,9 @@ func TestRuleWritesRefuseInvalidInput(t *testing.T) {
 	}
 }
 
-// A rule of an older store can still be listed, muted and deleted.
-func TestARuleForAMarketWithoutBarsIsRefused(t *testing.T) {
+// An instrument of Alpaca can have stored bars and signal alerts, but no cycle evaluates a rule on it. A rule of an older
+// store can still be listed, muted and deleted.
+func TestARuleForAnAlpacaInstrumentIsRefused(t *testing.T) {
 	a := newRuleAPI(t)
 	id := a.create(a.body("WTICO/USD", ruleDay, ""))
 	if _, err := a.db.Exec(`UPDATE alert_rules SET instrument='ALP/SPY'`); err != nil {
@@ -156,10 +157,9 @@ func TestARuleForAMarketWithoutBarsIsRefused(t *testing.T) {
 	}
 	before := a.rows()
 	a.now = a.now.Add(time.Minute) // a stored write would now change evaluated_to
-	const want = "Alerts for this instrument are not available yet, because the program does not store its bars. Choose another instrument."
 	for _, instrument := range []string{"ALP/SPY", "ALA/SPY"} {
 		for method, suffix := range map[string]string{"POST": "", "PUT": id} {
-			if out := a.send(method, suffix, a.body(instrument, ruleDay, ""), 400); out["error"] != want {
+			if out := a.send(method, suffix, a.body(instrument, ruleDay, ""), 400); out["error"] != settings.ErrNoSignals.Error() {
 				t.Errorf("%s %s: %v", method, instrument, out)
 			}
 		}

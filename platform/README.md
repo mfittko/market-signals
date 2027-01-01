@@ -146,7 +146,9 @@ You supply the rest:
 3. A model provider with its key, on the Settings page. The provider `claude-code` needs no key. Pushover keys are optional.
    From then on, the alert filter makes paid calls for the watched pairs ([provider table](../docs/job-owners.md#alerts)).
 4. The watched pairs, in the card "Signal alerts per instrument" on the Settings page, which has a box for each timeframe
-   of each instrument that has signals, and a first strategy on the Strategies page. The pair of a bot has a box in step 5.
+   of each instrument of OANDA, and a first strategy on the Strategies page. The pair of a bot has a box in step 5. You
+   switch the signal alerts of an Alpaca instrument on with the box on its own page (see
+   [Signal alerts of Alpaca](#signal-alerts-of-alpaca)).
    A new copy watches BCO/USD M5. The Desk shows only instruments with a bot or agent until you press "Show all instruments".
    The search box "Find an instrument" also finds an instrument without a bot or agent.
 5. The first bot, with "Add bot" on the page Bots, and an agent, with "Add agent for M5" in
@@ -319,7 +321,10 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | A slow new source never delays the next sweep of `oanda`, and each of its pairs gets its turn | `marketdata/keeper_session_test.go` `TestSlowNewSourcesNeverHoldUpOanda` |
 | A split stores no bar on the new price basis and closes no position, also after a restart; a real jump reaches the stop after its session | `cmd/api/main_test.go` `TestOnlyARealJumpReachesTheStopOfAPosition`, `marketdata/keeper_session_test.go` `TestASplitStoresNoBarOnTheNewBasis` |
 | The removal of an instrument closes its open position once, deletes its bars and signals together or not at all, and a running sweep brings nothing back | `api/remove_test.go`, `marketdata/candles_test.go` `TestABarOfANewSourceNeedsItsInstrument` |
-| No bot, prediction, agent run, flip message or filter call starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundCausesNothingBesideItsBars`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot` |
+| No bot, prediction or agent run starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundStartsNoStepOfOanda`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAnInstrumentOfAlpacaGetsNoBotAndIsNoDefaultPair` |
+| 20 Alpaca flips with a slow model delay no message and no bot of OANDA, in this cycle, in the next one and after a stop, and failed calls leave the filter of OANDA open | `cmd/api/alpaca_signals_test.go` `TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda`, `TestFailedFilterCallsOfAlpacaLeaveTheFilterOfOandaOpen` |
+| At most 20 Alpaca pairs are watched, also when two requests come at once | `api/sources_test.go` `TestTheSettingsRouteLimitsTheWatchedPairsOfAlpaca` |
+| A flip of the last bar of a session gives one message after the close and none in the next session | `alert/alpaca_flips_test.go` `TestAFlipOfTheLastBarOfASessionIsNoNewsInTheNextOne` |
 | A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
 | A stored Alpaca order is placed once, also after a crash at any point, a late arrival or a restore | `alpaca/send_test.go` `TestACrashNeverDoublesOrLosesTheOrder`, `TestAnOrderThatArrivesLateIsNotDoubled`, `TestOneAccountGetsOneTestOrder` |
 | No Alpaca order leaves during a stop or a difference, after an incomplete round, for another or a blocked account, after a disconnect or after its last time | `alpaca/send_test.go` `TestAnOrderWaitsForEachCondition`, `TestAChangeDirectlyBeforeTheOrderStopsIt`, `TestNoOrderLeavesWhileTheDifferenceChanges`, `TestNoOrderLeavesForAnotherAccount`, `TestAnOrderDoesNotLeaveAfterItsLastTime` |
@@ -391,7 +396,8 @@ Each change of a console page meets this standard, phones that are held sideways
      the market and size buttons, the select and the star of a list row of the Desk, the tabs of Settings, the links of
      the menu and the row "Paper bots" and "Strategies" are at least 44 px high, and the title lines of raw data (`.json`) at least 24 px. The smoke test measures
      them. Text areas, checkboxes, links in the text, buttons that look like a link and the row buttons in the table of
-     versions have no smallest height. The star of a tile keeps its own smallest size of 28 by 28 px.
+     versions have no smallest height. The star of a tile keeps its own smallest size of 28 by 28 px. In the view "Slim" of
+     the Desk "Split", the lines and stars are 28 and 27 px high from 900 px of page width on.
    - Something that can be pressed is never a pill. In Standard, the bot link and the label "Signal alerts" on the
      instrument page have the corner `--radius`. The bot mark inside a Desk tile or a list row may be round, because the
      mark is only a part of the larger link.
@@ -404,7 +410,7 @@ Each change of a console page meets this standard, phones that are held sideways
 
 A landscape phone is a screen that is at most 500 px high and at least 560 px wide. These places hold the
 limits: the media query for landscape phones near the end of `web/app/globals.css`, the query of the login page (`.login`)
-in the same file, the query of the bot table in the same file (only the height), the query of `.split-side` in the same
+in the same file, the query of the bot table in the same file (only the height), the query of `.split-list` and `.split-side` in the same
 file (only the height), the query of `.chart-wait` and the bot table in the block for wide screens in the same file (only
 the height), `landscapeHeight` in `web/components/EquityChart.tsx`, and the query in `onPhone` in `web/app/strategies/page.tsx`.
 The copilot repeats only the height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in
@@ -435,7 +441,26 @@ storage, the Desk with tiles shows. `web/components/DeskSplit.tsx` draws the lis
 - A search covers all instruments, also by category and group, and Enter opens the first match.
 - An OANDA price or an Alpaca trade that is more than 15 minutes old is grey and shows its weekday and time.
 - From 1180 px of page width, without the copilot, the categories stand beside the list. A narrower page has a select. Below
-  700 px each row has two lines.
+  700 px the facts of an instrument stand below its name.
+
+The head chooses between two views of the same list. `DISPLAYS` in `DeskSplit.tsx` holds them, one component draws an
+instrument in each of them, and the classes `.slim` and `.rows` in `web/app/globals.css` arrange its parts:
+
+| View | Shows | Height of a line |
+|---|---|---|
+| Slim | No candles. As many columns of at least 520 px as fit, two at 1440 px. | 28 px, and at least 44 px below 900 px of page width |
+| Rows | 72 candles between the facts and the price, or below the name under 700 px of page width | At least 66 px. From 700 px of page width on a screen of at most 500 px of height, at least 48 px. |
+
+- "Rows" shows first. The browser keeps the view as `ms-desk-view`, apart from `ms-desk-size` of "Standard". An unknown value
+  and blocked storage also give "Rows".
+- From 1100 px of page width the views are buttons, and below it a select with the label "View".
+- "Candles" holds for "Standard" and "Split" (`ms-desk-gran`). In "Rows", a row and Enter in the search open the instrument in
+  this timeframe. "Slim" has no "Candles", and its links name no timeframe. The timeframe of a paused bot comes first.
+- Only a row at most 200 px outside the screen asks for candles. `MiniCandles` keeps the newest 96 bars of an answer and
+  the last refusal for the page, so a change of the view within 29 seconds sends no request for an instrument with a stored
+  answer or refusal. A row of "Rows" asks with `tile=1` and follows the rules of a Desk tile, also for the 4 places and the
+  reuse of bars. A row without the chosen timeframe asks again only when it starts anew, for example after a change of the
+  view, and its refusal is more than 29 seconds old.
 
 A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
 `config/candle-symbols.json`.
@@ -475,9 +500,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled `bot.bots` entry whose
   pair is not in the watcher list, and a write that removes the watched pair of an open Go paper position or of an
   enabled flat bot (`bot.enabled` without `bot.bots`).
-  For an instrument of a [price source](#price-sources) other than `oanda`, the program stores bars only for a pair that is
-  already watched. A new watched pair, a new default instrument or a bot on such an instrument is refused with `409` and
-  `market_without_signals`.
+  For an instrument of a [price source](#price-sources) other than `oanda`, a new default instrument and a bot are refused
+  with `409` and `market_without_signals`. [Signal alerts of Alpaca](#signal-alerts-of-alpaca) has the rules for its watched
+  pairs.
   [Write preconditions](docs/write-preconditions.md) holds the exact rule.
   Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
@@ -498,10 +523,10 @@ has no effect. The command that copied `data/settings.json` into the store exist
   [Balance reset](../docs/job-owners.md#balance-reset).
 - `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the page Bots always switches
   each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
-  button "Add bot" stores a new bot that is off, and offers no instrument without signals, such as an Alpaca fund. Each
+  button "Add bot" stores a new bot that is off, and offers no Alpaca instrument. Each
   bot links to its decisions on the Evaluation page and to its strategy. Each bot also has the box "Signal alerts" for
-  its own pair, unless its instrument has no signals and the pair is not watched. The card shows the state of the
-  No-trade gate with a link to its setting. A stored key without a schema entry, such as a
+  its own pair. A bot on an Alpaca instrument, which only an older store holds, has it only while the pair is watched.
+  The card shows the state of the No-trade gate with a link to its setting. A stored key without a schema entry, such as a
   `jobOwner.*` flag of an older store, is not returned and changes nothing.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill, news triage and the suggested questions goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, from the keys `OPENAI_*`, `provider`, `models` and
@@ -1028,6 +1053,14 @@ The model can make tool calls in seven of the at most eight rounds of an answer 
     item has the flag.
   - `newest` and `oldest` are the times of the listed items, and `lastRead` is the start of the last read of the sources.
     `missing` names each source that failed or did not answer in time. GDELT is in it only when its last finished read failed.
+- `fxempire_articles` and `truthsocial_posts` answer from the memory of the api and ask for the latest items at the same time
+  (see [News poll](#news-poll)). A question waits at most 3.5 seconds.
+  - `missing` names the source, `fxempire` or `truth-social`, when its last read failed or is late. `lastRead` is the start of
+    the read that gave the items. After a restart, a question before the first good read gets no items and no `lastRead`.
+  - An article has the title, the time, the link, the instrument and at most 300 characters of its text. The answer has only
+    whole articles, the newest first, within the 8,000 characters of a result. `hours` goes up to 72.
+    `maxItems` counts the articles of the whole answer over all instruments. It goes up to 20 and is 20 by default.
+  - `truthsocial_posts` goes back up to 336 hours. A result above 8,000 characters is cut at its end, as for each tool.
 - In the script `sentinel_news.mjs` of the skill, GDELT, NewsAPI.ai and GNews start with the other sources and have 3.5 seconds
   each. The other sources have 15 seconds. The sentinel briefing uses the same limits.
 - The log has one line `chat step` for each round and each call that ran: `kind` (`round` or `call`), `name` (the tool, or `chat` or
@@ -1433,21 +1466,21 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
   as well.
 - The keeper serves the pairs of `oanda` first and then the watched pairs of the new sources. A pair of a new source that
   nobody watches gets no request, also when it has stored bars. When it is watched again, the keeper loads the bars since then.
-  No prediction, flip message or filter call starts on such a pair.
 - All new sources together get at most 30 s per sweep. After a slow part of `oanda` they get less, so their time ends 5 s
   before the next sweep is due. A request starts only while 10 s of this time are left. The other pairs wait for the next
   sweep, which starts with the pair that has waited longest. A pair that waits keeps its last
   fault in health, and each sweep judges by its newest stored bar whether it is stale.
-- `settings.NoSignals` names the instruments of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
-  new default pair and a bot on them with `settings.ErrNoSignals`. This covers the settings routes and the cards of the
-  copilot, and the pages Bots and Settings show the text. The instrument page offers no signal alerts, no agent and no prediction there,
-  and says so. The Settings page lists such an instrument in the table of signal alerts only while a pair of it is stored.
-  `noSignals` in `web/lib/api.ts` holds the same prefixes. A pair or a bot that an older store still holds
-  starts no cycle, and it can be removed or switched off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
-  while an older store still watches such an instrument. The api adds no agent there and starts no run, also for a demo snapshot
+- `settings.NoSignals` names the instruments of the new sources by their prefix. `settings.WriteTx` refuses a new default pair
+  and a bot on them with `settings.ErrNoSignals`, and a watched pair of `alpaca_all` or `massive` as well. This covers the
+  settings routes and the cards of the
+  copilot, and the pages Bots and Settings show the text. The instrument page offers no agent and no prediction there,
+  and says so.
+  `noSignals` in `web/lib/api.ts` holds the same prefixes. A bot that an older store still holds
+  never runs, and it can be switched off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
+  while such an instrument is watched. The api adds no agent there and starts no run, also for a demo snapshot
   or an engine event. `POST /api/v1/predict` answers 400 with the same text. An alert rule there would
-  never fire, so `POST` and `PUT /api/v1/alert-rules` answer 400, and the copilot shows no card for such a rule. A stored
-  rule can still be listed, muted and deleted. A chart and a price stay possible.
+  never fire, so `POST` and `PUT /api/v1/alert-rules` answer 400 with this text, and the copilot shows no card for such a rule. A stored
+  rule can still be listed, muted and deleted. Signal alerts, a chart and a price stay possible.
 - The `feed` of a bot decision is the source of its instrument.
 - `marketdata.Upsert` stores a bar of a new source only while its instrument has a row, so a sweep that still runs brings
   nothing of a [removed instrument](#add-a-stock-or-fund-by-its-ticker) back.
@@ -1635,7 +1668,8 @@ To see the first funds:
 A fund has a chart in M1, M5, M15 and M30 and a price. From a Desk tile, the page opens with the
 timeframe of the tile. Without a timeframe in the address, and when the fund does not have this timeframe, it opens with M5.
 The buttons above the chart choose another timeframe, and the address keeps it, for example
-`/instruments/alp-spy?granularity=M15`. The program stores no bar of a fund.
+`/instruments/alp-spy?granularity=M15`. The program stores the bars of a fund only while its
+[signal alerts](#signal-alerts-of-alpaca) are on.
 
 The price `mid` of an Alpaca instrument is always the last trade, and `time` is the time of this trade. `bid`, `ask` and
 `spread` come from the newest quote, so the page shows a wide spread beside the price. They are `null` when a side is missing
@@ -1684,7 +1718,8 @@ It asks for the key ID and the secret, sends up to 19 requests and stores nothin
 
 While the source works, the card "Alpaca prices" has the field "Ticker". Enter for example AAPL and press "Find". A dialog
 shows the ticker, the name and the exchange. "Add" stores the instrument, and nothing is stored before. The new instrument
-has the same charts and the same price as the first funds, and it has no signals, bots, agents, predictions or alert rules.
+has the same charts, the same price and the same [signal alerts](#signal-alerts-of-alpaca) as the first funds, and it has no
+bots, agents, predictions or alert rules.
 The card also writes it into the favourites of the Desk in this browser, so the Desk "Standard" shows it with each filter.
 "Split" shows it under "All instruments" and under its category "US stocks" or "Funds", also with "Mine". An open Desk in
 another tab can overwrite this entry. To see the instrument then, enter its ticker in the box "Find an instrument" on the
@@ -1739,11 +1774,52 @@ removal, the positions that it closed before stay closed.
 
 At most 16 instruments can be added beside SPY, QQQ, GLD and USO. A visible instrument needs at most 6 prices and one
 window in M1 per minute, which is 7 requests. The 20 instruments together need 140 requests per minute, and 160 in the first
-minute, which has one more window for each. The free plan of Alpaca allows 200.
+minute, which has one more window for each. The keeper adds at most 20 for the watched pairs. The free plan of Alpaca allows
+200.
 
 A name with the word ETF, ETN or Fund puts the instrument into the market "funds" of the Desk, and each other one stands
 under "stocks", or "US stocks" with "Split". When a company changes its ticker, its instrument shows no price any more, or later the prices of another
 company that gets the old ticker. Remove the instrument and add it again with the new ticker.
+
+#### Signal alerts of Alpaca
+
+Open the page of a fund or a stock, choose a timeframe and tick "Signal alerts". The keeper then stores the bars of this pair,
+and the program records each flip and sends its message after the alert filter. The card "Signal alerts per instrument" in
+Settings lists an instrument of Alpaca only while one of its pairs is watched, and has the column M30 only then. The signals
+also work while OANDA is switched off.
+
+| Refusal of `PATCH /api/v1/settings` | Status and code | Recovery |
+|---|---|---|
+| A timeframe other than M1, M5, M15 and M30 | 400 `alpaca_timeframe` | Choose one of these four. |
+| Pair 21 of Alpaca, counted over all instruments and timeframes | 409 `alpaca_pair_limit` | Stop watching another Alpaca pair first. |
+| A pair whose instrument is not stored, for example from a tab that is older than the removal | 409 `alpaca_instrument_missing` | Add the instrument again in Settings, tab Providers. |
+
+A store that already holds more than 20 pairs, or a pair of a missing instrument, can remove them one by one. While a
+[paper bot without a list](#price-sources) of an older store is on, a new Alpaca pair is refused with 409
+`market_without_signals`: name the pairs of this bot in `bot.watchers` or switch it off first.
+
+- OANDA comes first. The `alpaca_flips` hook is the last step of a [cycle](#cycle-runner), so a slow filter delays no message and
+  no bot of OANDA. It also ends before the next cycle of OANDA can start, even when its own cycle started late. It asks
+  the filter through breakers of its own, so its failed calls leave the filter of OANDA open. The flips that do not fit
+  into this time wait for the next cycle. A flip whose filter call is cut off at the end of this time is sent without the
+  filter, with a reason that starts with `filter error:`, and only the flips after it wait for the next cycle. A flip that
+  is too old then is not stored. In M1, the filter and the message of a waiting flip have only about 10 seconds in the next
+  cycle, and a later message ends `failed` with `stale` while the signal stays stored (see
+  [Alert delays](../docs/job-owners.md#alert-delays)).
+- After a stop or a long cycle, the cycle runner catches up on the older buckets. The `alpaca_flips` hook skips them, because
+  the current bucket of OANDA waits for them. The current bucket then handles only the last flip of a pair, and only while
+  it is fresh. An older flip and an earlier one of two flips give no message and are not stored. The same applies to a flip
+  of the last bar of a session when more than `freshBars` further timeframes have passed since the first bucket after the
+  close.
+- A flip is fresh while its bar is at most `freshBars` timeframes older than the newest bar, measured in time. A flip of the
+  last bar of a session gives its message after the close, and none on the next morning.
+- From 80% of the daily model budget on, the filter is not asked. The message still goes out, with the reason
+  `filter error: model gateway: cap_reached`. The last 20% stay for OANDA, the copilot and the bots. A filter that runs
+  through Claude Code has no cost and no such limit.
+- The instructions of the filter and the recheck say that the instrument is a US fund or a US stock and no CFD, when it
+  trades, and that its volume must be ignored, because it comes from one exchange.
+- For the same reason, no volume impulse is recorded, and no follow-through watch starts.
+- A removal during a filter call or a recheck leaves no signal, snapshot or recheck behind. The recheck then answers 404.
 
 ## Candle keeper
 
@@ -1901,6 +1977,15 @@ api ticks it one minute after the previous tick returned.
 - A read takes at most 10 items of each source, and each of its two stores takes at most 30. The items above these limits are
   not stored, and a later read finds them only while they are in its window.
 - A stop of the api ends the running reads, and the poller waits for them. A question that stops does not end its read.
+- The poller also keeps the articles of FXEmpire of the last 72 hours and the posts of Truth Social of the last 14 days. They
+  stay in memory only, and never go into the table `news`. It reads both after the start and every 30 minutes, apart from the
+  ticks, also when the queries file does not load.
+  - A read that ended less than 5 minutes ago counts as the latest. A read has at most 2 minutes. A failed read writes the log
+    line `news source failed` and keeps the last good items. A read without any article or post counts as failed.
+  - FXEmpire is read with `skills/fxempire-analysis/scripts/fxempire_articles.mjs`, so the api needs `node`. The script gets
+    only `PATH` and, when the api has `HTTPS_PROXY` or else `https_proxy`, that proxy as `HTTPS_PROXY`
+    together with `NODE_USE_ENV_PROXY=1`. Node follows `HTTPS_PROXY` with this variable from version 22.21 on.
+  - The archive of Truth Social is asked with `If-None-Match`, so an unchanged archive is not loaded again.
 - `/api/v1/instruments/{slug}/news` and the news notice of the event stream read the dated rows from the store, in
   the item shape of the removed Node engine with a millisecond `time`. An empty store answers 200 with no items; a failed store read
   answers 500.
@@ -1915,8 +2000,9 @@ with `-commit`, start the api, and check that the api log has no `news poll off`
 
 `internal/scheduler` runs the decision cycle per granularity with the cadence of the removed Node engine and keeps one
 row per granularity in the table that migration 002 adds, as its cursor and health record. The api starts it with
-four hooks in this order: `rules` (`internal/rules/evaluate.go`), `flips` (`internal/alert/flips.go`), `watch`
-(`internal/watch/hook.go`) and `bot` (`BotHook` in `internal/api/paper.go`). The runner ticks 50 seconds past the
+five hooks in this order: `rules` (`internal/rules/evaluate.go`), `flips` (`internal/alert/flips.go`), `watch`
+(`internal/watch/hook.go`), `bot` (`BotHook` in `internal/api/paper.go`) and `alpaca_flips`, which is `flips` for the
+[pairs of Alpaca](#signal-alerts-of-alpaca). The other four see only the pairs of OANDA. The runner ticks 50 seconds past the
 minute, giving the keeper 45 seconds to store closed M1 bars as it works through pairs in sequence. A slower sweep can
 still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and health thresholds unchanged.
 
@@ -1950,10 +2036,11 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
   reads the newest 500 stored bars up to the bar that closed in the last bar length before the cycle start, with
   supertrend period 10 and multiplier 3. A fresh last flip (at most `freshBars` bars back, default 1) is recorded in
   `signals` once, with the win rate; a flip of the same signal within 3 bars of one of the pair's newest 10 stored
-  flips gets the verdict `duplicate`. A pair without that bar or without 500 bars is skipped until a later cycle. The
-  hook sends each new tradeable flip to the LLM filter, unless the
-  [provider settings](../docs/job-owners.md#alerts) turn the filter off. For a pair that is not in
-  `mutedPairs`, it enqueues the flip alerts that the filter does not suppress, and the impulse alerts.
+  flips gets the verdict `duplicate`. A pair without 500 bars is skipped until a later cycle, and so is a pair of OANDA
+  without that bar. A [pair of Alpaca](#signal-alerts-of-alpaca) is skipped for a missing bar only when its last stored
+  bar is more than `freshBars` bars older than that bar. The hook sends each new tradeable flip to
+  the LLM filter, unless the [provider settings](../docs/job-owners.md#alerts) turn the filter off. For a pair that is
+  not in `mutedPairs`, it enqueues the flip alerts that the filter does not suppress, and the impulse alerts.
   [Alert delivery](#alert-delivery) describes the paid filter calls.
 - The `watch` hook feeds the [follow-through watches](#follow-through-watches). It works only in the M1 cycle.
   It reads the store only and makes no network call. It runs after `flips`, because a

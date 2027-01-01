@@ -162,6 +162,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	cfg.Feeds = marketdata.NewFeeds(st.DB, marketdata.Oanda{Client: client}, marketdata.NewAlpacaSource(marketdata.StoredAlpacaKey(st.DB), nil, log))
 	poller := &news.Poller{DB: st.DB, Sources: &news.Sources{Client: client, Log: log}, Log: log, GDELT: new(news.Throttle)}
 	cfg.ChatTools.Sentinel = sentinelNews(poller)
+	keepSlowSources(cfg.ChatTools, poller, http.DefaultClient) // the limit of client is too short for the large archive
 	srv := api.New(cfg, st, log)
 	srv.WarnWithoutAuthenticator(ctx)
 	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, waitSession: srv.WaitVoice, close: release}
@@ -173,9 +174,8 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	// after the stack lock, so one poller writes news per database
 	if poller.Queries, err = news.LoadQueries(newsQueries); err != nil {
 		log.Error("news poll off: the queries file does not load", "err", err)
-	} else {
-		p.news = poller.Run
 	}
+	p.news = poller.Run // without queries, it still reads FXEmpire and Truth Social
 	// after the stack lock, so one runner keeps the cycle cursors per database
 	zone := machineZone(os.Getenv("TZ"), "/etc/localtime", log)
 	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: cycleHooks(st, gw, llm, claude, zone, log), Log: log}).Run
@@ -203,7 +203,7 @@ type plane struct {
 	reaper  func(context.Context) // blocks until its context ends
 	deliver func(context.Context) // the alert dispatcher; blocks until its context ends
 	candles func(context.Context) // the candle keeper; blocks until its context ends
-	news    func(context.Context) // the news poller; blocks until its context ends; nil when the queries file does not load
+	news    func(context.Context) // the news poller; blocks until its context ends
 	cycles  func(context.Context) // the cycle runner; blocks until its context ends and its cycles return
 	monitor func(context.Context) // the position monitor; blocks until its context ends
 	// pullback blocks until its context ends; nil unless MS_PULLBACK_JOURNAL and MS_PULLBACK_START are set
@@ -316,15 +316,22 @@ const notesRoot = ".."
 // the cycle deadline and the runner then skips the later hooks; the rules and watch hooks have their own short limit. The
 // watch runs after the flips, because it judges the flips of the bar, and before the slow bot. The bot runs after
 // the flips, as the Node cycle runs the bot of a combo after its alerts. The flip hook makes
-// the paid filter calls through a gateway of its own or the claude binary; botModelCalls covers only the bot.
+// the paid filter calls through a gateway of its own or the claude binary; botModelCalls covers only the bot. The flips of
+// Alpaca come last, so they never hold up a message or a bot of oanda.
 func cycleHooks(st *queue.Store, gw *runtime.Gateway, llm *runtime.LLM, claude string, zone *time.Location, log *slog.Logger) []scheduler.Hook {
-	filter := runtime.NewGateway(nil, log) // own breakers, so an overloaded bot model does not block the filter; the judge sets the source
-	filter.Record, filter.HTTP = gw.Record, gw.HTTP
-	judge := &api.FlipJudge{DB: st.DB, Gateway: filter, Claude: runtime.NewClaudeCode(claude, gw.Record, log), Root: notesRoot, Zone: zone, Log: log, Now: time.Now}
+	// Each flip hook has own breakers, so neither an overloaded bot model nor the failed calls of Alpaca, which the cycle
+	// deadline can cut off, block the filter of oanda. The judge sets the source of its gateway.
+	notify := func() *alert.Notify {
+		filter := runtime.NewGateway(nil, log)
+		filter.Record, filter.HTTP = gw.Record, gw.HTTP
+		judge := &api.FlipJudge{DB: st.DB, Gateway: filter, Claude: runtime.NewClaudeCode(claude, gw.Record, log), Root: notesRoot, Zone: zone, Log: log, Now: time.Now}
+		return &alert.Notify{Judge: judge.Decide, Location: zone}
+	}
 	return []scheduler.Hook{rules.Hook(st.DB),
-		alert.FlipHook(st.DB, log, &alert.Notify{Judge: judge.Decide, Location: zone}),
+		alert.FlipHook(st.DB, log, notify()),
 		watch.Hook(st.DB),
-		api.BotHook(st, llm, log, spreadsFile, botDecisionTimeout, nil)}
+		api.BotHook(st, llm, log, spreadsFile, botDecisionTimeout, nil),
+		alert.AlpacaFlipHook(st.DB, log, notify())}
 }
 
 // machineZone returns the IANA zone named by tz, else by the target of the zone link, else UTC with a warning. A set tz

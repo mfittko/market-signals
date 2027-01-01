@@ -22,7 +22,7 @@ import (
 
 const aapl = "ALP/AAPL"
 
-// The settings refuse a pair without signals, so these tests write watched pairs, bots and positions into the store.
+// The settings refuse a bot and a default pair of Alpaca, so these tests write them into the store.
 func removalSettings() map[string]any {
 	off := map[string]any{"enabled": false}
 	return map[string]any{

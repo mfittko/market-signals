@@ -5,19 +5,23 @@ import { withPrice, type PollRange, type Price } from '@/lib/forming-bar';
 import { when } from '@/lib/time';
 
 type C = { time: string; open: number; high: number; low: number; close: number; complete?: boolean };
-const BARS = 48;
+const KEPT = 96; // the store keeps enough bars for each chart, and a chart draws its own number of them
 const W = 280;
 
 const REFRESH = 30000;
 // Client cache per slug|gran for the page session: switching resolution back or returning to the Desk draws at once,
 // and a fresh entry skips the request. A full reload clears it.
 const cache = new Map<string, { at: number; cs: C[] }>();
+// The last refusal per slug|gran, so a card that mounts anew within 29 s shows it and asks nothing.
+const refused = new Map<string, { at: number; error: ApiError }>();
+const FRESH = REFRESH - 1000;
+const fresh = (at: number) => Date.now() - at < FRESH;
 
-// Last BARS candles of one instrument at one resolution, refreshed every 30 s while the card is near the screen and the tab is visible.
+// The last `bars` candles of one instrument at one resolution, refreshed every 30 s while the card is near the screen and the tab is visible.
 // `price` is the card's latest tick; it moves the forming (last) candle between refreshes.
 // `tile=1` lets the api read the provider for an unwatched market once per bar, at least every 5 minutes, and for four cards at a time.
 // shortcut: one /live call per near card, and the others ask nothing; add a batch endpoint if many are near at once.
-export function MiniCandles({ slug, gran, near, height: H = 44, price = null }: { slug: string; gran: string; near: boolean; height?: number; price?: Price | null }) {
+export function MiniCandles({ slug, gran, near, height: H = 44, bars = 48, price = null }: { slug: string; gran: string; near: boolean; height?: number; bars?: number; price?: Price | null }) {
   const key = `${slug}|${gran}`;
   const [raw, setCs] = useState<C[] | null>(() => cache.get(key)?.cs ?? null);
   const range = useRef<PollRange | null>(null);
@@ -27,38 +31,51 @@ export function MiniCandles({ slug, gran, near, height: H = 44, price = null }: 
   useEffect(() => {
     setCs(cache.get(key)?.cs ?? null); // also what arrived after the card left
     if (!near || missing === key) return;
-    let dead = false, soon: ReturnType<typeof setTimeout> | undefined;
+    let dead = false, soon: ReturnType<typeof setTimeout> | undefined, t: ReturnType<typeof setInterval> | undefined;
+    const refuse = ({ code, message }: ApiError) => {
+      if (code === 'no_timeframe') { setMissing(key); return; } // this ends the effect
+      setOff(code === 'prices_off' ? message : null);
+      setCs(cache.get(key)?.cs ?? []); // a failed request shows whatever is cached, which another request may have filled
+    };
     const pull = async () => {
       if (document.visibilityState !== 'visible') return;
-      const hit = cache.get(key);
-      if (hit && Date.now() - hit.at < REFRESH - 1000) { setCs(hit.cs); setOff(null); return; } // another request brought it moments ago
+      const hit = cache.get(key), no = refused.get(key);
+      if (hit && fresh(hit.at)) { setCs(hit.cs); setOff(null); return; } // another request brought it moments ago
+      if (no && fresh(no.at)) { // the next read starts when the refusal is 29 s old
+        refuse(no.error);
+        clearTimeout(soon);
+        soon = setTimeout(start, no.at + FRESH - Date.now());
+        return;
+      }
       const started = Date.now();
       try {
         const r = await api<{ candles: C[] }>(`/instruments/${slug}/live?granularity=${gran}&tile=1`);
         // `at` is the request start: a slower response from an older request (an unmounted effect or another card)
         // never overwrites candles from a request that started later.
-        if ((cache.get(key)?.at ?? -1) <= started) cache.set(key, { at: started, cs: r.candles.slice(-BARS) });
+        if ((cache.get(key)?.at ?? -1) <= started) cache.set(key, { at: started, cs: r.candles.slice(-KEPT) });
+        refused.delete(key);
         if (!dead) { setCs(cache.get(key)!.cs); setOff(null); }
       } catch (e) {
+        const error = e as ApiError, loading = error.code === 'candles_loading';
+        // also for a card that left; as above, a late answer never replaces a newer one
+        if (!loading && (refused.get(key)?.at ?? -1) <= started) refused.set(key, { at: started, error });
         if (dead) return;
-        const { code } = e as ApiError;
-        if (code === 'candles_loading') { clearTimeout(soon); soon = setTimeout(again, LOADING_RETRY_MS); return; } // the tile stays as it is
-        if (code === 'no_timeframe') { setMissing(key); return; } // this ends the effect
-        setOff(code === 'prices_off' ? (e as ApiError).message : null);
-        setCs(cache.get(key)?.cs ?? []); // a failed request shows whatever is cached, which another request may have filled
+        if (loading) { clearTimeout(soon); soon = setTimeout(again, LOADING_RETRY_MS); return; } // the tile stays as it is
+        refuse(error);
       }
     };
     // a hidden tab keeps the retry, so a returning tab does not wait for the interval
     const again = () => { if (document.visibilityState === 'visible') void pull(); else soon = setTimeout(again, LOADING_RETRY_MS); };
-    const t = setInterval(pull, REFRESH);
-    void pull();
+    // the interval counts from this read, so it never adds a second one within 29 s
+    const start = () => { clearInterval(t); t = setInterval(pull, REFRESH); void pull(); };
+    start();
     return () => { dead = true; clearInterval(t); clearTimeout(soon); };
   }, [key, slug, gran, near, missing]);
 
   // only a fund or a stock misses a resolution of the Desk
   if (missing === key) return <div className="small muted" style={{ minHeight: H }}>This instrument has no {gran} candles. M1 to M30 work.</div>;
   if (off) return <div className="small muted" style={{ minHeight: H }}>{off}.</div>;
-  const cs = raw && withPrice(raw, price, gran, range);
+  const cs = raw && withPrice(raw.slice(-bars), price, gran, range);
   if (!cs) return <div className="mini-spin" style={{ height: H }} role="status" aria-label={`Loading ${gran} candles`}><span /></div>;
   if (cs.length === 0) return <div className="small muted" style={{ height: H }}>{gran} candles could not be loaded</div>;
   const lo = Math.min(...cs.map((c) => c.low)), hi = Math.max(...cs.map((c) => c.high));
