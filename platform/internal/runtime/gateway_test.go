@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -638,5 +641,363 @@ func TestLLMRoundStepNamesTheResolvedModelAndProvider(t *testing.T) {
 	}
 	if len(steps) != 1 || steps[0] != "round 1: model capped at "+a.URL+"/v1/chat/completions" {
 		t.Fatalf("steps %q", steps)
+	}
+}
+
+// chunks answers each request with these lines, each one in its own write, and holds the connection when hold is true.
+func chunks(t *testing.T, hold bool, lines ...string) *httptest.Server {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		for _, line := range lines {
+			_, _ = io.WriteString(w, line+"\n\n")
+			w.(http.Flusher).Flush()
+		}
+		if hold {
+			<-r.Context().Done()
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func words(content string) string {
+	return fmt.Sprintf(`data: {"choices":[{"delta":{"content":%q},"finish_reason":null}]}`, content)
+}
+
+func finish(reason string) string {
+	return fmt.Sprintf(`data: {"choices":[{"delta":{},"finish_reason":%q}]}`, reason)
+}
+
+const (
+	ended  = "data: [DONE]"
+	tokens = `data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30}}`
+)
+
+func chatRequest() (context.Context, map[string]any) {
+	return runtime.WithCall(context.Background(), runtime.ChatSite, 0), map[string]any{"messages": []any{}, "max_completion_tokens": 700}
+}
+
+// stream asks for one answer and returns its message and its parts.
+func stream(g *runtime.Gateway) (msg map[string]any, parts []string, err error) {
+	ctx, req := chatRequest()
+	msg, _, err = g.Stream(ctx, req, func(text string) bool { parts = append(parts, text); return true })
+	return msg, parts, err
+}
+
+func spent(base string, prompt, completion int64, estimated bool) []runtime.SpendCall {
+	return []runtime.SpendCall{{CallSite: "chat", Provider: base + "/v1/chat/completions", Model: "m", PromptTokens: prompt, CompletionTokens: completion, Estimated: estimated}}
+}
+
+func TestStreamGivesTheFirstPartWhileTheProviderHoldsTheRest(t *testing.T) {
+	seen := make(chan struct{})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req["stream"] != true || !reflect.DeepEqual(req["stream_options"], map[string]any{"include_usage": true}) {
+			t.Errorf("request: %v", req)
+		}
+		_, _ = io.WriteString(w, words("The price")+"\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-seen:
+		case <-time.After(10 * time.Second):
+			t.Error("the first part did not arrive")
+		}
+		_, _ = io.WriteString(w, words(" is 80.")+"\n\n"+finish("stop")+"\n\n"+tokens+"\n\n"+ended+"\n\n")
+	}))
+	defer s.Close()
+	g, _, rec := recorded(fixed(s.URL), nil)
+	ctx, req := chatRequest()
+	var parts []string
+	msg, u, err := g.Stream(ctx, req, func(text string) bool {
+		if parts = append(parts, text); len(parts) == 1 {
+			close(seen)
+		}
+		return true
+	})
+	if err != nil || !slices.Equal(parts, []string{"The price", " is 80."}) || !reflect.DeepEqual(msg, map[string]any{"role": "assistant", "content": "The price is 80."}) {
+		t.Fatalf("message %v, parts %q, err %v", msg, parts, err)
+	}
+	if u.PromptTokens != 120 || !slices.Equal(rec.all(), spent(s.URL, 120, 30, false)) {
+		t.Errorf("usage %+v, records %+v", u, rec.all())
+	}
+	if req["stream"] != nil {
+		t.Errorf("the request of the caller changed: %v", req)
+	}
+}
+
+func TestChatAsksForNoStream(t *testing.T) {
+	var body []byte
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
+	}))
+	defer s.Close()
+	g, _ := gateway(fixed(s.URL), nil)
+	if _, err := chat(g, context.Background()); err != nil || string(body) != `{"max_tokens":700,"messages":[],"model":"m"}` {
+		t.Fatalf("request %s, err %v", body, err)
+	}
+}
+
+func TestStreamReadsEachFormOfAStream(t *testing.T) {
+	call := func(id, name, arguments string) map[string]any {
+		return map[string]any{"id": id, "type": "function", "function": map[string]any{"name": name, "arguments": arguments}}
+	}
+	toolPart := func(part string) string {
+		return `data: {"choices":[{"delta":{"content":null,"tool_calls":[` + part + `]}}]}`
+	}
+	long := strings.Repeat("x", 200_000)
+	for name, c := range map[string]struct {
+		lines []string
+		want  map[string]any
+		parts []string
+	}{
+		"only DONE":          {[]string{words("Yes."), ended}, map[string]any{"role": "assistant", "content": "Yes."}, []string{"Yes."}},
+		"only a reason":      {[]string{words("Yes."), finish("stop")}, map[string]any{"role": "assistant", "content": "Yes."}, []string{"Yes."}},
+		"cut after a reason": {[]string{words("Yes."), finish("stop"), `data: {"choi`}, map[string]any{"role": "assistant", "content": "Yes."}, []string{"Yes."}},
+		"comments, other fields, CRLF and no space": {[]string{": PROCESSING\r", "\r", "event: message\r\n" + `data:{"choices":[{"delta":{"role":"assistant","content":""}}],"error":null,"usage":null}` + "\r",
+			words("Yes.") + "\r", "data:[DONE]\r"}, map[string]any{"role": "assistant", "content": "Yes."}, []string{"Yes."}},
+		"a long line": {[]string{words(long), ended}, map[string]any{"role": "assistant", "content": long}, []string{long}},
+		"a refusal in parts": {[]string{`data: {"choices":[{"delta":{"refusal":"I can"}}]}`, `data: {"choices":[{"delta":{"refusal":"not."}}]}`, finish("stop")},
+			map[string]any{"role": "assistant", "refusal": "I cannot."}, nil},
+		"another role and an old call": {[]string{`data: {"choices":[{"delta":{"role":"system","function_call":{"name":"x"}}}]}`, ended},
+			map[string]any{"role": "system", "function_call": map[string]any{"name": "x"}}, nil},
+		"mixed parts of calls": {[]string{words("Let me look."),
+			toolPart(`{"index":1,"id":"b","type":"function","function":{"name":"second","arguments":""}}`),
+			toolPart(`{"index":0,"id":"a","type":"function","function":{"name":"first","arguments":"{\"x\""}},{"index":1,"function":{"arguments":"{\"y\":"}}`),
+			toolPart(`{"index":1,"id":null,"function":{"name":null,"arguments":"2}"}}`), toolPart(`{"index":0,"function":{"arguments":":1}"}}`), finish("tool_calls"), ended},
+			map[string]any{"role": "assistant", "content": "Let me look.", "tool_calls": []any{call("a", "first", `{"x":1}`), call("b", "second", `{"y":2}`)}}, []string{"Let me look."}},
+		"calls without an index": {[]string{toolPart(`{"id":"a","function":{"name":"first","arguments":"{}"}}`), toolPart(`{"id":"b","function":{"name":"second","arguments":"{"}}`), toolPart(`{"id":"b","function":{"arguments":"}"}}`), ended},
+			map[string]any{"role": "assistant", "tool_calls": []any{call("a", "first", "{}"), call("b", "second", "{}")}}, nil},
+		"fields that the provider adds to a call": {[]string{
+			toolPart(`{"index":0,"id":"a","type":"function","function":{"name":"first","arguments":"","strict":true},"extra_content":{"google":{"thought_signature":"c2ln"}}}`),
+			toolPart(`{"index":0,"function":{"arguments":"{}"},"extra_content":null,"late":12345678901234567890}`), finish("tool_calls"), ended},
+			map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "a", "type": "function", "late": json.RawMessage("12345678901234567890"),
+				"extra_content": json.RawMessage(`{"google":{"thought_signature":"c2ln"}}`), "function": map[string]any{"name": "first", "arguments": "{}", "strict": json.RawMessage("true")}}}}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, _, rec := recorded(fixed(chunks(t, false, c.lines...).URL), nil)
+			msg, parts, err := stream(g)
+			if err != nil || !reflect.DeepEqual(msg, c.want) || !slices.Equal(parts, c.parts) {
+				t.Fatalf("message %.300v, %d parts, err %v", msg, len(parts), err)
+			}
+			if got := rec.all(); len(got) != 1 || !got[0].Estimated || got[0].CompletionTokens != 700 {
+				t.Errorf("records %+v", got)
+			}
+		})
+	}
+}
+
+// The stream of an answer at the output limit is longer than the limit of a plain reply, and its message is not.
+func TestStreamCountsTheMessageAndNotTheStream(t *testing.T) {
+	line := `data: {"id":"` + strings.Repeat("i", 1000) + `","choices":[{"delta":{"content":"ab","reasoning":"hidden"}}]}` + "\n\n"
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for range 8192 {
+			_, _ = io.WriteString(w, line)
+		}
+		_, _ = io.WriteString(w, ended)
+	}))
+	defer s.Close()
+	g, _ := gateway(fixed(s.URL), nil)
+	if msg, parts, err := stream(g); err != nil || len(parts) != 8192 || msg["content"] != strings.Repeat("ab", 8192) {
+		t.Fatalf("%d parts, err %v", len(parts), err)
+	}
+}
+
+func TestStreamRefusesABrokenOrRefusedAnswer(t *testing.T) {
+	big := strings.Repeat("x", 3<<20)
+	openCall := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"first","arguments":"{}"}}]}}]}`
+	extra := func(name string) string {
+		return `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","` + name + `":"` + big + `"}]}}]}`
+	}
+	many := make([]string, 4200)
+	for i := range many {
+		many[i] = fmt.Sprintf(`{"index":%d}`, i)
+	}
+	for name, c := range map[string]struct {
+		lines     []string
+		estimated bool
+	}{
+		"no end":                     {[]string{words("The price")}, true},
+		"no end of a call":           {[]string{openCall}, true},
+		"no chunk":                   {nil, true},
+		"no JSON":                    {[]string{words("The price"), "data: nonsense", ended}, true},
+		"an error":                   {[]string{words("The price"), `data: {"error":{"message":"overloaded ` + fakeKey + `"}}`, ended}, true},
+		"an error after the reason":  {[]string{words("The price"), finish("stop"), `data: {"error":{"message":"overloaded"}}`}, true},
+		"a line above the limit":     {[]string{words(big + big), ended}, true},
+		"a message above the limit":  {[]string{words(big), words(big), ended}, true},
+		"fields above the limit":     {[]string{extra("one"), extra("two"), ended}, true},
+		"too many calls":             {[]string{`data: {"choices":[{"delta":{"tool_calls":[` + strings.Join(many, ",") + `]}}]}`, ended}, true},
+		"length":                     {[]string{words("The price"), finish("length"), tokens, ended}, false},
+		"content_filter":             {[]string{words("The price"), finish("content_filter"), tokens, ended}, false},
+		"another reason":             {[]string{words("The price"), finish("error"), tokens, ended}, false},
+		"an empty reason":            {[]string{words("The price"), finish(""), tokens, ended}, false},
+		"a reason that is no text":   {[]string{words("The price"), `data: {"choices":[{"delta":{},"finish_reason":7}]}`, tokens, ended}, false},
+		"stop with a call":           {[]string{openCall, finish("stop"), tokens, ended}, false},
+		"tool_calls without a call":  {[]string{words("The price"), finish("tool_calls"), tokens, ended}, false},
+		"length while a call starts": {[]string{openCall, finish("length"), tokens, ended}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			s := chunks(t, false, c.lines...)
+			g, _, rec := recorded(fixed(s.URL), &log)
+			msg, _, err := stream(g)
+			var failed *runtime.ModelError
+			if reason(t, err) != runtime.ReasonProvider || !errors.As(err, &failed) || failed.Status != 0 || msg != nil {
+				t.Fatalf("message %.100v, err %v", msg, err)
+			}
+			want := spent(s.URL, 120, 30, false)
+			if c.estimated {
+				want = spent(s.URL, 0, 700, true)
+			}
+			if !slices.Equal(rec.all(), want) {
+				t.Errorf("records %+v, want %+v", rec.all(), want)
+			}
+			if strings.Contains(log.String(), "SECRET") || strings.Contains(name, "an error") != strings.Contains(log.String(), "overloaded") || strings.Contains(err.Error(), "overloaded") {
+				t.Errorf("err %v, log %s", err, &log)
+			}
+		})
+	}
+}
+
+// Five lost connections open the breaker, and each one is recorded. After a finish reason, the answer is complete.
+func TestAStreamThatLosesItsConnection(t *testing.T) {
+	var hits atomic.Int32
+	text := words("The price")
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, text+"\n\n")
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer s.Close()
+	g, _, rec := recorded(fixed(s.URL), nil)
+	var want []runtime.SpendCall
+	for range 5 {
+		msg, parts, err := stream(g)
+		if reason(t, err) != runtime.ReasonProvider || msg != nil || !slices.Equal(parts, []string{"The price"}) {
+			t.Fatalf("message %v, parts %q, err %v", msg, parts, err)
+		}
+		want = append(want, spent(s.URL, 0, 700, true)...)
+	}
+	if _, _, err := stream(g); reason(t, err) != runtime.ReasonBreakerOpen || hits.Load() != 5 || !slices.Equal(rec.all(), want) {
+		t.Fatalf("%d requests, err %v, records %+v", hits.Load(), err, rec.all())
+	}
+
+	text += "\n\n" + finish("stop")
+	g, _, rec = recorded(fixed(s.URL), nil)
+	if msg, _, err := stream(g); err != nil || msg["content"] != "The price" || !slices.Equal(rec.all(), want[:1]) {
+		t.Fatalf("message %v, err %v, records %+v", msg, err, rec.all())
+	}
+}
+
+func TestAHangingStreamEndsAtTheDeadline(t *testing.T) {
+	s := chunks(t, true, words("The price"))
+	g, _, rec := recorded(fixed(s.URL), nil)
+	g.Deadline = 300 * time.Millisecond
+	msg, parts, err := stream(g)
+	if reason(t, err) != runtime.ReasonTimeout || msg != nil || !slices.Equal(parts, []string{"The price"}) || !slices.Equal(rec.all(), spent(s.URL, 0, 700, true)) {
+		t.Fatalf("message %v, parts %q, err %v, records %+v", msg, parts, err, rec.all())
+	}
+}
+
+func TestAStopEndsTheStream(t *testing.T) {
+	for _, how := range []string{"part", "context"} {
+		t.Run(how, func(t *testing.T) {
+			gone := make(chan struct{})
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				_, _ = io.WriteString(w, tokens+"\n\n"+words("The price")+"\n\n"+words(" is")+"\n\n")
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				close(gone)
+			}))
+			defer s.Close()
+			g, _, rec := recorded(fixed(s.URL), nil)
+			ctx, req := chatRequest()
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			parts := 0
+			msg, _, err := g.Stream(ctx, req, func(string) bool {
+				if parts++; how == "context" {
+					cancel()
+				}
+				return how == "context"
+			})
+			if err == nil || msg != nil || (how == "part" && parts != 1) {
+				t.Fatalf("message %v, %d parts, err %v", msg, parts, err)
+			}
+			select {
+			case <-gone:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the request did not end")
+			}
+			if got := rec.all(); !slices.Equal(got, spent(s.URL, 0, 700, true)) || rec.ctxErrs[0] != nil {
+				t.Errorf("records %+v %v", got, rec.ctxErrs)
+			}
+		})
+	}
+}
+
+func TestAProviderThatRefusesTheStreamIsAskedOnceMoreWithoutIt(t *testing.T) {
+	for _, both := range []bool{false, true} {
+		var requests []map[string]any
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if requests = append(requests, req); both || req["stream"] != nil {
+				http.Error(w, "no stream", http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"Yes."},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":30}}`)
+		}))
+		g, _, rec := recorded(fixed(s.URL), nil)
+		msg, parts, err := stream(g)
+		s.Close()
+		if len(requests) != 2 || requests[0]["stream"] != true || len(parts) != 0 {
+			t.Fatalf("requests %v, parts %q", requests, parts)
+		}
+		delete(requests[0], "stream")
+		delete(requests[0], "stream_options")
+		if !reflect.DeepEqual(requests[0], requests[1]) {
+			t.Errorf("the second request differs: %v", requests)
+		}
+		if both {
+			var failed *runtime.ModelError
+			if !errors.As(err, &failed) || failed.Status != 400 || len(rec.all()) != 0 {
+				t.Errorf("err %v, records %+v", err, rec.all())
+			}
+		} else if err != nil || msg["content"] != "Yes." || !slices.Equal(rec.all(), spent(s.URL, 120, 30, false)) {
+			t.Errorf("message %v, err %v, records %+v", msg, err, rec.all())
+		}
+	}
+}
+
+// Another refusal gets no second request, and five of them open the breaker as for a plain reply.
+func TestAnotherStatusOfAStreamIsFinal(t *testing.T) {
+	p := newStub(t, 503)
+	g, _ := gateway(fixed(p.URL), nil)
+	for range 5 {
+		if _, _, err := stream(g); reason(t, err) != runtime.ReasonProvider {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := stream(g); reason(t, err) != runtime.ReasonBreakerOpen || p.hits.Load() != 5 {
+		t.Fatalf("%d requests, err %v", p.hits.Load(), err)
+	}
+}
+
+func TestAPlainReplyToAStreamRequestStillWorks(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream") // the content type decides nothing
+		_, _ = io.WriteString(w, "\n \n{\n\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Yes.\"}}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":30}}")
+	}))
+	defer s.Close()
+	g, _, rec := recorded(fixed(s.URL), nil)
+	msg, parts, err := stream(g)
+	if err != nil || msg["content"] != "Yes." || parts != nil || !slices.Equal(rec.all(), spent(s.URL, 120, 30, false)) {
+		t.Fatalf("message %v, parts %q, err %v, records %+v", msg, parts, err, rec.all())
 	}
 }

@@ -76,6 +76,24 @@ func TestSessionOpenNeedsTheWholeBarInsideASession(t *testing.T) {
 	}
 }
 
+func TestEndsSessionHoldsForTheLastBarOnly(t *testing.T) {
+	for _, c := range []struct {
+		at   string
+		bar  time.Duration
+		want bool
+	}{
+		{"2026-12-15 20:50:00", 5 * time.Minute, false}, {"2026-12-15 20:55:00", 5 * time.Minute, true},
+		{"2026-12-15 20:30:00", 15 * time.Minute, false}, {"2026-12-15 20:45:00", 15 * time.Minute, true}, {"2026-12-15 20:30:00", 30 * time.Minute, true},
+		{"2026-07-14 19:50:00", 5 * time.Minute, false}, {"2026-07-14 19:55:00", 5 * time.Minute, true}, // summer time
+		{"2026-11-27 17:50:00", 5 * time.Minute, false}, {"2026-11-27 17:55:00", 5 * time.Minute, true}, // a short day
+		{"2026-12-16 14:30:00", 5 * time.Minute, false}, {"2026-12-25 20:55:00", 5 * time.Minute, false},
+	} {
+		if got := EndsSession(c.bar, utc(t, c.at)); got != c.want {
+			t.Errorf("%s %s: %v, want %v", c.at, c.bar, got, c.want)
+		}
+	}
+}
+
 func TestEachSpecialDayIsAWeekday(t *testing.T) {
 	years := map[int]int{}
 	for date, hour := range specialDays {

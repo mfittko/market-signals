@@ -920,6 +920,45 @@ func TestCappedOpenFollowsNodeSizing(t *testing.T) {
 	}
 }
 
+func TestThePositionsOfOandaAndAlpacaDoNotBlockEachOther(t *testing.T) {
+	for _, c := range [][2]string{{"ALP/T", "WTI"}, {"WTI", "ALP/T"}} {
+		d := setup(t, 10000)
+		open := func(instrument string) error {
+			_, err := Open(ctx, d, instrument, OpenInput{Instrument: instrument, Side: "long", Notional: 100, Price: 100, Leverage: 1, Stop: 95, MaxPositions: 3}, t0)
+			return err
+		}
+		for i := range 3 {
+			if err := open(fmt.Sprint(c[0], i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := open(c[0] + "3"); !errors.Is(err, ErrRefused) || count(t, d, `SELECT count(*) FROM ledger_journal WHERE action='skip' AND reason='max 3 concurrent positions'`) != 1 {
+			t.Errorf("position 4 of %s: %v", c[0], err)
+		}
+		if err := open(c[1]); err != nil {
+			t.Errorf("%s beside three positions of %s: %v", c[1], c[0], err)
+		}
+	}
+}
+
+// The risk caps are those of queue.ResolvePaperTerms for a stock with the default values, with riskPct 2 and the leverages 1
+// and 5, and with riskPct 5 and 3 positions. An instrument of oanda has riskPct 1 and the leverage 10.
+func TestTheLargestTradeFollowsTheRiskCapAndTheLeverage(t *testing.T) {
+	for _, c := range []struct {
+		instrument               string
+		risk, leverage, notional float64
+	}{{"ALP/T", 10, 1, 1000}, {"ALP/T", 20, 1, 2000}, {"ALP/T", 4, 5, 2000}, {"ALP/T", 100.0 / 3, 1, 10000.0 / 3}, {"WTI", 1, 10, 1000}} {
+		d := setup(t, 10000)
+		mustOpen(t, d, "sized", OpenInput{Instrument: c.instrument, Notional: 50000, Price: 100, Leverage: c.leverage, Stop: 95, RiskPct: c.risk, MaxPositions: 3})
+		var notional, margin float64
+		if err := d.QueryRowContext(ctx, `SELECT notional, margin FROM ledger_positions`).Scan(&notional, &margin); err != nil {
+			t.Fatal(err)
+		}
+		near(t, c.instrument+" notional", notional, c.notional)
+		near(t, c.instrument+" margin", margin, c.notional/c.leverage)
+	}
+}
+
 func TestCappedOpenRefusalsJournalOnce(t *testing.T) {
 	for _, c := range []struct {
 		name, reason string

@@ -1,10 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hiddenOf, isModelAgent, modeLabel, noSignals, slugOf } from './api.ts';
+import { botGrans, hiddenOf, isModelAgent, keptGran, modeLabel, noSignals, slugOf } from './api.ts';
 
 test('noSignals knows the markets of the new sources by symbol and by slug', () => {
   for (const market of ['ALP/SPY', 'alp-spy', 'ALA/SPY', 'mas-spy']) assert.equal(noSignals(market), true, market);
   for (const market of ['XAU/USD', 'xau-usd', 'ALPHA/USD', 'alpha-usd', 'USD/ALP', '']) assert.equal(noSignals(market), false, market);
+});
+
+test('a fund or stock of Alpaca offers M5, M15 and M30 for a bot, and an instrument of ALA or MAS offers none', () => {
+  for (const [symbol, grans] of [['ALP/SPY', 'M5,M15,M30'], ['ALP/AAPL', 'M5,M15,M30'], ['ALA/SPY', ''], ['MAS/SPY', ''], ['XAU/USD', 'M1,M5,M15,H1'], ['ALPHA/USD', 'M1,M5,M15,H1']]) assert.equal(botGrans(symbol).join(), grans, symbol);
+});
+
+test('a change of the instrument keeps an offered timeframe and replaces each other one with M5', () => {
+  for (const [symbol, gran, want] of [['ALP/SPY', 'M15', 'M15'], ['ALP/SPY', 'H1', 'M5'], ['ALP/SPY', 'M1', 'M5'], ['XAU/USD', 'M30', 'M5'], ['XAU/USD', 'H1', 'H1'], ['', 'M30', 'M30']]) assert.equal(keptGran(symbol, gran), want, `${symbol} ${gran}`);
 });
 
 test('hiddenOf keeps a list that the api accepts and counts each other value as not stored', () => {

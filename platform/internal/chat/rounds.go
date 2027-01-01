@@ -18,8 +18,8 @@ const (
 	maxCalls  = 4 // of one round
 )
 
-// ModelSteps runs one turn under StreamReply. The model buffers each message,
-// so only the final answer yields a delta. Use a fresh ToolGateway per turn.
+// ModelSteps runs one turn under StreamReply. The model gateway yields each part of the text of a round, before the
+// checks of the complete message. Another model yields only the final answer. Use a fresh ToolGateway per turn.
 // Cancellation stops further work but does not roll back an earlier inactive draft or change.
 func ModelSteps(model runtime.Chatter, g *ToolGateway, system, user string) iter.Seq[Step] {
 	if g != nil && g.Pages != nil {
@@ -32,7 +32,7 @@ func ModelSteps(model runtime.Chatter, g *ToolGateway, system, user string) iter
 		}
 		for round := 1; round <= maxRounds; round++ {
 			var calls []toolCall
-			if !yield(chatStep(func(ctx context.Context) (string, error) {
+			if !yield(chatStep(func(ctx context.Context, part func(string) bool) error {
 				site, limit := runtime.ChatSite, runtime.ChatTokens
 				withTools, takesTools := model.(runtime.ToolChatter)
 				if takesTools {
@@ -52,10 +52,16 @@ func ModelSteps(model runtime.Chatter, g *ToolGateway, system, user string) iter
 				}
 				// Defs may read settings under its own one-second deadline.
 				if err := ctx.Err(); err != nil {
-					return "", err
+					return err
 				}
-				start := time.Now()
-				msg, _, err := model.Chat(runtime.WithCall(ctx, site, 0), req)
+				var msg map[string]any
+				var err error
+				start, streamed := time.Now(), false
+				if gw, ok := model.(*runtime.Gateway); ok {
+					msg, _, err = gw.Stream(runtime.WithCall(ctx, site, 0), req, func(text string) bool { streamed = true; return part(text) })
+				} else {
+					msg, _, err = model.Chat(runtime.WithCall(ctx, site, 0), req)
+				}
 				took := time.Since(start)
 				if err == nil {
 					calls, err = validateReply(msg, allowed, round)
@@ -63,13 +69,14 @@ func ModelSteps(model runtime.Chatter, g *ToolGateway, system, user string) iter
 				content, _ := msg["content"].(string)
 				g.logStep("round", site, took, len(content), "calls", len(calls))
 				if err != nil {
-					return "", err
+					return err
 				}
-				if len(calls) == 0 {
-					return content, nil
+				if len(calls) > 0 {
+					messages = append(messages, map[string]any{"role": "assistant", "content": msg["content"], "tool_calls": msg["tool_calls"]})
+				} else if !streamed {
+					part(content)
 				}
-				messages = append(messages, map[string]any{"role": "assistant", "content": msg["content"], "tool_calls": msg["tool_calls"]})
-				return "", nil
+				return nil
 			})) || len(calls) == 0 {
 				return
 			}
@@ -84,15 +91,15 @@ func ModelSteps(model runtime.Chatter, g *ToolGateway, system, user string) iter
 				}
 				group := waiting[:n]
 				waiting = waiting[n:]
-				if !yield(chatStep(func(ctx context.Context) (string, error) {
+				if !yield(chatStep(func(ctx context.Context, _ func(string) bool) error {
 					results, err := g.callAll(ctx, group)
 					if err != nil {
-						return "", err
+						return err
 					}
 					for i, c := range group {
 						give(c, results[i].text)
 					}
-					return "", nil
+					return nil
 				})) {
 					return
 				}
@@ -104,11 +111,17 @@ func ModelSteps(model runtime.Chatter, g *ToolGateway, system, user string) iter
 	}
 }
 
-func chatStep(run func(context.Context) (string, error)) Step {
+// chatStep gives run a function that yields a part of the text. After a false result it yields nothing more, also no error.
+func chatStep(run func(ctx context.Context, part func(string) bool) error) Step {
 	return func(ctx context.Context) iter.Seq2[string, error] {
 		return func(yield func(string, error) bool) {
-			if text, err := run(ctx); err != nil || text != "" {
-				yield(text, err)
+			more := true
+			err := run(ctx, func(text string) bool {
+				more = more && yield(text, nil)
+				return more
+			})
+			if err != nil && more {
+				yield("", err)
 			}
 		}
 	}

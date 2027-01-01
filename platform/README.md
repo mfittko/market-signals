@@ -321,8 +321,11 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | A slow new source never delays the next sweep of `oanda`, and each of its pairs gets its turn | `marketdata/keeper_session_test.go` `TestSlowNewSourcesNeverHoldUpOanda` |
 | A split stores no bar on the new price basis and closes no position, also after a restart; a real jump reaches the stop after its session | `cmd/api/main_test.go` `TestOnlyARealJumpReachesTheStopOfAPosition`, `marketdata/keeper_session_test.go` `TestASplitStoresNoBarOnTheNewBasis` |
 | The removal of an instrument closes its open position once, deletes its bars and signals together or not at all, and a running sweep brings nothing back | `api/remove_test.go`, `marketdata/candles_test.go` `TestABarOfANewSourceNeedsItsInstrument` |
-| No bot, prediction or agent run starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundStartsNoStepOfOanda`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `settings/store_test.go` `TestAnInstrumentOfAlpacaGetsNoBotAndIsNoDefaultPair` |
-| 20 Alpaca flips with a slow model delay no message and no bot of OANDA, in this cycle, in the next one and after a stop, and failed calls leave the filter of OANDA open | `cmd/api/alpaca_signals_test.go` `TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda`, `TestFailedFilterCallsOfAlpacaLeaveTheFilterOfOandaOpen` |
+| No step of OANDA, prediction or agent run starts for a fund, also with an entry of an older store | `recordedday/new_source_test.go` `TestAWatchedFundStartsNoStepOfOanda`, `api/paper_bot_test.go` `TestBotHookStartsNothingForAFund`, `api/alpaca_bot_test.go` `TestABotOnAFundAndOnAStockDecidesAndBooks` |
+| Only a watched `ALP/` pair in M5, M15 or M30 gets a paper bot | `settings/store_test.go` `TestOnlyAWatchedPairOfAlpacaFromM5ToM30GetsABotAndNoneIsTheDefault` |
+| A paper bot of Alpaca decides nothing on the last bar of a session, asks no model from 80% of the daily budget on, and keeps its stop | `api/alpaca_bot_test.go` `TestABotDecidesNothingOnTheLastBarOfASession`, `TestTheBotsOfAlpacaStopAtTheirPartOfTheBudget` |
+| Three open positions of Alpaca block no position of OANDA, and the reverse | `ledger/ledger_test.go` `TestThePositionsOfOandaAndAlpacaDoNotBlockEachOther` |
+| 20 Alpaca flips with a slow model delay no message and no bot of OANDA, in this cycle, in the next one and after a stop, and failed calls leave the filter and the bots of OANDA open | `cmd/api/alpaca_signals_test.go` `TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda`, `TestFailedCallsOfAlpacaLeaveTheFilterAndTheBotsOfOandaOpen` |
 | At most 20 Alpaca pairs are watched, also when two requests come at once | `api/sources_test.go` `TestTheSettingsRouteLimitsTheWatchedPairsOfAlpaca` |
 | A flip of the last bar of a session gives one message after the close and none in the next session | `alert/alpaca_flips_test.go` `TestAFlipOfTheLastBarOfASessionIsNoNewsInTheNextOne` |
 | A difference between our record and the Alpaca account stores one stop and one message, also after a restart, and causes no trade | `alpaca/loop_test.go` `TestEachDifferenceStoresOneStopAndOneMessage`, `TestACrashDuringTheComparisonLosesAndDoublesNothing` |
@@ -547,6 +550,8 @@ The answer also holds hidden instruments, and the Desk leaves them out (see [Hid
 4. After a failure or 2 seconds without an answer, the matches of the Desk stay, and the line above them also says "Other words
    could not be searched."
 
+`web/components/InstrumentSearch.tsx` uses the same search for the field "Instrument" of "Add bot" and of the strategy wizard.
+
 "No instrument matches." shows only after the answer or the failure. A text above 60 characters causes no request.
 
 ## Import the legacy history
@@ -584,9 +589,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled `bot.bots` entry whose
   pair is not in the watcher list, and a write that removes the watched pair of an open Go paper position or of an
   enabled flat bot (`bot.enabled` without `bot.bots`).
-  For an instrument of a [price source](#price-sources) other than `oanda`, a new default instrument and a bot are refused
-  with `409` and `market_without_signals`. [Signal alerts of Alpaca](#signal-alerts-of-alpaca) has the rules for its watched
-  pairs.
+  An instrument of a [price source](#price-sources) other than `oanda` is refused as the default instrument with `409` and
+  `market_without_signals`. [Signal alerts of Alpaca](#signal-alerts-of-alpaca) has the rules for its watched pairs, and
+  [Paper bots of Alpaca](#paper-bots-of-alpaca) those for its bots.
   [Write preconditions](docs/write-preconditions.md) holds the exact rule.
   Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
@@ -607,9 +612,13 @@ has no effect. The command that copied `data/settings.json` into the store exist
   [Balance reset](../docs/job-owners.md#balance-reset).
 - `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the page Bots always switches
   each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
-  button "Add bot" stores a new bot that is off, and offers no Alpaca instrument. Each
+  button "Add bot" stores a new bot that is off. Its field "Instrument" and the one of the strategy wizard are the
+  [search](#search-for-an-instrument) of the Desk: type a text, then choose an entry of the list. After a failure of the
+  search, the matches by symbol and name stay. Both offer M5, M15 and M30 for an Alpaca instrument, and neither
+  offers an instrument of `alpaca_all` or `massive`. The row of an Alpaca bot names the assumed
+  [cost of a trade](#paper-bots-of-alpaca). Each
   bot links to its decisions on the Evaluation page and to its strategy. Each bot also has the box "Signal alerts" for
-  its own pair. A bot on an Alpaca instrument, which only an older store holds, has it only while the pair is watched.
+  its own pair. An entry of an older store on an M1 pair of Alpaca has it only while the pair is watched.
   The card shows the state of the No-trade gate with a link to its setting. A stored key without a schema entry, such as a
   `jobOwner.*` flag of an older store, is not returned and changes nothing.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill, news triage and the suggested questions goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
@@ -653,7 +662,7 @@ has no effect. The command that copied `data/settings.json` into the store exist
   the first source in [Model prices](#model-prices) that knows the model. A non-200
   answer writes no row, and neither does a call cancelled before its request was sent. A reply without usage, a
   reply with empty or all-zero usage, a 200 reply whose body cannot be read, a 200 reply that does not parse or
-  has no choices, or a call that timed out or was cancelled after its request was sent, is recorded as estimated
+  has no choices, a broken stream, or a call that timed out or was cancelled after its request was sent, is recorded as estimated
   at `max_tokens`.
   The worker records through `POST /api/v1/runtime/spend`, with the same worker token and loopback guard as
   `llm-config`. When the spend of the current UTC day reaches `llmDailyCapUsd` (default 5 USD), `capReached` is
@@ -1151,6 +1160,25 @@ The model can make tool calls in seven of the at most eight rounds of an answer 
   `voice` for a round), `ms`, `size` (the bytes of the text) and, for a round, `calls`. It holds no question, argument, result
   or error text. After a stop of a typed answer, the calls that still run write no line.
 
+### Text of an answer while it is written
+
+With an OpenAI or OpenAI-compatible model, the text of a typed answer shows while the model writes it (`Gateway.Stream` in
+`internal/runtime/gateway.go`). Claude Code and voice give the complete answer. All other model calls ask for no stream.
+
+- The gateway sends `stream` and `stream_options.include_usage` and passes each part of the text on as a `delta` event. It
+  collects the parts to one message, and the checks see this message. So no tool call runs from an incomplete answer.
+  Fields that a provider adds to a tool call, for example `extra_content`, go back to it unchanged in the next round.
+- When a tool call follows, the panel removes the text before it. The stored answer is the text of the last round.
+- A stream is complete with `[DONE]` or with a finish reason. For a broken, cut, filtered or refused answer, the panel
+  removes the text and shows the error, and nothing is stored. The deadline of 120 seconds covers the complete stream.
+- When the provider answers a stream request with HTTP 400, the gateway sends the same request once more without the stream.
+  Only the second request can write a row in `model_spend`. A provider that answers with plain JSON works too.
+- The token counts come from the last chunk. Without them, and for a stopped or broken stream, the call is recorded as
+  estimated at the output limit.
+- The collected message and each line of the stream have a limit of 4 MB.
+- The conversation scrolls with the text only while the operator is at its end. A new question scrolls to the end again. The
+  log has `aria-busy` while the text grows, and a screen reader gets the complete answer once.
+
 ### Map of the pages
 
 `internal/chat/pages.json` is the only list of the pages that the copilot can open. The copilot also knows the page
@@ -1555,14 +1583,13 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
   sweep, which starts with the pair that has waited longest. A pair that waits keeps its last
   fault in health, and each sweep judges by its newest stored bar whether it is stale.
 - `settings.NoSignals` names the instruments of the new sources by their prefix. `settings.WriteTx` refuses a new default pair
-  and a bot on them with `settings.ErrNoSignals`, and a watched pair of `alpaca_all` or `massive` as well. This covers the
+  of them with `settings.ErrNoSignals`, and a watched pair of `alpaca_all` or `massive` as well. This covers the
   settings routes and the cards of the
   copilot, and the pages Bots and Settings show the text. The instrument page offers no agent and no prediction there,
   and says so.
-  `noSignals` in `web/lib/api.ts` holds the same prefixes. A bot that an older store still holds
-  never runs, and it can be switched off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
-  while such an instrument is watched. The api adds no agent there and starts no run, also for a demo snapshot
-  or an engine event. `POST /api/v1/predict` answers 400 with the same text. An alert rule there would
+  `noSignals` in `web/lib/api.ts` holds the same prefixes. [Paper bots of Alpaca](#paper-bots-of-alpaca) names the pairs that can have a bot. A bot without a `bots` map and with an
+  empty `bot.watchers` trades every watched pair, so it cannot be switched on while such an instrument is watched. The api
+  adds no agent there and starts no run, also for a demo snapshot, an engine event or a bot decision. `POST /api/v1/predict` answers 400 with the same text. An alert rule there would
   never fire, so `POST` and `PUT /api/v1/alert-rules` answer 400 with this text, and the copilot shows no card for such a rule. A stored
   rule can still be listed, muted and deleted. Signal alerts, a chart and a price stay possible.
 - The `feed` of a bot decision is the source of its instrument.
@@ -1704,8 +1731,9 @@ The button "Switch off" in the box "OANDA prices" stops the prices of all OANDA 
 pairs, the number of alert rules and the agents that are on, because they get no new candles. "Switch on" needs no dialog. The
 setting `oandaOff` holds the choice, `true` or `false`. No stored value, or one of another type, means that OANDA is on.
 
-- While a bot is on or a paper or agent position is open, the button is disabled and the box names what holds OANDA on. While
-  OANDA is off, no bot can be switched on. Both writes are refused with `409` and `prices_in_use`.
+- While a bot of an OANDA instrument is on, or a paper or agent position of one is open, the button is disabled and the box
+  names what holds OANDA on. While OANDA is off, no bot of an OANDA instrument can be switched on. Both writes are refused with
+  `409` and `prices_in_use`. A bot of an Alpaca instrument does not hold OANDA on, and it can be switched on while OANDA is off.
 - After "Switch on", the state is `unknown` until a sweep ends that started after the switch.
 - Nothing is deleted. Alert rules wait for data and can expire. Alpaca, the news and the daily index test go on.
 - `GET /api/v1/health` has the field `oandaOff`, and the Desk says that OANDA is off. While it is off, health reports no feed
@@ -1828,8 +1856,8 @@ newest trade count. Signals, alerts, agents, predictions and bots never get this
 While the source works, the card "Alpaca prices" has the field "Ticker or company name". Enter for example AAPL and press
 "Find", or type a name and [choose a match](#find-a-stock-or-fund-by-its-name). A dialog shows the ticker, the name and the
 exchange. "Add" stores the instrument, and nothing is stored before. The new instrument
-has the same charts, the same price and the same [signal alerts](#signal-alerts-of-alpaca) as the first funds, and it has no
-bots, agents, predictions or alert rules.
+has the same charts, the same price and the same [signal alerts](#signal-alerts-of-alpaca) as the first funds, and it can have
+[paper bots](#paper-bots-of-alpaca). It has no agents, predictions or alert rules.
 The card also writes it into the favourites of the Desk in this browser, so the Desk "Standard" shows it with each filter.
 "Split" shows it under "All instruments" and under its category "US stocks" or "Funds", also with "Mine". An open Desk in
 another tab can overwrite this entry. To see the instrument then, enter its ticker in the box "Find an instrument" on the
@@ -1942,7 +1970,7 @@ A store that already holds more than 20 pairs, or a pair of a missing instrument
 [paper bot without a list](#price-sources) of an older store is on, a new Alpaca pair is refused with 409
 `market_without_signals`: name the pairs of this bot in `bot.watchers` or switch it off first.
 
-- OANDA comes first. The `alpaca_flips` hook is the last step of a [cycle](#cycle-runner), so a slow filter delays no message and
+- OANDA comes first. The `alpaca_flips` hook runs after all steps of OANDA in a [cycle](#cycle-runner), so a slow filter delays no message and
   no bot of OANDA. It also ends before the next cycle of OANDA can start, even when its own cycle started late. It asks
   the filter through breakers of its own, so its failed calls leave the filter of OANDA open. The flips that do not fit
   into this time wait for the next cycle. A flip whose filter call is cut off at the end of this time is sent without the
@@ -1958,12 +1986,42 @@ A store that already holds more than 20 pairs, or a pair of a missing instrument
 - A flip is fresh while its bar is at most `freshBars` timeframes older than the newest bar, measured in time. A flip of the
   last bar of a session gives its message after the close, and none on the next morning.
 - From 80% of the daily model budget on, the filter is not asked. The message still goes out, with the reason
-  `filter error: model gateway: cap_reached`. The last 20% stay for OANDA, the copilot and the bots. A filter that runs
+  `filter error: model gateway: cap_reached`. The last 20% stay for OANDA and the copilot. A filter that runs
   through Claude Code has no cost and no such limit.
 - The instructions of the filter and the recheck say that the instrument is a US fund or a US stock and no CFD, when it
   trades, and that its volume must be ignored, because it comes from one exchange.
 - For the same reason, no volume impulse is recorded, and no follow-through watch starts.
 - A removal during a filter call or a recheck leaves no signal, snapshot or recheck behind. The recheck then answers 404.
+
+#### Paper bots of Alpaca
+
+A fund or a stock with the prefix `ALP/` can have a paper bot in M5, M15 and M30 while its pair is watched. The bot trades in
+our own paper book, also while OANDA is switched off. It sends no order to Alpaca. A `PATCH /api/v1/settings` or a copilot card
+with a bot in M1, or on an instrument of `alpaca_all` or `massive`, is refused with 409 `market_without_signals`: choose M5,
+M15 or M30, or another instrument. An entry of an older store on such a pair never runs, and it can be switched off.
+
+- The `alpaca_bot` hook is the last step of a [cycle](#cycle-runner), after `alpaca_flips`. Like that step, it skips a
+  catch-up bucket, ends before the next cycle of OANDA can start and calls its model through breakers of its own. When the
+  flips leave it no time, the next cycle judges the missed bars for stops and targets, oldest first. With less than 30 seconds
+  left for the model call, the bot decides nothing, and the next bar can still use the flip while it is fresh.
+- The cost of a trade is an assumption, which the ledger charges once at the entry. A value above 0 in `config/spreads.json`
+  wins. Without one, the cost per share is 0.03% of the close of the decision bar for SPY, QQQ, GLD and USO, and 0.1% for
+  every other fund or stock, and at least 0.01 dollars. `alpacaSpread` in `internal/queue/booking.go` holds these numbers.
+- The leverage is 1 without an own value in `bot.leverage`. The largest trade is the smaller of 10 times `riskPct` and 100
+  divided by `maxPositions`, in percent of the account. This is 10% with the default values. An own leverage changes the
+  locked money and keeps the size. `allocationPct` still limits the locked money of the instrument, as for OANDA.
+- `maxPositions` counts the positions of Alpaca and those of OANDA apart. Both groups share one account, so a trade can still
+  be refused for missing free money, and a halt of the account stops both.
+- On the last bar of a session, the bot settles its position and decides nothing, because nobody can trade at this close any
+  more. The message of a flip is still sent. A flip counts for the bot only while it is
+  [fresh in time](#signal-alerts-of-alpaca), so it opens no trade in the next session. A position stays open over night, and
+  the next bar judges its stop and target.
+- The events of the bot are a flip and the review of a position with a loss. A volume impulse is no event, because the volume
+  comes from one exchange.
+- From 80% of the daily model budget on, the bot asks no model and logs the reason `The daily budget for Alpaca instruments is
+  used up`. Its position keeps its stop and target.
+- When Alpaca corrects the close of a bar during the model call, the decision is not booked. The log names the pair, and health
+  lists `cycle_hook_error` with `alpaca_bot` until the next cycle finishes without an error.
 
 ## Candle keeper
 
@@ -2144,9 +2202,10 @@ with `-commit`, start the api, and check that the api log has no `news poll off`
 
 `internal/scheduler` runs the decision cycle per granularity with the cadence of the removed Node engine and keeps one
 row per granularity in the table that migration 002 adds, as its cursor and health record. The api starts it with
-five hooks in this order: `rules` (`internal/rules/evaluate.go`), `flips` (`internal/alert/flips.go`), `watch`
-(`internal/watch/hook.go`), `bot` (`BotHook` in `internal/api/paper.go`) and `alpaca_flips`, which is `flips` for the
-[pairs of Alpaca](#signal-alerts-of-alpaca). The other four see only the pairs of OANDA. The runner ticks 50 seconds past the
+six hooks in this order: `rules` (`internal/rules/evaluate.go`), `flips` (`internal/alert/flips.go`), `watch`
+(`internal/watch/hook.go`), `bot` (`BotHook` in `internal/api/paper.go`), `alpaca_flips` and `alpaca_bot`. The last two are
+`flips` for the [pairs of Alpaca](#signal-alerts-of-alpaca) and `bot` for [its paper bots](#paper-bots-of-alpaca). The other
+four see only the pairs of OANDA. The runner ticks 50 seconds past the
 minute, giving the keeper 45 seconds to store closed M1 bars as it works through pairs in sequence. A slower sweep can
 still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and health thresholds unchanged.
 

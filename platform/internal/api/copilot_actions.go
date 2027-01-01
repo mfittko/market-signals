@@ -585,8 +585,12 @@ func botNotes(ctx context.Context, tx *sql.Tx, values map[string]any, pair strin
 	if len(reasons) > 0 {
 		return []string{"The bot will be on, but it opens nothing: " + strings.Join(reasons, "; ") + "."}, state, nil
 	}
+	calls := "Calls stop at"
+	if settings.NoSignals(instrument) {
+		calls = fmt.Sprintf("Calls of an Alpaca bot stop at %.0f%% of", alpacaShare*100)
+	}
 	return []string{fmt.Sprintf("The bot can open paper positions from the next completed bar. Strategy: %s v%d. Each event of the pair makes at most one paid model call. "+
-		"Calls stop at the daily limit of $%s.", active.Name, active.Version, dailyLimit(values))}, state, nil
+		"%s the daily limit of $%s.", active.Name, active.Version, calls, dailyLimit(values))}, state, nil
 }
 
 func dailyLimit(values map[string]any) string {

@@ -316,22 +316,27 @@ const notesRoot = ".."
 // the cycle deadline and the runner then skips the later hooks; the rules and watch hooks have their own short limit. The
 // watch runs after the flips, because it judges the flips of the bar, and before the slow bot. The bot runs after
 // the flips, as the Node cycle runs the bot of a combo after its alerts. The flip hook makes
-// the paid filter calls through a gateway of its own or the claude binary; botModelCalls covers only the bot. The flips of
-// Alpaca come last, so they never hold up a message or a bot of oanda.
+// the paid filter calls through a gateway of its own or the claude binary; botModelCalls covers only the bots. The flips of
+// Alpaca and then its bots come last, so they never hold up a message or a bot of oanda.
 func cycleHooks(st *queue.Store, gw *runtime.Gateway, llm *runtime.LLM, claude string, zone *time.Location, log *slog.Logger) []scheduler.Hook {
-	// Each flip hook has own breakers, so neither an overloaded bot model nor the failed calls of Alpaca, which the cycle
-	// deadline can cut off, block the filter of oanda. The judge sets the source of its gateway.
+	// Each flip hook and the bots of Alpaca have own breakers, so neither an overloaded bot model nor the failed calls of
+	// Alpaca, which the cycle deadline can cut off, block the filter or a bot of oanda.
+	own := func(source runtime.ConfigSource) *runtime.Gateway {
+		g := runtime.NewGateway(source, log)
+		g.Record, g.HTTP = gw.Record, gw.HTTP
+		return g
+	}
 	notify := func() *alert.Notify {
-		filter := runtime.NewGateway(nil, log)
-		filter.Record, filter.HTTP = gw.Record, gw.HTTP
-		judge := &api.FlipJudge{DB: st.DB, Gateway: filter, Claude: runtime.NewClaudeCode(claude, gw.Record, log), Root: notesRoot, Zone: zone, Log: log, Now: time.Now}
+		// the judge sets the source of its gateway
+		judge := &api.FlipJudge{DB: st.DB, Gateway: own(nil), Claude: runtime.NewClaudeCode(claude, gw.Record, log), Root: notesRoot, Zone: zone, Log: log, Now: time.Now}
 		return &alert.Notify{Judge: judge.Decide, Location: zone}
 	}
 	return []scheduler.Hook{rules.Hook(st.DB),
 		alert.FlipHook(st.DB, log, notify()),
 		watch.Hook(st.DB),
 		api.BotHook(st, llm, log, spreadsFile, botDecisionTimeout, nil),
-		alert.AlpacaFlipHook(st.DB, log, notify())}
+		alert.AlpacaFlipHook(st.DB, log, notify()),
+		api.AlpacaBotHook(st, &runtime.LLM{GW: own(gw.Source), MaxTokens: llm.MaxTokens}, log, spreadsFile, botDecisionTimeout, nil)}
 }
 
 // machineZone returns the IANA zone named by tz, else by the target of the zone link, else UTC with a warning. A set tz
