@@ -375,6 +375,9 @@ OpenAPI and generated clients are not adopted. The console and the api build and
 hand-written schemas for the checked shapes cost less than a spec file, a generator and a build step. Revisit
 this when a second consumer of the api appears or the checked shapes outgrow `contract.ts`.
 
+The console reads its language from `ms-language` in the browser storage. A missing or unknown value means English, and
+Settings has no choice of a language yet. [languages.md](docs/languages.md) describes the fixed words and how to add a text.
+
 ## Check a change of the console
 
 Each change of a console page meets this standard, phones that are held sideways included.
@@ -1013,8 +1016,21 @@ The model can make tool calls in seven of the at most eight rounds of an answer 
   that reached its limit still counts as the one change of the answer, because it can be stored.
 - After a stop, a typed answer ends at once, also while reads run. In a voice answer, the calls that run end first, and no later
   call starts.
-- In `sentinel_news.mjs`, GDELT, NewsAPI.ai and GNews start with the other sources and have 3.5 seconds each. The other sources
-  have 15 seconds. The sentinel briefing uses the same limits.
+- `sentinel_news` answers from the table `news` and asks the free sources at the same time (see [News poll](#news-poll)). It
+  starts no Node process and reads no paid source, whatever the modes of NewsAPI.ai and GNews in Settings are. An instrument
+  without a query in `config/news-queries.json` gets a refusal that names the instruments with news.
+  - `hours` goes up to 336, and the default is 12. For an instrument that nobody watches, older news exists only after earlier
+    questions.
+  - The 5 newest items that the news triage did not reject come first into the choice. Then come the items with a word of
+    `about` (at most 10 words of the question), the items with a word of the query, the others and last the rejected ones. In
+    each group, the newest come first. Headlines that differ only in the publisher at the end count once.
+  - The answer lists the chosen items with the newest first. It has whole items with at most 240 characters of the summary,
+    and at most 7,000 characters of JSON. `leftOut` counts the other items of the period. `escalation` is true when a listed
+    item has the flag.
+  - `newest` and `oldest` are the times of the listed items, and `lastRead` is the start of the last read of the sources.
+    `missing` names each source that failed or did not answer in time. GDELT is in it only when its last finished read failed.
+- In the script `sentinel_news.mjs` of the skill, GDELT, NewsAPI.ai and GNews start with the other sources and have 3.5 seconds
+  each. The other sources have 15 seconds. The sentinel briefing uses the same limits.
 - The log has one line `chat step` for each round and each call that ran: `kind` (`round` or `call`), `name` (the tool, or `chat` or
   `voice` for a round), `ms`, `size` (the bytes of the text) and, for a round, `calls`. It holds no question, argument, result
   or error text. After a stop of a typed answer, the calls that still run write no line.
@@ -1041,7 +1057,8 @@ filters of the page. The tool stores nothing, and no code presses Save (`interna
 
 - `values` in the map holds the closed lists that never change. The markets, the instruments of the Runs page and the pairs
   of the Evaluation page come from the database. A number passes the check of its setting. The strategy text has at most
-  32,768 bytes. `filterMaxCompletionTokens`, `NEWSAPI_AI_MODE` and `GNEWS_MODE` stay out of the map, because they change paid calls.
+  32,768 bytes. `filterMaxCompletionTokens` stays out of the map, because it changes paid calls. `NEWSAPI_AI_MODE` and
+  `GNEWS_MODE` stay out of it, because they have no effect until paid news returns.
 - The server checks all fields before it sends one event, `{"type":"fill","label":...,"fields":[{"field":...,"value":...}]}`.
   A refusal names the valid names or values, or the page to open first, and the model can call again. The tool result does
   not tell whether the console filled in the fields.
@@ -1907,9 +1924,22 @@ api ticks it one minute after the previous tick returned.
 - Instruments are the instruments of the `watchers` pairs and the `bot.bots` keys that have a query in
   `config/news-queries.json`, in sorted order. Without a `watchers` entry the default pair counts, as for the keeper.
 - An instrument is due when its newest row, poll marker included, was fetched more than 8 minutes ago, or it has no
-  row. A tick fetches the first 4 due instruments with one GDELT throttle and a 15 s timeout per source, stores the
+  row. A tick reads the first 4 due instruments with a 15 s timeout per source, stores the
   items and upserts the instrument's poll marker (`source` `poll-marker`, no `time`). The marker advances also when
-  every source fails. A store error is logged and the tick goes on with the next instrument.
+  every source fails. A store error is logged and the tick goes on with the next instrument. The poll tries the failed one
+  again after at least 2 minutes.
+- The poll and the copilot tool `sentinel_news` share the reads. An instrument has at most one running read, and a read that
+  ended less than 2 minutes ago counts as the latest. All requests to GDELT keep 5 seconds between them.
+- A read stores twice: first when all sources except GDELT have ended, or after 3.5 seconds, and then the rest. A question
+  waits for the first store only, so later items are there for the next question.
+- A read asks Google News (`when:`) and GDELT (`timespan`) for the time since their last good read of the instrument plus 1
+  hour, rounded up to hours. After a restart, or when that is more than 12 hours, it asks for 12 hours. A failed read or
+  store does not move this time. The other feeds always give their complete list. From every source, the read stores the
+  undated items and those of the last 12 hours, unless the link is stored for the instrument, or the headline with a time in
+  the last 12 hours.
+- A read takes at most 10 items of each source, and each of its two stores takes at most 30. The items above these limits are
+  not stored, and a later read finds them only while they are in its window.
+- A stop of the api ends the running reads, and the poller waits for them. A question that stops does not end its read.
 - `/api/v1/instruments/{slug}/news` and the news notice of the event stream read the dated rows from the store, in
   the item shape of the removed Node engine with a millisecond `time`. An empty store answers 200 with no items; a failed store read
   answers 500.

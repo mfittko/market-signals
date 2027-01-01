@@ -13,9 +13,9 @@ import (
 
 func TestFillFormFieldsOfTheMap(t *testing.T) {
 	raw := string(pagesJSON)
-	for _, paid := range []string{"filterMaxCompletionTokens", "Filter completion token limit", "NEWSAPI_AI_MODE", "NewsAPI.ai mode", "GNEWS_MODE", "GNews mode"} {
-		if strings.Contains(raw, paid) {
-			t.Errorf("the map holds %s, which changes paid calls", paid)
+	for _, setting := range []string{"filterMaxCompletionTokens", "Filter completion token limit", "NEWSAPI_AI_MODE", "NewsAPI.ai mode", "GNEWS_MODE", "GNews mode"} {
+		if strings.Contains(raw, setting) {
+			t.Errorf("the map must not hold %s", setting)
 		}
 	}
 	for _, p := range Pages {

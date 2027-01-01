@@ -55,7 +55,7 @@ func readNews(ctx context.Context, d *sql.DB, symbol string, since, through time
 		WHERE instrument = ? AND time IS NOT NULL AND time >= ?`
 	args := []any{symbol, db.TS(since)}
 	if through.IsZero() {
-		query += " ORDER BY time DESC LIMIT ?"
+		query += " ORDER BY time DESC, url LIMIT ?"
 	} else {
 		query += " AND time <= ? AND fetched_at <= ? ORDER BY time DESC, url LIMIT ?"
 		args = append(args, db.TS(through), db.TS(through))

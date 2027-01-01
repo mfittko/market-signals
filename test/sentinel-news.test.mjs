@@ -846,9 +846,8 @@ test('sentinel_news --json: the process ends with its whole output although an a
   assert.ok(ms < 6500, `ended after ${Math.round(ms)} ms`);
 });
 
-// Shadow mode's promise is that nothing it fetched reaches a reader. The CLI's
-// --json payload is returned verbatim by the sentinel_news chat tool, so the
-// shadow items and the raw provenance list must not ride along in it.
+// Shadow mode's promise is that nothing it fetched reaches a reader. A model
+// can read the CLI's --json payload, so the shadow items and the raw provenance list must not ride along in it.
 test('sentinel_news --json: shadow items and the provenance list never appear in the CLI payload', () => {
   const res = runWithStubFetch();
   const payload = JSON.parse(res.stdout);

@@ -32,7 +32,7 @@ Market Signals will treat a signal as the start of a watch. The watch will repor
 
 ## News, filtered for your market
 
-Market Signals collects breaking headlines for each market with a news query and keeps only those that can move that market. A free stack reads Google News, GDELT, Al Jazeera, OilPrice.com and Yahoo Finance and needs no key. With a [NewsAPI.ai](https://newsapi.ai) key, the copilot chat also fetches fresher articles with their publisher when you ask about the news.
+Market Signals collects breaking headlines for each market with a news query and keeps only those that can move that market. A free stack reads Google News, GDELT, Al Jazeera, OilPrice.com and Yahoo Finance and needs no key. The copilot reads these free sources only, and the NewsAPI.ai mode and the GNews mode in Settings have no effect on it.
 
 The model translates each headline, judges whether it matters for this market, summarizes the article and flags escalations. The alert filter and the agents read these headlines as context only (rule 5 below). On the chart, a ◆ marks the candles with news, and hovering one shows its headlines. The copilot chat can pull the same feed when you ask about the news.
 

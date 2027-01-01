@@ -535,7 +535,7 @@ func TestANewsTextCausesOneChangeOrProposal(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newCardServer(t)
-			a.cfg.ChatTools.Sentinel = func(context.Context, string, int, int) ([]byte, error) {
+			a.cfg.ChatTools.Sentinel = func(context.Context, string, int) ([]byte, error) {
 				return []byte(`{"items":[{"source":"x","title":"` + attack + `"}]}`), nil
 			}
 			calls := []string{toolCalls("sentinel_news", "{}"), tc.first}

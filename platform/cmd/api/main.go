@@ -160,6 +160,8 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	client := &http.Client{Timeout: 25 * time.Second} // the charts and the live price set a shorter limit per request
 	// one set for the whole program, because the source of Alpaca holds its one request limit
 	cfg.Feeds = marketdata.NewFeeds(st.DB, marketdata.Oanda{Client: client}, marketdata.NewAlpacaSource(marketdata.StoredAlpacaKey(st.DB), nil, log))
+	poller := &news.Poller{DB: st.DB, Sources: &news.Sources{Client: client, Log: log}, Log: log, GDELT: new(news.Throttle)}
+	cfg.ChatTools.Sentinel = sentinelNews(poller)
 	srv := api.New(cfg, st, log)
 	srv.WarnWithoutAuthenticator(ctx)
 	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, waitSession: srv.WaitVoice, close: release}
@@ -169,10 +171,10 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	// after the stack lock, so one keeper fetches per database
 	p.candles = candleKeeper(st.DB, cfg, log).Run
 	// after the stack lock, so one poller writes news per database
-	if queries, err := news.LoadQueries(newsQueries); err != nil {
+	if poller.Queries, err = news.LoadQueries(newsQueries); err != nil {
 		log.Error("news poll off: the queries file does not load", "err", err)
 	} else {
-		p.news = (&news.Poller{DB: st.DB, Sources: &news.Sources{Client: client, Log: log}, Queries: queries, Log: log}).Run
+		p.news = poller.Run
 	}
 	// after the stack lock, so one runner keeps the cycle cursors per database
 	zone := machineZone(os.Getenv("TZ"), "/etc/localtime", log)
