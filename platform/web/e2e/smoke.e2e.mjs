@@ -3458,6 +3458,8 @@ const priced = async (page) => {
   await page.waitForFunction(() => [...document.querySelectorAll('.split-price')].every((el) => { const { top, bottom } = el.getBoundingClientRect(); return bottom < 0 || top > innerHeight || el.textContent !== '–'; }), null, { timeout: SETTLE_CAP_MS });
 };
 const mineBox = (page) => page.getByRole('checkbox', { name: 'Mine', exact: true });
+// also on a narrow page, which hides the buttons of the categories
+const showCategory = (page, id) => page.locator(`.split-views [value=${id}]`).evaluate((el) => el.click());
 const CALM = 'Nothing needs you.', CHECKING = 'Checking positions, faults and bots.';
 const paper = (instrument) => ({ id: 1, instrument, side: 'long', unrealized: 5 });
 const SPLIT_SIZES = [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], { width: 1024, height: 768 }, VIEWPORTS.desktop, { width: 1728, height: 1000 }];
@@ -4106,7 +4108,7 @@ Object.assign(PAGE_CHECKS, {
     // a category also shows the counter in the head of a page below 1180 px, where the head has the least free width
     for (const [open, category] of [[false, 'all'], [false, 'crypto'], [true, 'crypto'], [true, 'all']]) {
       if (open) await openCopilot(page);
-      await page.locator(`.split-views [value=${category}]`).evaluate((el) => el.click());
+      await showCategory(page, category);
       for (const viewport of [...SPLIT_SIZES, ...[1179, 1100, 1099, 850, 844, 800, 740, 700].map((width) => ({ width, height: 900 })), { width: 740, height: 340 }]) {
         if (open && viewport.width < 1024) continue; // there the copilot covers the page
         await page.setViewportSize(viewport);
@@ -4609,9 +4611,87 @@ Object.assign(PAGE_CHECKS, {
     await arrives('ALP/S21');
     expect(!await waits(), 'an order waits without a use of the list');
   },
+  'an instrument in "Needs you" of the Desk "Split" passes the line of stopped prices only with "Update the order" while the list is used': async (page) => {
+    const state = splitState(), { button, waits } = await openCalm(page, { state }), need = page.getByRole('region', { name: 'Needs you', exact: true });
+    const order = () => need.locator('.split-row').evaluateAll((els) => els.map((el) => (el.querySelector('strong') ?? el).textContent).join('|')), LINE = 'Price data stopped for 4 instruments';
+    state['/health'].degraded = [DESK_FAULT('feed_age', `stored candles are more than 3 bars behind for ${[20, 21, 22, 23].map((n) => `ALP/S${n}|M5`).join(', ')}`)];
+    state['/health'].bots = [{ combo: 'BTC/USD|M15', pause: { id: 1, reason: 'loss' } }];
+    await page.clock.runFor(60_000);
+    await seesText(need, LINE);
+    await page.mouse.move(800, 500);
+    await page.clock.runFor(4000);
+    await priced(page);
+    const before = await placesOf(page);
+    expect(await order() === `${LINE}|Bitcoin` && !await waits(), `the order is ${await order()}`);
+    state['/portfolio'].portfolio.positions = [paper('BTC/USD')];
+    await page.clock.runFor(60_000);
+    await seesText(splitRow(page, 'Bitcoin'), paperText('rows'));
+    const moves = movesOf(before.items, await placesOf(page));
+    expect(await waits() && await order() === `${LINE}|Bitcoin` && !moves.length, `the button shows: ${await waits()}, the order is ${await order()}, and these move: ${moves}`);
+    await button.evaluate((el) => el.click());
+    expect(!await waits() && await order() === `Bitcoin|${LINE}`, `after the button the order is ${await order()}`);
+    // the line stands above all tiles, so there the same change moves nothing and needs no button
+    await showView(page, 'small-tiles');
+    await page.mouse.move(800, 500);
+    state['/portfolio'].portfolio.positions = [];
+    await page.clock.runFor(60_000);
+    await splitRow(page, 'Bitcoin').getByText(paperText('small-tiles'), { exact: true }).waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+    expect(!await waits(), 'the button shows in "Small tiles" without a change of the order');
+  },
+  'a position that arrives late during a load shows at once in "Needs you" of the Desk "Split", also with the pointer over the list': async (page) => {
+    const state = splitState();
+    await openSplit(page, state);
+    await seesText(page, CALM);
+    const held = await holdFirst(page, /\/api\/v1\/portfolio(?:\?|$)/);
+    await page.mouse.move(2, 500);
+    await page.reload({ waitUntil: 'load' });
+    await splitRow(page, 'S30').waitFor({ timeout: SETTLE_CAP_MS });
+    await drained(page);
+    await seesText(page, CHECKING);
+    await page.mouse.move(800, 500);
+    state['/portfolio'].portfolio.positions = [paper('ALP/S30')];
+    await (await held()).fallback();
+    await seesText(page.getByRole('region', { name: 'Needs you', exact: true }), 'S30');
+    expect(await page.getByRole('button', { name: 'Update the order', exact: true }).count() === 0, 'the position waits for "Update the order"');
+  },
+  'a tile of the Desk "Split" above the screen that changes its own height moves no visible instrument': async (page) => {
+    await storeView(page, 'small-tiles');
+    let off = '';
+    await openCalm(page, { viewport: VIEWPORTS.phone, live: (slug) => (slug === off ? { status: 503, json: { error: OANDA_OFF, code: 'prices_off' } } : {}) });
+    const heightOf = (tile) => tile.evaluate((el) => el.getBoundingClientRect().height);
+    // `change` gives the tile another height, and the first visible instrument stays, except for the distance that the operator scrolls
+    const stays = async (tile, text, when, change, scrolled = 0) => {
+      await still(page);
+      const { first } = await placesOf(page), height = await heightOf(tile);
+      await change();
+      await tile.getByText(text).waitFor({ state: text === `${OANDA_OFF}.` && !off ? 'detached' : 'attached', timeout: SETTLE_CAP_MS });
+      await still(page);
+      const moves = movesOf([{ ...first, top: first.top - scrolled }], await placesOf(page)), grown = await heightOf(tile) - height;
+      expect(Math.abs(grown) > 5 && !moves.length, `${when}: the tile grows by ${grown} px, and this moves: ${moves}`);
+    };
+    const funds = [];
+    for (const [ticker, scrolled] of [['QQQ', 0], ['USO', 60]]) funds.push({ ticker, scrolled, held: await holdFirst(page, new RegExp(`/instruments/alp-${ticker.toLowerCase()}/live\\?granularity=H1`)) });
+    await frames(page).selectOption('H1'); // the timeframe that a fund does not have
+    for (const { ticker, scrolled, held } of funds) {
+      const tile = splitRow(page, ticker);
+      await tile.evaluate((el) => scrollBy(0, el.getBoundingClientRect().bottom + 10));
+      const route = await held();
+      await priced(page);
+      // the operator scrolls in the moment of the change, before the page draws it
+      if (scrolled) await tile.evaluate((el, by) => new MutationObserver((_, seen) => { if (el.textContent.includes('has no H1')) { seen.disconnect(); scrollBy(0, by); } }).observe(el, { childList: true, subtree: true }), scrolled);
+      await stays(tile, NO_CANDLES('H1'), `${ticker}, scrolled by ${scrolled} px`, () => route.fulfill({ status: 400, json: { error: 'no_timeframe', code: 'no_timeframe' } }), scrolled);
+    }
+    // at the end of the page, which gets longer and then shorter again
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await still(page);
+    await priced(page);
+    const slug = await page.locator(ITEM).evaluateAll((els) => els.filter((el) => el.getBoundingClientRect().bottom < 0).at(-1).querySelector('a').pathname.split('/').pop());
+    const last = page.locator(ITEM).filter({ has: page.locator(`a[href^="/instruments/${slug}"]`) });
+    await last.getByRole('img').waitFor({ timeout: SETTLE_CAP_MS });
+    for (const next of [slug, '']) await stays(last, `${OANDA_OFF}.`, next ? 'longer' : 'shorter', async () => { off = next; await page.clock.runFor(31_000); });
+  },
   'the text above the list of the Desk "Split" moves no row while the pointer is over the list, and never says that nothing needs the operator above "Needs you"': async (page) => {
     const state = splitState(), { button, waits, arrives, closes } = await openCalm(page, { state }), notice = page.locator('.split-notice');
-    const category = (id) => page.locator(`.split-views [value=${id}]`).evaluate((el) => el.click());
     for (const viewport of REVIEW_SIZES) {
       const at = `${viewport.width} px`, y = viewport.height - 60;
       const over = async () => { await page.mouse.move(viewport.width / 2, y); await page.clock.runFor(4000); await priced(page); return placesOf(page); };
@@ -4625,7 +4705,7 @@ Object.assign(PAGE_CHECKS, {
       };
       await page.setViewportSize(viewport);
       await page.evaluate(() => scrollTo(0, 0));
-      await category('stocks');
+      await showCategory(page, 'stocks');
       let before = await over();
       await arrives('XAU/USD'); // not in this category, so no order waits
       await rests(before, '', 'a position opens elsewhere');
@@ -4641,7 +4721,7 @@ Object.assign(PAGE_CHECKS, {
       await leave();
       await seesText(page, CALM);
 
-      await category('all');
+      await showCategory(page, 'all');
       await arrives('XAU/USD');
       before = await over();
       expect(before.heads.startsWith('Needs you 1|'), `${at}: the headings are ${before.heads}`);
@@ -4698,11 +4778,20 @@ Object.assign(PAGE_CHECKS, {
       expect(!await waits() && after.heads.startsWith(`Needs you ${i + 1}|`) && !first.length, `${name}: 3 seconds later the order is ${after.heads}, and the first visible instrument moves: ${first}`);
       await page.clock.runFor(4000); // the page scrolled to keep the place
     }
+    // without a use of the list, a row above the screen first gets the line of its new position and then moves to "Needs you"
+    await page.evaluate(() => scrollTo(0, 3000));
+    await still(page);
+    await page.clock.runFor(4000);
+    const before = await placesOf(page), name = before.names[before.names.indexOf(before.first.name) - 3];
+    await arrives(`ALP/${name}`);
+    const after = await placesOf(page), first = movesOf([before.first], after);
+    expect(!await waits() && after.heads.startsWith('Needs you 4|') && after.names.indexOf(name) < 4 && !first.length, `${name} above the screen: the order is ${after.heads}, and the first visible instrument moves: ${first}`);
+    await page.clock.runFor(4000);
     await touch('touchstart', 1);
     await arrives('ALP/S30');
     expect(await waits(), 'the order changes during a touch');
     await showView(page, 'slim');
-    expect(!await waits() && (await splitHeads(page))[0] === 'Needs you 4', 'a choice of the view does not apply the waiting order');
+    expect(!await waits() && (await splitHeads(page))[0] === 'Needs you 5', 'a choice of the view does not apply the waiting order');
     await arrives('XAU/USD');
     await page.locator('.category').selectOption('commodities');
     expect(!await waits() && (await splitNames(page))[0] === 'Gold, XAU/USD', 'a choice of the category does not apply the waiting order');
@@ -4727,7 +4816,7 @@ Object.assign(PAGE_CHECKS, {
     for (const viewport of [VIEWPORTS.desktop, VIEWPORTS.phone]) for (const back of [() => page.goBack(), () => page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Desk', exact: true }).click()]) {
       await openSplit(page, splitState(), { viewport, favs: stocks.map((r) => r.symbol) });
       await seesText(page, CALM);
-      await page.locator('.split-views [value=stocks]').evaluate((el) => el.click());
+      await showCategory(page, 'stocks');
       await mineBox(page).check();
       await page.evaluate(() => scrollTo(0, 1200));
       await still(page);
@@ -4751,7 +4840,7 @@ Object.assign(PAGE_CHECKS, {
     const { waits, arrives, button } = await openCalm(page, { favs: ['XAU/USD'] });
     for (const n of [0, 1, 2, 3]) await arrives(`ALP/S${20 + n}`);
     await page.clock.resume(); // the layout check waits for frames
-    await page.locator('.split-views [value=commodities]').evaluate((el) => el.click());
+    await showCategory(page, 'commodities');
     const control = async () => { const view = (await viewSelect(page).isVisible()) ? viewSelect(page) : viewButton(page, 'Slim'), [{ x, y }, head] = [await view.boundingBox(), await page.locator('.split-title').boundingBox()]; return `${Math.round(x)}, ${Math.round(y - head.y)}`; };
     for (const [width, height] of [[390, 844], [700, 900], [799, 900], [800, 900], [844, 340], [900, 900], [1100, 900], [1179, 900], [1180, 900], [1440, 900]]) for (const design of ['', ...LOOKS.design]) for (const view of ['rows', 'slim']) {
       const when = `${design || 'standard'}, ${view} at ${width} px`;

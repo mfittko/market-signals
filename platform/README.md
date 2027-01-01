@@ -491,12 +491,13 @@ Each view stays calm while the operator uses it:
 - "Nothing needs you." goes away at once when it is no longer true, and its room stays, so that no row moves. A new text waits
   for the end of the rest. Only a text such as "Positions could not be read" shows at once, and at the top of the page the rows
   move once for it.
-- When the page changes around the list, the first visible instrument keeps its place on the screen, except at the top of the page.
+- When the page changes around the list, or a row changes its height, the first visible instrument keeps its place on the
+  screen, except at the top of the page.
 - The way back from the page of an instrument leads to the same category, "Mine" and place. This is only in the memory of the
   page, so a reload shows "All instruments". It also holds after a detour from the instrument over another page to the Desk.
 
 `keepOrder` in `web/lib/desk-order.ts` joins the resting order with the new values, and `Anchor` in `DeskSplit.tsx` keeps the
-place and the focus.
+place and the focus. `keep` keeps the place when a row changes its height without an update of the list.
 
 A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
 `config/candle-symbols.json`.

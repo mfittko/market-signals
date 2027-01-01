@@ -26,14 +26,15 @@ const spanText = (gran: string, bars: number) => { const hours = bars * barMs(gr
 
 const REST_MS = 3000; // the order rests for this time after the last key, touch or scroll
 
-// The first instrument with at least its half below the menu, and its place on the screen. None at the top of the page.
-type Place = { symbol: string; top: number };
+// The first instrument with at least its half below the menu, its place on the screen, and the scroll position and the height
+// of the page that belong to it. None at the top of the page.
+type Place = { symbol: string; top: number; y: number; page: number };
 const placeOf = (): Place | undefined => {
   if (!scrollY) return;
-  const edge = Math.max(0, document.querySelector('.nav')?.getBoundingClientRect().bottom ?? 0);
+  const y = scrollY, page = document.documentElement.scrollHeight, edge = Math.max(0, document.querySelector('.nav')?.getBoundingClientRect().bottom ?? 0);
   for (const star of document.querySelectorAll<HTMLElement>('.split-list [data-fav]')) {
     const { top, bottom } = star.parentElement!.getBoundingClientRect();
-    if ((top + bottom) / 2 > edge) return { symbol: star.dataset.fav!, top };
+    if ((top + bottom) / 2 > edge) return { symbol: star.dataset.fav!, top, y, page };
   }
 };
 const itemOf = (symbol: string) => document.querySelector(`.split-list [data-fav="${CSS.escape(symbol)}"]`)?.parentElement;
@@ -41,6 +42,17 @@ const putBack = (place?: Place | null) => {
   const item = place && itemOf(place.symbol), by = item ? item.getBoundingClientRect().top - place.top : 0;
   const whole = Math.sign(by) * Math.round(Math.abs(by)); // WebKit moves a part of a pixel too far; both directions round alike, so a line that comes and goes leaves no error
   if (whole) scrollBy(0, whole); // a call without a distance could end a scroll of the operator
+};
+let held: Place | undefined; // after the last scroll, resize or update of the list
+// A row can change its height on its own, for example with the answer for its candles. This puts the place back, without the distance that
+// the operator scrolled meanwhile, and gives the place of now.
+const keep = () => {
+  if (held && scrollY) {
+    // at the end of a page that got shorter, the browser already moved the page
+    const { scrollHeight } = document.documentElement, ended = scrollHeight < held.page && scrollY + innerHeight > scrollHeight - 1;
+    putBack({ ...held, top: held.top + held.y - (ended ? Math.max(held.y, scrollY) : scrollY) });
+  }
+  return held = placeOf();
 };
 const mineBox = () => document.querySelector<HTMLInputElement>('.split-title [type=checkbox]');
 const controlsOf = (item?: Element | null) => [...item?.querySelectorAll<HTMLElement>('a, button') ?? []];
@@ -53,7 +65,7 @@ class Anchor extends Component<{ choice: string }> {
   getSnapshotBeforeUpdate(before: { choice: string }): Snapshot | null {
     if (before.choice !== this.props.choice) return null;
     const had = document.querySelector<HTMLElement>('.split-list :is(:is(.split-row, .tile) :focus, .update:focus)'), item = had?.closest('.split-row, .tile');
-    return { place: placeOf(), had, symbol: item?.querySelector<HTMLElement>('[data-fav]')?.dataset.fav, control: had ? controlsOf(item).indexOf(had) : -1 };
+    return { place: keep(), had, symbol: item?.querySelector<HTMLElement>('[data-fav]')?.dataset.fav, control: had ? controlsOf(item).indexOf(had) : -1 };
   }
   componentDidUpdate(_: unknown, __: unknown, old: Snapshot | null) {
     putBack(old?.place);
@@ -125,7 +137,9 @@ export function DeskSplit(d: Props) {
     const { all, lonePaper, loneAgents, swing } = state, loneCount = lonePaper.length + loneAgents.length;
     const list = query ? mergeMatches(findItems(all, query).map((i) => i.row.symbol), found).flatMap((s) => all.filter((i) => i.row.symbol === s)) : of(view, all);
     const sections = query || view.id !== 'all' ? [] : sectionsOf(list, loneCount), folded = list.some((i) => i.folded), symbols = (items: Ranked[]) => items.map((i) => i.row.symbol);
-    const key = JSON.stringify(sections.length ? [sections.map((s) => [s.name, symbols(s.items)]), folded, swing.length, ...[lonePaper, loneAgents].map((l) => l.map((p) => p.id))] : symbols(list));
+    // without tiles, the lone positions and the line of stopped prices stand between the instruments: how many of these two parts are above one
+    const above = (i: Ranked) => (display.tiles ? 0 : Number(i.rank > PAPER && lonePaper.length > 0) + Number(i.rank > ATTENTION && (loneAgents.length > 0 || folded)));
+    const key = JSON.stringify(sections.length ? [sections.map((s) => [s.name, symbols(s.items), s.items.map(above)]), folded, swing.length, ...[lonePaper, loneAgents].map((l) => l.map((p) => p.id))] : symbols(list));
     return { ...state, loneCount, list, sections, folded, key };
   };
   // The order rests while the list is used. The kept state then gives the places, and the new one the values. A choice takes the new order at once.
@@ -155,9 +169,10 @@ export function DeskSplit(d: Props) {
   const inUse = () => use.over || use.touched || Date.now() - use.at < REST_MS;
   useLayoutEffect(() => {
     Object.assign(use, { chosen, mine });
+    held = placeOf(); // `Anchor` already put the place back, and a second order can follow at once
     // an empty list has nothing that could move; this runs again before the page shows the new order
     if (stale && !(use.complete && inUse() && (list.length || sections.length))) return setKept(fresh);
-    putBack(use.back);
+    if (use.back) { putBack(use.back); held = placeOf(); }
     if (d.rows && d.swingLines && d.reads.every(([, ok]) => ok !== undefined)) { use.complete = true; use.back = undefined; }
   });
   useEffect(() => {
@@ -174,13 +189,16 @@ export function DeskSplit(d: Props) {
       use.at = Date.now();
       if (e.type === 'touchstart') { use.touched = true; on(e.target!, ['touchend', 'touchcancel'], lift); }
     });
+    on(window, ['scroll'], keep);
+    const sizes = new ResizeObserver(keep);
+    sizes.observe(box.current!);
     // The head does not hold the order, except its button. After the pointer leaves the list, the button stays long enough to reach it.
     on(box.current!, ['pointerover', 'pointerleave'], ({ type, pointerType, target }: PointerEvent & { target: Element }) => {
       const over = type === 'pointerover' && pointerType !== 'touch' && (!target.closest('.split-title') || !!target.closest('.update'));
       if (use.over && !over) use.at = Date.now();
       use.over = over;
     });
-    return () => control.abort();
+    return () => { control.abort(); sizes.disconnect(); held = undefined; };
   }, []);
   useLayoutEffect(() => () => { left = new URL(pageChange.href, location.href).pathname.startsWith('/instruments/') ? { chosen: use.chosen, mine: use.mine, place: placeOf() } : undefined; }, []);
   useEffect(() => { if (opened && list[0]) router.push(href(list[0].row)); }, [opened]); // only for Enter, so a later read opens nothing
