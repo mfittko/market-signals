@@ -3861,7 +3861,7 @@ Object.assign(PAGE_CHECKS, {
     await page.clock.install();
     await openSplit(page, splitState());
     await seesText(page, CALM);
-    let search, open;
+    let search;
     await page.route(/\/api\/v1\/search\?/, (route) => { search = route; });
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
     await searchBox(page).fill('oil');
@@ -3871,14 +3871,16 @@ Object.assign(PAGE_CHECKS, {
     await page.clock.runFor(300);
     const fourth = page.locator('.split-row').nth(3), load = /\/instruments\/alp-uso\?.*_rsc=/;
     await fourth.waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
-    await page.route(load, (route) => { open = route; }); // the page of the third row loads until the answer is there
-    const opens = page.waitForRequest(load, { timeout: SETTLE_CAP_MS });
+    // the page of the third row loads until the answer is there; its prefetch waits too, because the click needs both
+    const answered = Promise.withResolvers();
+    await page.route(load, async (route) => { await answered.promise; await route.continue(); });
+    const opens = page.waitForRequest((r) => load.test(r.url()) && !r.headers()['next-router-prefetch'], { timeout: SETTLE_CAP_MS });
     await page.locator('.split-row > a').nth(2).click();
     await opens;
     await search.fulfill(symbolsOf('GBP/USD')); // adds a fourth row
     await fourth.waitFor({ timeout: SETTLE_CAP_MS });
     expect(page.url() === `${BASE}/`, `the click opens ${page.url()} before the answer`);
-    await open.continue();
+    answered.resolve();
     await page.clock.resume();
     await page.waitForURL(`${BASE}/instruments/alp-uso`, { timeout: SETTLE_CAP_MS }).catch(() => { throw new Error(`the click opens ${page.url()}`); });
   },
