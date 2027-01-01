@@ -485,6 +485,7 @@ last, then the shorter name comes first, then the symbol from A to Z. The weight
 
 `GET /api/v1/search?q=` answers `symbols`, the matching symbols in this order. An empty text and a text above 60 characters are
 refused with `400` and `invalid_query`. To recover, type 1 to 60 characters. The route needs the login when one is configured.
+The answer also holds hidden instruments, and the Desk leaves them out (see [Hidden instruments](#hidden-instruments)).
 
 `web/lib/instrument-search.ts` runs the box for both layouts of the Desk, so that no instrument moves under the finger:
 

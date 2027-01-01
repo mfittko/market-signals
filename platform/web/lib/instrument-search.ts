@@ -56,6 +56,13 @@ export function useInstrumentSearch() {
     running.current = startSearch(query, setFound);
     return () => running.current?.stop();
   }, [query]);
+  // any click ends the wait of an earlier Enter, so that a late answer does not replace the page that the operator opens
+  useEffect(() => {
+    if (!entered) return;
+    const end = () => setEntered(0);
+    document.addEventListener('click', end, true);
+    return () => document.removeEventListener('click', end, true);
+  }, [entered]);
   const type = (next: string) => { setText(next); setEntered(0); };
   return {
     text, found, type,
