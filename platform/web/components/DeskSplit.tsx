@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { money, noSignals, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { BotBadge, type Grans } from '@/lib/bots';
-import { ATTENTION, findItems, isMine, marksOf, needCount, PAPER, rankItems, readText, sectionsOf, shortName, viewsOf, type Mark, type Ranked, type View } from '@/lib/desk-order';
+import { AGENT_NEEDS_YOU, ATTENTION, findItems, isMine, marksOf, needCount, PAPER, rankItems, readText, sectionsOf, shortName, viewsOf, type Mark, type Ranked, type View } from '@/lib/desk-order';
 import { barMs } from '@/lib/forming-bar';
 import { priceStopped } from '@/lib/health-text';
 import { mergeMatches, type useInstrumentSearch } from '@/lib/instrument-search';
@@ -46,7 +46,7 @@ const paperText = (p: PaperPosition) => <span key={p.id}>Paper {paperValue(p)}</
 const agentText = (a: DeskRow['agents'][number]) => `${a.name}, ${a.granularity}${a.enabled ? '' : ', off'}`;
 
 type Props = {
-  rows: DeskRow[] | null; favs: string[]; bots: Map<string, Grans> | null; isActive: (r: DeskRow) => boolean | undefined; pausedGran: (symbol: string) => string | undefined;
+  rows: DeskRow[] | null; favs: string[]; bots: Map<string, Grans> | null; isActive: (r: DeskRow) => boolean | undefined; pausedGrans: (symbol: string) => string[];
   faults: Health['degraded']; agentPositions: ShadowPosition[]; paperPositions: PaperPosition[]; now: number; lost: boolean; healthy: boolean; reads: [string, boolean | undefined][];
   search: ReturnType<typeof useInstrumentSearch>; finder: (hint?: string) => ReactNode; foundLine: (matches: number) => ReactNode;
   href: (r: DeskRow, gran?: string) => string; star: (r: DeskRow) => ReactNode; warnings: (r: DeskRow, look: string, short?: string) => ReactNode;
@@ -66,10 +66,10 @@ export function DeskSplit(d: Props) {
   const rows = d.rows ?? [], { found, clear, opened } = d.search, { query } = found;
   const attention = d.agentPositions.filter((p) => p.needsAttention);
   const all = rankItems(rows.map((row) => {
-    const { symbol } = row, at = row.lastSignal && row.lastSignalAt ? timeMs(row.lastSignalAt) : 0;
+    const { symbol } = row, paused = d.pausedGrans(symbol).length > 0, at = row.lastSignal && row.lastSignalAt ? timeMs(row.lastSignalAt) : 0;
     return {
       row, paper: d.paperPositions.some((p) => p.instrument === symbol), attention: attention.some((p) => p.instrument === symbol),
-      stopped: priceStopped(row, d.faults), paused: !!d.pausedGran(symbol), signalAt: d.now - at < HOUR_MS ? at : 0, favourite: d.favs.indexOf(symbol), used: !!d.isActive(row) || !!d.pausedGran(symbol),
+      stopped: priceStopped(row, d.faults), paused, signalAt: d.now - at < HOUR_MS ? at : 0, favourite: d.favs.indexOf(symbol), used: !!d.isActive(row) || paused,
     };
   }));
   // the positions whose instrument is not in the list, for example because the answer of the api is not complete
@@ -89,10 +89,10 @@ export function DeskSplit(d: Props) {
   useEffect(() => { if (opened && list[0]) router.push(href(list[0].row)); }, [opened]); // only for Enter, so a later read opens nothing
 
   const item = (i: Ranked, heading?: ReactNode) => {
-    const r = i.row, agents = r.agents.filter((a) => a.enabled).length, side = r.lastSignal === 'buy' ? 'Buy' : 'Sell', paused = d.pausedGran(r.symbol), papers = d.paperPositions.filter((p) => p.instrument === r.symbol);
+    const r = i.row, agents = r.agents.filter((a) => a.enabled).length, side = r.lastSignal === 'buy' ? 'Buy' : 'Sell', paused = d.pausedGrans(r.symbol), papers = d.paperPositions.filter((p) => p.instrument === r.symbol);
     // two reads name a paused bot: the health knows it also while the settings could not be read, or before the bots are read again
-    const known: Grans = d.bots?.get(r.symbol) ?? {}, others = known.on?.filter((g) => g !== paused);
-    const bots: Grans = paused && !known.paused && !known['state unknown'] ? { on: others?.length ? others : undefined, paused: [paused] } : known, { on, ...off } = bots;
+    const known: Grans = d.bots?.get(r.symbol) ?? {}, others = known.on?.filter((g) => !paused.includes(g));
+    const bots: Grans = paused.length && !known['state unknown'] ? { on: others?.length ? others : undefined, paused: [...new Set([...known.paused ?? [], ...paused])] } : known, { on, ...off } = bots;
     const parts: Record<Mark, ReactNode> = {
       paper: papers.map(paperText), stopped: i.stopped && <span className="pill warn">Price data stopped</span>, bot: <BotBadge grans={bots} />, paused: <BotBadge grans={off} />,
       signal: r.lastSignal && <span className="signal"><span className={side === 'Buy' ? 'good-t' : 'bad-t'}><span aria-hidden="true">{side === 'Buy' ? '▲' : '▼'}</span> {side}</span> <span className="muted"><Ago iso={r.lastSignalAt} /></span></span>,
@@ -123,7 +123,7 @@ export function DeskSplit(d: Props) {
   const folded = list.filter((i) => i.folded).length;
   const needs = (list: Ranked[]) => {
     const paper = lonePaper.map((p) => <li key={`paper ${p.id}`} className="split-row"><Link href="/portfolio"><strong>{p.instrument}</strong><span className="split-facts small">{paperText(p)}</span></Link></li>);
-    const agents = loneAgents.map((p) => <li key={`agent ${p.id}`} className="split-row"><Link href={`/positions/${p.id}`}><strong>{p.instrument}</strong><span className="split-facts notice">Agent position needs attention: open it</span></Link></li>);
+    const agents = loneAgents.map((p) => <li key={`agent ${p.id}`} className="split-row"><Link href={`/positions/${p.id}`}><strong>{p.instrument}</strong><span className="split-facts notice">{AGENT_NEEDS_YOU}</span></Link></li>);
     const stopped = folded > 0 && <li className="split-row"><span className="notice">Price data stopped for {folded} instrument{folded > 1 && 's'}</span></li>;
     // what has no tile stands above the tiles as lines of "Slim"
     if (display.tiles) return <>{(loneCount > 0 || folded > 0) && lines(<>{paper}{agents}{stopped}</>, 'slim')}{list.length > 0 && wall(items(list))}</>;

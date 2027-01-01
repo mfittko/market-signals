@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, money, readHealth, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
+import { AGENT_NEEDS_YOU } from '@/lib/desk-order';
 import { priceStopped, systemStatus } from '@/lib/health-text';
 import { mergeMatches, useInstrumentSearch } from '@/lib/instrument-search';
 import { useLive, useNow } from '@/lib/live';
@@ -18,7 +19,6 @@ const GRANS = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'];
 // Tile size: minimum tile width in the grid and candle strip height.
 const SIZES: Record<string, { min: number; candles: number }> = { S: { min: 220, candles: 32 }, M: { min: 300, candles: 44 }, L: { min: 440, candles: 80 } };
 const LIST = 'List', VIEWS = [...Object.keys(SIZES), LIST];
-const ATTENTION = 'Agent position needs attention: open it';
 const GRAN_KEY = 'ms-desk-gran', SIZE_KEY = 'ms-desk-size', FAV_KEY = 'ms-desk-favs', ACTIVE_KEY = 'ms-desk-active';
 
 // Per-browser Desk preferences. shortcut: localStorage only, so favourites do not follow you to another browser; move to settings if that matters.
@@ -140,7 +140,8 @@ export default function Desk() {
   // The paused pairs of the last successful read. A failed read keeps them, so no tile moves and no link loses its timeframe.
   const [pausedPairs, setPausedPairs] = useState<string[]>([]);
   const [knownFaults, setKnownFaults] = useState<Health['degraded']>([]); // of the same read, for the Desk of DeskSplit
-  const pausedGran = (symbol: string) => pausedPairs.find((p) => p.startsWith(`${symbol}|`))?.split('|')[1];
+  const pausedGrans = (symbol: string) => pausedPairs.filter((p) => p.startsWith(`${symbol}|`)).map((p) => p.split('|')[1]);
+  const pausedGran = (symbol: string): string | undefined => pausedGrans(symbol)[0]; // the one that a link opens
   // A run event changes no health, so a tick reads it again only after a failed read.
   const healthFailed = useRef(false);
   const [healthRetry, setHealthRetry] = useState(0);
@@ -204,7 +205,7 @@ export default function Desk() {
   const stopped = (r: DeskRow) => priceStopped(r, health?.degraded) && <span className="pill warn">Price data stopped</span>;
   // with a short text, the title also has the whole sentence
   const warnings = (r: DeskRow, look: string, short?: string) => agentPositions.filter((p) => p.instrument === r.symbol && p.needsAttention).map((p) => (
-    <Link key={p.id} href={`/positions/${p.id}`} className={`${look} small`} title={`${short ? `${ATTENTION}, ` : ''}${r.name} ${p.granularity}`}>{short ?? ATTENTION}</Link>
+    <Link key={p.id} href={`/positions/${p.id}`} className={`${look} small`} title={`${short ? `${AGENT_NEEDS_YOU}, ` : ''}${r.name} ${p.granularity}`}>{short ?? AGENT_NEEDS_YOU}</Link>
   ));
 
   const line = (r: DeskRow) => {
@@ -297,7 +298,7 @@ export default function Desk() {
   if (split) {
     const reads: [string, boolean | undefined][] = [['instruments', error === undefined ? error : !error], ['system status', health === null ? false : health && true],
       ['positions', paperOk], ['positions', agentsOk], ['bots', botsOk]];
-    return <DeskSplit {...{ rows, favs, bots, isActive, pausedGran, faults: knownFaults, agentPositions, paperPositions, now, lost, reads, load, save, gran, candles, href, star, warnings, finder, foundLine, loading, errors, swingLines, noRows, modeChip, realized, readAt }}
+    return <DeskSplit {...{ rows, favs, bots, isActive, pausedGrans, faults: knownFaults, agentPositions, paperPositions, now, lost, reads, load, save, gran, candles, href, star, warnings, finder, foundLine, loading, errors, swingLines, noRows, modeChip, realized, readAt }}
       healthy={!!status?.ok} statusText={(lost || !error) && statusText} equity={book?.portfolio.equity} search={search} />;
   }
 

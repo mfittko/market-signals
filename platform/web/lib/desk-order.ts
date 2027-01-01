@@ -33,6 +33,7 @@ export function shortName({ symbol, name }: Named) {
 export type Item = { row: DeskRow; paper: boolean; attention: boolean; stopped: boolean; paused: boolean; signalAt: number; favourite: number; used: boolean };
 export type Ranked = Item & { rank: number; folded: boolean };
 export const PAPER = 0, ATTENTION = 1;
+export const AGENT_NEEDS_YOU = 'Agent position needs attention: open it';
 const STOPPED = 2, PAUSED = 3, NEW = 4, FAVOURITE = 5, USED = 6, OTHER = 7, FOLD_ABOVE = 3;
 export const isMine = (i: Item) => i.used || i.favourite >= 0;
 

@@ -4013,16 +4013,35 @@ Object.assign(PAGE_CHECKS, {
   'a small tile names the pause of its bot as soon as the health knows it, also before the bots are read again': async (page) => {
     await page.clock.install();
     await storeView(page, 'small-tiles');
-    const state = splitState(), bitcoin = splitRow(page, 'Bitcoin');
-    state['/settings'].settings.bot.bots = { 'BTC/USD|M5': { enabled: true }, 'BTC/USD|M15': { enabled: true } };
+    const bitcoin = splitRow(page, 'Bitcoin'), pauses = (grans) => grans.map((gran, id) => ({ combo: `BTC/USD|${gran}`, pause: { id, reason: 'loss' } }));
+    const shows = async (when, wantFacts, wantTitle) => {
+      await seesText(bitcoin, wantFacts);
+      const facts = await bitcoin.locator('.split-facts').innerText(), title = await bitcoin.locator('.inst').getAttribute('title');
+      expect(facts === wantFacts && title === wantTitle, `${when}: the tile shows "${facts}" with the title "${title}"`);
+    };
+    for (const [when, before, after, facts, title] of [
+      ['one bot paused', [], ['M15'], 'Bot paused · M15', 'Bitcoin\nBot on · M5'],
+      ['both bots paused at once', [], ['M5', 'M15'], 'Bot paused · M5 M15', 'Bitcoin'],
+      ['one bot paused after the other', ['M15'], ['M15', 'M5'], 'Bot paused · M15 M5', 'Bitcoin'],
+    ]) {
+      await page.unrouteAll();
+      const state = splitState();
+      state['/settings'].settings.bot.bots = { 'BTC/USD|M5': { enabled: true }, 'BTC/USD|M15': { enabled: true } };
+      state['/health'].bots = pauses(before);
+      await openSplit(page, state);
+      // only the read of the bots gives one of these texts
+      await (before.length ? bitcoin.getByTitle(/Bot on · M5$/).waitFor({ timeout: SETTLE_CAP_MS }) : seesText(bitcoin, 'Bot on · M5 M15'));
+      state['/health'].bots = pauses(after);
+      state.hang = '/settings'; // so the page knows the pause, and the bots keep their last read
+      await page.clock.fastForward(60_000);
+      await shows(when, facts, title);
+    }
+    await page.unrouteAll();
+    const state = { ...splitState(), '/settings': undefined };
+    state['/health'].bots = pauses(['M5', 'M15']);
     await openSplit(page, state);
-    await seesText(bitcoin, 'Bot on · M5 M15');
-    state['/health'].bots = [{ combo: 'BTC/USD|M15', pause: { id: 1, reason: 'loss' } }];
-    state.hang = '/settings'; // so the page knows the pause, and the bots keep their last read
-    await page.clock.fastForward(60_000);
-    await seesText(page, 'Needs you 1');
-    const facts = await bitcoin.locator('.split-facts').innerText(), title = await bitcoin.locator('.inst').getAttribute('title');
-    expect(facts === 'Bot paused · M15' && title === 'Bitcoin\nBot on · M5', `the tile shows "${facts}" with the title "${title}"`);
+    await seesText(page, 'Bots could not be read. This list can be incomplete.');
+    await shows('two paused bots without a read of the settings', 'Bot paused · M5 M15', 'Bitcoin');
   },
   'the Desk "Split" starts with the view "Rows", keeps another choice after a reload, and shares no size with "Standard"': async (page) => {
     await page.addInitScript(() => { if (!localStorage.getItem('ms-desk-size')) localStorage.setItem('ms-desk-size', 'L'); });
