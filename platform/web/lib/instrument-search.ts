@@ -18,6 +18,11 @@ const queryOf = (text: string) => text.trim().toLowerCase();
 // The symbols of a list with the matches of the api. own are the matches that the page finds itself, in their order.
 export const mergeMatches = (own: string[], { symbols, late }: Search) => [...new Set(late ? [...own, ...symbols] : [...symbols, ...own])];
 
+// A stored name without the kind of the share before its addition, for example "Apple Inc. (AAPL, Alpaca, one exchange)". The
+// page does not search these words either. shareKind in internal/search/search.go is the same pattern.
+const SHARE_KIND = /([ ,-]+((common|preferred|capital) stock|(common|ordinary|american depositary) shares?( of beneficial interest|, each representing .*)?|(class|series) [a-z]))+(?= \([^()]+, [^()]+\)$)/i;
+export const withoutShareKind = (name: string) => name.replace(SHARE_KIND, '');
+
 export async function askApi(query: string, signal: AbortSignal) {
   const { symbols } = await api<{ symbols?: unknown }>(`/search?q=${encodeURIComponent(query)}`, { signal });
   if (!Array.isArray(symbols)) throw new Error(); // no text, because the page shows its own one for each failure

@@ -163,6 +163,25 @@ func (s *Server) refuseTicker(w http.ResponseWriter, err error) {
 	s.fail500(w, err)
 }
 
+// searchSourceNames answers the stocks and funds of Alpaca whose names match the text. It waits for no load of the list.
+func (s *Server) searchSourceNames(w http.ResponseWriter, r *http.Request) {
+	text, ok := searchText(w, r)
+	if !ok {
+		return
+	}
+	snap, err := settings.Load(r.Context(), s.st.DB)
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	conn := alpaca.Connected(snap.Values)
+	if conn.Account == "" {
+		s.refuseTicker(w, errNotConnected)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.alpacaNames.Find(conn.Key, s.alpacaNetwork, text))
+}
+
 // cleanTicker returns the ticker that a person typed as Alpaca writes it.
 func cleanTicker(typed string) (string, error) {
 	ticker := strings.ToUpper(strings.TrimSpace(typed))

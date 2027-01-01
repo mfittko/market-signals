@@ -273,13 +273,18 @@ func AlpacaMarketExists(ctx context.Context, q interface {
 
 var fundWord = regexp.MustCompile(`(?i)\b(ETF|ETN|Fund)\b`)
 
+// IsAlpacaFund tells whether a ticker with this name becomes a fund and not a stock.
+func IsAlpacaFund(ticker, name string) bool {
+	return slices.Contains(alpacaTickers, ticker) || fundWord.MatchString(name)
+}
+
 // AddAlpacaMarket stores the market of a ticker that Alpaca confirmed. A market that exists stays as it is.
 func AddAlpacaMarket(ctx context.Context, tx *sql.Tx, ticker, name string) error {
 	if exists, err := AlpacaMarketExists(ctx, tx, ticker); exists || err != nil {
 		return err
 	}
 	kind := "stock"
-	if slices.Contains(alpacaTickers, ticker) || fundWord.MatchString(name) {
+	if IsAlpacaFund(ticker, name) {
 		kind = "etf"
 	}
 	return addAlpaca(ctx, tx, ticker, name, kind)

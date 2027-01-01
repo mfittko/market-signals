@@ -1,6 +1,6 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { askApi, mergeMatches, NO_SEARCH, startSearch } from './instrument-search.ts';
+import { askApi, mergeMatches, NO_SEARCH, startSearch, withoutShareKind } from './instrument-search.ts';
 
 const settled = () => new Promise((done) => setImmediate(done)); // the promises of an answer have run
 // A search with a clock that stands still. answer and fail end its request.
@@ -88,6 +88,16 @@ test('the api comes first in an early answer and last in a late one', () => {
   assert.deepEqual(mergeMatches(['A', 'B'], { ...NO_SEARCH, symbols }), ['C', 'B', 'X', 'A']);
   assert.deepEqual(mergeMatches(['A', 'B'], { ...NO_SEARCH, symbols, late: true }), ['A', 'B', 'C', 'X']);
   assert.deepEqual(mergeMatches(['A', 'B'], NO_SEARCH), ['A', 'B']);
+});
+
+test('the kind of the share stands before the addition of a stored name and is left out', () => {
+  const added = (name) => `${name} (BRK.B, Alpaca, one exchange)`;
+  for (const [name, want] of [['Apple Inc. Common Stock', 'Apple Inc.'], ['Commerce Bancshares, Inc. - Common Stock', 'Commerce Bancshares, Inc.'], ['First Class Navigation Class A Ordinary Shares', 'First Class Navigation'],
+    ['Park Trust Common Shares of Beneficial Interest', 'Park Trust'], ['Tea Ltd. American Depositary Shares, each representing one (1) Class A Ordinary Share', 'Tea Ltd.'],
+    ['Common Stock', 'Common Stock'], ['Class A Cars', 'Class A Cars'], ['Park Trust Common Stock Warrants', 'Park Trust Common Stock Warrants']]) {
+    assert.equal(withoutShareKind(added(name)), added(want));
+  }
+  assert.equal(withoutShareKind('Gold'), 'Gold');
 });
 
 const { fetch } = globalThis;

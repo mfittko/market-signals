@@ -11,11 +11,20 @@ import (
 
 const searchLetters = 60 // LETTERS in web/lib/instrument-search.ts is the same number
 
-// searchInstruments answers the symbols that match the text, the best match first.
-func (s *Server) searchInstruments(w http.ResponseWriter, r *http.Request) {
-	text := strings.TrimSpace(r.URL.Query().Get("q"))
+// searchText returns the text of a search, or refuses the request.
+func searchText(w http.ResponseWriter, r *http.Request) (text string, ok bool) {
+	text = strings.TrimSpace(r.URL.Query().Get("q"))
 	if n := utf8.RuneCountInString(text); n == 0 || n > searchLetters {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("The search text is empty or too long. Type 1 to %d characters.", searchLetters), "code": "invalid_query"})
+		return "", false
+	}
+	return text, true
+}
+
+// searchInstruments answers the symbols that match the text, the best match first.
+func (s *Server) searchInstruments(w http.ResponseWriter, r *http.Request) {
+	text, ok := searchText(w, r)
+	if !ok {
 		return
 	}
 	rows, err := s.st.DB.QueryContext(r.Context(), `SELECT symbol, COALESCE(provider_symbol, ''), name, market, kind = 'etf' FROM instruments`)
