@@ -97,5 +97,5 @@ func configureChat(cfg *api.Config, d *sql.DB, bin string, log *slog.Logger) {
 		turn.MaxCompletionTokens = selected.completion
 		return &turn, nil
 	}
-	cfg.ChatTools = chatTools(d, http.DefaultClient)
+	cfg.ChatTools = chatTools(http.DefaultClient)
 }

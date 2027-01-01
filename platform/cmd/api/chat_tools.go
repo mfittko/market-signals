@@ -2,21 +2,22 @@ package main
 
 import (
 	"context"
-	"database/sql"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/chat"
-	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/news"
 )
 
 var errChatSource = errors.New("chat source unavailable")
@@ -29,7 +30,8 @@ func readSource(r io.Reader, limit int64) ([]byte, error) {
 	return out, nil
 }
 
-func chatTools(d *sql.DB, client *http.Client) *chat.ToolGateway {
+// chatTools has no news before start gives it the poller.
+func chatTools(client *http.Client) *chat.ToolGateway {
 	get := func(ctx context.Context, url string, limit int64) ([]byte, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
@@ -54,52 +56,31 @@ func chatTools(d *sql.DB, client *http.Client) *chat.ToolGateway {
 		},
 		Articles: func(ctx context.Context, hours, maxItems int) (string, error) {
 			// Keep chat read-only. The script otherwise writes the engine's archive and cache.
-			data, err := chatNews(ctx, nil, hours, maxItems, "skills/fxempire-analysis/scripts/fxempire_articles.mjs", "--db", "", "--cache", "")
+			data, err := chatNews(ctx, hours, maxItems, "skills/fxempire-analysis/scripts/fxempire_articles.mjs", "--db", "", "--cache", "")
 			return string(data), err
-		},
-		Sentinel: func(ctx context.Context, instrument string, hours, maxItems int) ([]byte, error) {
-			snap, err := settings.Load(ctx, d)
-			if err != nil {
-				return nil, err
-			}
-			var env []string
-			for _, prefix := range []string{"NEWSAPI_AI_", "GNEWS_"} {
-				for _, suffix := range []string{"KEY", "MODE", "INSTRUMENTS", "REQUEST_BUDGET", "BACKGROUND"} {
-					k := prefix + suffix
-					value := snap.Values[k]
-					if value == nil {
-						value = sentinelEnvValue(suffix, os.Getenv(k))
-					}
-					if settings.Check(settings.FromImport, k, value) != nil {
-						return nil, errChatSource
-					}
-					if !settings.Cleared(k, value) {
-						env = append(env, fmt.Sprint(k, "=", value))
-					}
-				}
-			}
-			return chatNews(ctx, env, hours, maxItems, "skills/market-sentinel/scripts/sentinel_news.mjs", "--instrument", instrument)
 		},
 	}
 }
 
-func sentinelEnvValue(suffix, raw string) string {
-	switch suffix {
-	case "MODE":
-		return strings.ToLower(raw)
-	case "BACKGROUND":
-		switch strings.ToLower(raw) {
-		case "true", "yes", "on":
-			return "1"
-		case "false", "no", "off":
-			return "0"
+// sentinelNews reads the news of p. The tool chooses the items, because only it has the words of the question.
+func sentinelNews(p *news.Poller) func(context.Context, string, int) ([]byte, error) {
+	return func(ctx context.Context, instrument string, hours int) ([]byte, error) {
+		if len(p.Queries) == 0 {
+			return nil, chat.Refuse("no news: the list of the news queries did not load at the start of the api")
 		}
+		if _, ok := p.Queries[instrument]; !ok {
+			return nil, chat.Refuse("instrument: no news for it, expected one of: %s", strings.Join(slices.Sorted(maps.Keys(p.Queries)), ", "))
+		}
+		feed, err := p.Latest(ctx, instrument, hours)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(feed)
 	}
-	return raw
 }
 
 // ToolGateway sets the deadline. Keep the scripts' environment separate from API credentials.
-func chatNews(ctx context.Context, env []string, hours, maxItems int, args ...string) ([]byte, error) {
+func chatNews(ctx context.Context, hours, maxItems int, args ...string) ([]byte, error) {
 	// dev.sh and the LaunchAgent run the API from platform/. Refuse other launch directories.
 	dir, err := os.Getwd()
 	mod, readErr := os.ReadFile("go.mod")
@@ -114,7 +95,7 @@ func chatNews(ctx context.Context, env []string, hours, maxItems int, args ...st
 	args = append(args, "--hours", strconv.Itoa(hours), "--max-items", strconv.Itoa(maxItems), "--json")
 	cmd := exec.CommandContext(ctx, "node", args...)
 	cmd.Dir = root
-	cmd.Env = append(env, "PATH="+os.Getenv("PATH"))
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second

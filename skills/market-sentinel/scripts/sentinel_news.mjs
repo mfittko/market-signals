@@ -8,7 +8,7 @@
  * failure-isolated: a dead feed yields [] + a log line, never a throw.
  *
  * Mirrors skills/fxempire-analysis/scripts/fxempire_articles.mjs's shape:
- * emits JSON via --json, run as a chat tool by platform/cmd/api/chat_tools.go.
+ * emits JSON via --json.
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -839,9 +839,7 @@ async function main() {
   if (args.json) {
     const meta = { instrument, query, yahooSymbol, hours: args.hours };
     // Always surface the RESOLVED provider config (from process.env) so callers
-    // can confirm the key/mode reached the CLI, for example from the chat tool
-    // sentinel_news of the Go api, which passes its stored settings in the
-    // environment of this process; observable even offline.
+    // can confirm the key/mode reached the CLI; observable even offline.
     meta.newsApiAiMode = newsApiAi.mode;
     meta.newsApiAiEnabled = newsApiAi.enabled;
     meta.gnewsMode = gnews.mode;
@@ -850,8 +848,8 @@ async function main() {
     if (result.gnews) meta.gnews = result.gnews;
     if (result.providersAttempted) meta.providersAttempted = result.providersAttempted;
     // Shadow items and the raw provenance list are for callers of
-    // fetchSentinelNews, NOT for a reader of this output. This payload is
-    // returned verbatim by the sentinel_news chat tool, so leaving them in would put a shadow provider's articles in
+    // fetchSentinelNews, NOT for a reader of this output. A model can read this
+    // payload, so leaving them in would put a shadow provider's articles in
     // front of a model — the one thing shadow mode promises not to do. Counts stay
     // in `meta` (via result.gnews/newsApiAi) so the mode is still observable.
     const { shadowItems, gnewsShadowItems, observed, ...emitted } = result;
