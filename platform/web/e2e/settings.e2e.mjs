@@ -4271,8 +4271,12 @@ await scenario('the operator hides an instrument without a use on the Desk and i
     await lists.getByRole('checkbox', { name: 'SMOKE/TEST M5 alerts', exact: true }).waitFor();
     assert.equal(await lists.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).count(), on ? 1 : 0, 'the list of the signal alerts');
     await toBots(lists);
-    await cardOf(lists).locator('option', { hasText: 'SMOKE/TEST' }).waitFor({ state: 'attached' });
-    assert.equal(await cardOf(lists).locator('option', { hasText: 'BTC/USD' }).count(), on ? 1 : 0, 'the list of the bots');
+    const search = fieldOf(lists, 'Instrument');
+    await search.fill('SMOKE/TEST');
+    await foundIn(lists).filter({ hasText: 'SMOKE/TEST' }).waitFor();
+    await search.fill('BTC/USD');
+    if (on) await foundIn(lists).filter({ hasText: 'BTC/USD' }).waitFor();
+    else await says(cardOf(lists), 'status', 'No instrument matches.');
   }
 
   // a position that opened after the last read: the api refuses, and the next read shows the use
