@@ -147,7 +147,7 @@ function PaidDecisions({ health, opened, changed }: { health?: Health; opened: (
         <label className="field" style={{ gridTemplateColumns: 'auto 1fr', alignItems: 'center', columnGap: 12 }}><span>Operator token</span><input ref={token} type="password" autoComplete="off" /></label>
         {refusal && <p className="msg err" role="alert">{refusal}</p>}
       </>}>
-      {ask.on ? `Each bot that is on then makes at most one paid model call for each event of its pair. Bots use the OpenAI key from Chat and model in Settings. The provider claude-code does not work for bots. Calls stop at the daily limit of $${ask.cap}.`
+      {ask.on ? `Each bot that is on then makes at most one paid model call for each event of its pair. Bots use the OpenAI key from Chat and model in Settings. The provider claude-code does not work for bots. Calls stop at the daily limit of $${ask.cap}. Calls of Alpaca bots stop at 80% of it.`
         : 'The bots then make no new decision. Open positions keep their stop and target.'}
     </ConfirmDialog>
   </>;

@@ -412,8 +412,10 @@ stay watched.
 
 Each skipped bar logs `bot skips the bar` with a `reason`: `disabled`, `not watched`, `no stored bar`, `halted`,
 `paused`, `no event`, `no strategy assigned to this bot`, `combo not in active strategy scope` or `paid model calls are off`.
-An Alpaca bot has two more reasons. With `last bar of the session`, it decides again in the next session. With
+An Alpaca bot has three more reasons. With `last bar of the session`, it decides again in the next session. With
 `The daily budget for Alpaca instruments is used up`, 80% of the daily model budget is spent, and it asks the model again on the next day.
+With `no time left for the model call`, the cycle leaves less than 30 seconds for the call. The bot stores no decision, so
+the next bar can still use the flip while it is fresh.
 For the two strategy reasons, assign a strategy whose scope includes the combo; the next event decides. An enabled bot
 whose strategy is archived or missing also logs `no strategy assigned to this bot`, with the name in `strategy`. Its
 open position keeps its stop and target. A failed pair logs `bot pair failed`, and the health route

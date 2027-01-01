@@ -2767,7 +2767,7 @@ for (const width of [390, 1280]) {
     const paid = async () => (await stack.call('GET', '/health')).botModelCalls;
     const page = await open();
     const card = cardOf(page);
-    for (const [to, from, text] of [['on', 'off', /^Each bot .* Calls stop at the daily limit of \$5\.$/], ['off', 'on', /^The bots then make no new decision\. Open positions keep their stop and target\.$/]]) {
+    for (const [to, from, text] of [['on', 'off', /^Each bot .* Calls stop at the daily limit of \$5\. Calls of Alpaca bots stop at 80% of it\.$/], ['off', 'on', /^The bots then make no new decision\. Open positions keep their stop and target\.$/]]) {
       await shows(card, `Paid decisions: ${from}`);
       const dialog = paidDialog(page, to);
       await pressed(page, paidButton(page, to));
@@ -3361,6 +3361,15 @@ for (const [width, height] of [[390, 844], [844, 340]]) {
     assert.deepEqual([await box.inputValue(), await options.count()], ['', 0]);
     await context.unroute('**/api/v1/search?*');
 
+    // Enter waits for the api, and the end of the wait takes no focus back from the next field
+    await context.route('**/api/v1/search?*', () => {}); // no answer, so the wait ends after 2 s
+    await box.fill('xau');
+    await box.press('Enter');
+    await fieldOf(page, 'Timeframe').focus();
+    await says(card, 'status', '1 match. Other words could not be searched.');
+    assert.deepEqual([await box.inputValue(), await focused(fieldOf(page, 'Timeframe'))], ['xau', true]);
+    await context.unroute('**/api/v1/search?*');
+
     await page.goto(`${BASE}/strategies`);
     const wizard = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'New strategy', exact: true }) });
     const buttons = wizard.locator('.field').filter({ hasText: /^Timeframe/ }).getByRole('button'), field = wizard.getByRole('combobox', { name: 'Instrument', exact: true });
@@ -3433,7 +3442,7 @@ const prepareDesk = async (context, funds) => {
 };
 const resolution = (page) => page.getByRole('combobox', { name: 'Candle resolution', exact: true });
 const showAll = (page) => page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
-const NOT_OFFERED = 'Bots, agents, predictions and alert rules are not available yet for this instrument.';
+const NOT_OFFERED = 'Agents, predictions and alert rules are not available yet for this instrument.';
 
 await scenario('the page of a fund offers signal alerts, but no agent and no prediction, and another page offers all three', 1280, async ({ open, context }) => {
   const asked = new Set();
@@ -3448,6 +3457,7 @@ await scenario('the page of a fund offers signal alerts, but no agent and no pre
   await prepareFund(context, { open: true });
   await page.reload();
   await shows(page.locator('main'), NOT_OFFERED);
+  await page.getByTitle(/Clear the box to stop the alerts\. A paper bot that is on or holds a position here keeps working\.$/).waitFor();
   await page.locator('.chart-aside').getByText(/spread 0\.04$/).waitFor();
   await page.waitForLoadState('networkidle').catch(() => {}); // the price polls every 2 s, so a slow machine may never be idle
   await ready(alertsBox(page));

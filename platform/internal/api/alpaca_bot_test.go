@@ -103,6 +103,29 @@ func TestABotOnAFundAndOnAStockDecidesAndBooks(t *testing.T) {
 	}
 }
 
+// The step calls botHook, because AlpacaStep would compare the past cycle with the clock.
+func TestAnAlpacaBotWithoutTimeForTheModelKeepsTheFlipForTheNextBar(t *testing.T) {
+	flip := time.Date(2026, 1, 6, 17, 0, 0, 0, time.UTC)
+	r := alpacaRig(t, false, flip)
+	r.now = flip.Add(5*time.Minute + 110*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), botWriteTime+alpacaModelTime)
+	defer cancel()
+	if err := botHook(true, r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), r.spreads, time.Second,
+		func() time.Time { return r.now }).Run(ctx, r.cycle()); err != nil {
+		t.Fatal(err)
+	}
+	const snapshots = "SELECT count(*) FROM snapshots WHERE instrument LIKE 'ALP/%' AND event='flip'"
+	if n := strings.Count(r.logs.String(), `reason="no time left for the model call"`); n != 2 || r.calls.Load() != 0 || r.count(snapshots) != 0 {
+		t.Errorf("%d skips, %d calls, rows %v", n, r.calls.Load(), r.rows())
+	}
+	next := flatBar(flip.Add(5 * time.Minute))
+	r.alpacaBars(next)
+	r.runAlpaca(next.Time)
+	if r.calls.Load() != 2 || r.count(snapshots) != 2 || r.count("SELECT count(*) FROM ledger_positions") != 2 {
+		t.Errorf("the next bar: %d calls, rows %v", r.calls.Load(), r.rows())
+	}
+}
+
 // The flip is the last bar of a session. The position of the stock has lost more than 1%, which is an event of its own.
 func TestABotDecidesNothingOnTheLastBarOfASession(t *testing.T) {
 	day := func(month time.Month, d, hour, minute int) time.Time {

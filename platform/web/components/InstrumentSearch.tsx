@@ -24,7 +24,8 @@ export function InstrumentSearch({ rows, value, choose, className }: { rows?: Fo
     setMarked(next.symbol);
     document.getElementById(`${id}-${next.symbol}`)?.scrollIntoView({ block: 'nearest' });
   };
-  useEffect(() => { if (opened && list[0]) pick(list[0]); }, [opened]); // only for Enter, which waits for the answer
+  // only for Enter, which waits for the answer; a late one takes no focus back from another field
+  useEffect(() => { if (opened && list[0] && document.activeElement === box.current) pick(list[0]); }, [opened]);
   useEffect(() => { box.current?.setCustomValidity(text && !chosen ? 'Choose an instrument from the list.' : ''); }, [text, chosen]);
   useEffect(() => { if (chosen && document.activeElement === box.current) box.current?.select(); }, [value]); // the next typed text replaces the choice
   useEffect(() => { if (open) panel.current?.scrollIntoView({ block: 'nearest' }); }, [open, list.length]);

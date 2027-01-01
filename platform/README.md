@@ -1919,7 +1919,8 @@ M15 or M30, or another instrument. An entry of an older store on such a pair nev
 
 - The `alpaca_bot` hook is the last step of a [cycle](#cycle-runner), after `alpaca_flips`. Like that step, it skips a
   catch-up bucket, ends before the next cycle of OANDA can start and calls its model through breakers of its own. When the
-  flips leave it no time, the next cycle judges the missed bars for stops and targets, oldest first.
+  flips leave it no time, the next cycle judges the missed bars for stops and targets, oldest first. With less than 30 seconds
+  left for the model call, the bot decides nothing, and the next bar can still use the flip while it is fresh.
 - The cost of a trade is an assumption, which the ledger charges once at the entry. A value above 0 in `config/spreads.json`
   wins. Without one, the cost per share is 0.03% of the close of the decision bar for SPY, QQQ, GLD and USO, and 0.1% for
   every other fund or stock, and at least 0.01 dollars. `alpacaSpread` in `internal/queue/booking.go` holds these numbers.

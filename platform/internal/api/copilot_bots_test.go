@@ -158,6 +158,18 @@ func TestASwitchedOnBotOpensAPositionWhenNothingBlocksIt(t *testing.T) {
 	}
 }
 
+func TestTheCardOfAnAlpacaBotNamesItsPartOfTheDailyLimit(t *testing.T) {
+	b := newBotChat(t)
+	addInstrument(t, b.st.DB, spy)
+	b.write(settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5", "bot": map[string]any{"bots": map[string]any{
+		"ALP/SPY|M5": map[string]any{"enabled": false, "strategyName": "trend"}}}})
+	event, _ := b.chat.card(switchPair("switch_bot", "ALP/SPY M5", true))
+	want := []any{"The bot can open paper positions from the next completed bar. Strategy: trend v1. Each event of the pair makes at most one paid model call. Calls of an Alpaca bot stop at 80% of the daily limit of $5."}
+	if !reflect.DeepEqual(event["notes"], any(want)) {
+		t.Errorf("card %v, want the notes %v", event, want)
+	}
+}
+
 // A new store has no account, which means not halted.
 func TestABotIsSwitchedOnWithoutAPaperAccount(t *testing.T) {
 	b := newBotChat(t)

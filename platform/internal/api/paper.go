@@ -118,6 +118,10 @@ func PaperHook(st *queue.Store, llm *runtime.LLM, event PaperEvent, timeout time
 // long before the cycle deadline, and a booking runs this long past it.
 const botWriteTime = 10 * time.Second
 
+// alpacaModelTime is the shortest time for the model call of an Alpaca bot. A cut-off call stores a hold, which uses the
+// flip up, and the slow filter calls of other pairs can come before the bot.
+const alpacaModelTime = 30 * time.Second
+
 // botModelFloor is the shortest model deadline botModelTimeout gives.
 const botModelFloor = time.Second
 
@@ -137,7 +141,7 @@ func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath st
 }
 
 // AlpacaBotHook is BotHook for the instruments of Alpaca, as an alert.AlpacaStep. It also skips the last bar of a session
-// after the settle, and it asks no model from alpacaShare of the daily model budget on.
+// after the settle, and it asks no model from alpacaShare of the daily model budget on or with less than alpacaModelTime left.
 func AlpacaBotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
 	return alert.AlpacaStep(botHook(true, st, llm, log, spreadsPath, timeout, now), log)
 }
@@ -327,6 +331,9 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 			}
 			if spend.CapReached(spent, capUSD*alpacaShare) {
 				return b.skip("The daily budget for Alpaca instruments is used up")
+			}
+			if d, ok := ctx.Deadline(); ok && time.Until(d) < botWriteTime+alpacaModelTime {
+				return b.skip("no time left for the model call")
 			}
 		}
 		in, err := marketdata.LookupInstrument(ctx, b.st.DB, b.instrument)
