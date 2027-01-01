@@ -206,8 +206,8 @@ function BotFields({ name, bot, strategies, loading, save, children }: { name: s
   );
 }
 
-// The box for the signal alerts of one pair, ticked while the pair is watched and not muted. An instrument without signals
-// has one only to end a stored watch.
+// The box for the signal alerts of one pair, ticked while the pair is watched and not muted. An Alpaca instrument has
+// one only to end its watch, because its signal alerts are switched on on its own page.
 function SignalAlerts({ pair, name, signals, card }: { pair: string; name: string; signals: ReturnType<typeof useWatchers>; card: RefObject<HTMLDivElement | null> }) {
   const [symbol, gran] = pair.split('|');
   const watched = !!signals.watched?.has(pair), alerting = !!signals.alerting?.has(pair);

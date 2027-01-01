@@ -154,8 +154,9 @@ func TestRecordedDayWithAHiddenInstrument(t *testing.T) {
 	}
 }
 
-// The keeper stores the bars of a watched fund with a bot, and nothing else starts on them.
-func TestAWatchedFundCausesNothingBesideItsBars(t *testing.T) {
+// The keeper stores the bars of a watched fund with a bot, and the steps of oanda, a bot, an agent and a prediction never
+// start on them.
+func TestAWatchedFundStartsNoStepOfOanda(t *testing.T) {
 	t.Parallel()
 	ctx, d, log := t.Context(), testutil.DB(t), slog.New(slog.DiscardHandler)
 	addFund(t, d)

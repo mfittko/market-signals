@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/memory"
@@ -202,6 +203,67 @@ func TestFlipJudgeSendsTheNodeRequest(t *testing.T) {
 	}
 	if user != want[1].Content {
 		t.Errorf("user message\n got %q\nwant %q", user, want[1].Content)
+	}
+}
+
+// onlyTheNoteDiffers checks the requests about the same flip of oanda, a fund and a stock. Without its sentence about the
+// kind, a request equals the one of oanda.
+func (f *fakeModel) onlyTheNoteDiffers(t *testing.T) {
+	t.Helper()
+	oanda, _ := f.messages(t, 0)
+	for i, kind := range []string{"fund", "stock"} {
+		note := " The instrument is a US " + kind + " and no CFD. It trades from 9:30 to 16:00 New York time. Its volume comes from one exchange only, so ignore the volume."
+		if system, _ := f.messages(t, i+1); system != oanda+note {
+			t.Errorf("%s: the instructions are %q", kind, system)
+		}
+		if got := strings.Replace(f.bodies[i+1], note, "", 1); got != f.bodies[0] {
+			t.Errorf("%s: the request without the sentence is\n%s\nwant\n%s", kind, got, f.bodies[0])
+		}
+	}
+}
+
+func TestTheFilterLearnsTheKindOfAnAlpacaInstrument(t *testing.T) {
+	r := newJudgeRig(t)
+	storedStock(t, r.DB, "SPY", "etf")
+	storedStock(t, r.DB, "AAPL", "stock")
+	mustExec(t, r.DB, `DELETE FROM signals`) // no instrument has earlier flips
+	for _, inst := range []string{"WTICO/USD", "ALP/SPY", "ALP/AAPL"} {
+		if _, err := r.Decide(t.Context(), inst, "M5", r.closed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.model.onlyTheNoteDiffers(t)
+}
+
+func TestTheLastFifthOfTheBudgetIsNotForAlpaca(t *testing.T) {
+	for _, c := range []struct {
+		spent       float64 // of 10 USD
+		fund, oanda bool    // whether the filter is asked
+	}{{7.9, true, true}, {8, false, true}, {10, false, false}} {
+		r := newJudgeRig(t)
+		storedStock(t, r.DB, "SPY", "etf")
+		r.set(t, map[string]any{"llmDailyCapUsd": 10.0})
+		mustExec(t, r.DB, `INSERT INTO model_spend (call_site, provider, model, priced_as, prompt_tokens, completion_tokens, cost_usd) VALUES ('chat', 'p', 'm', 'm', 1, 1, ?)`, c.spent)
+		for inst, asked := range map[string]bool{"ALP/SPY": c.fund, "WTICO/USD": c.oanda} {
+			before := len(r.model.urls)
+			dec, err := r.Decide(t.Context(), inst, "M5", r.closed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const note = "filter error: model gateway: cap_reached"
+			if dec.Event == nil || *dec.Row.Verdict != "alert" || strings.HasPrefix(*dec.Row.Reason, note) == asked || strings.Contains(dec.Event.Message, note) == asked || len(r.model.urls)-before != map[bool]int{true: 1}[asked] {
+				t.Errorf("%s at %v of 10 USD: %d requests, message %+v", inst, c.spent, len(r.model.urls)-before, dec.Event)
+			}
+			if inst == "ALP/SPY" && !asked {
+				for i := range 3 {
+					at := r.Now().Add(-time.Duration(i+1) * 5 * time.Minute)
+					mustExec(t, r.DB, `INSERT INTO signals (instrument, granularity, time, kind, signal, verdict, reason) VALUES ('ALP/SPY', 'M5', ?, 'supertrend-flip', 'buy', 'alert', ?)`, db.TS(at), *dec.Row.Reason)
+				}
+				if failing, reason, err := alert.FilterFailing(t.Context(), r.DB, r.Now()); err != nil || failing {
+					t.Errorf("health reports a failing filter: %q %v", reason, err)
+				}
+			}
+		}
 	}
 }
 
