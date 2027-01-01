@@ -19,7 +19,7 @@ type Event struct {
 }
 
 // A Step runs one model round or tool call. It must honor ctx, yield only
-// reply deltas, report incomplete streams as errors and stop on false.
+// text of the model, report incomplete streams as errors and stop on false.
 type Step func(context.Context) iter.Seq2[string, error]
 
 // StreamReply dispatches steps synchronously. The iterator must defer work

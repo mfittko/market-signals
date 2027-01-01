@@ -3,10 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { flushSync } from 'react-dom';
 import { RULES_CHANGED } from '@/lib/alerts';
 import { readChat, type Action, type Change, type Draft, type Fill, type Progress, type Target } from '@/lib/chat-stream';
-import Markdown from 'react-markdown';
+import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, askLogin, type ApiError } from '@/lib/api';
-import { t } from '@/lib/text';
 import { ActionCard } from '@/components/ActionCard';
 import { ConfirmDialog, Loading, returnFocus } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
@@ -27,6 +26,9 @@ type Msg = {
 };
 
 const STOPPED = '(stopped)'; // in place of an answer that the operator ended
+
+// outside the panel, because a new function on each render would mount every link again, which loses its focus and its click
+const MARKDOWN: Components = { a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" /> };
 
 const failure = (e: unknown) => e instanceof Error ? e.message : String(e);
 
@@ -294,7 +296,6 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     const ctl = new AbortController();
     abort.current = ctl;
     const { draftId, update, show } = begin(message, { page: view.page, id: view.id ?? '' }, ctl.signal);
-    let written = false; // the operator saw text of this answer, also before a call
     try {
       const res = await fetch('/api/v1/chat', {
         method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' },
@@ -305,7 +306,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
         askLogin(b.code);
         throw new Error(b.error || `chat failed (${res.status})`);
       }
-      const { reply, card } = await readChat(res.body, ctl.signal, (ev) => { written ||= ev.type === 'delta' && !!ev.text.trim(); show(ev); });
+      const { reply, card } = await readChat(res.body, ctl.signal, show);
       ctl.signal.throwIfAborted();
       keepFocus();
       update({ content: reply, card });
@@ -313,7 +314,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
       if (ctl.signal.aborted) return;
       ctl.abort();
       keepFocus();
-      setError(written ? t('The answer broke off, so its text was removed. Ask again.') : `${failure(err)} Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.`);
+      setError(`${failure(err)} Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.`);
       // the way back from an opened page, the Undo of a change and the lines about fields stay
       setMsgs(ms => ms.filter(m => m.id !== draftId || m.opened || m.change || m.fills).map(m => m.id === draftId ? { ...m, content: '', tools: [] } : m));
     } finally { if (abort.current === ctl) setBusy(false); }
@@ -387,7 +388,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
               )}
               {/* the complete answer is a new element, because a screen reader can ignore what changed while the log was busy */}
               {m.role === 'assistant' && m.content
-                ? <div key={writing && i === msgs.length - 1 ? 'part' : 'whole'} className="bubble-t md"><Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']} components={{ a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" /> }}>{m.content}</Markdown></div>
+                ? <div key={writing && i === msgs.length - 1 ? 'part' : 'whole'} className="bubble-t md"><Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']} components={MARKDOWN}>{m.content}</Markdown></div>
                 : m.content ? <div className="bubble-t">{m.content}</div> : null}
               {m.card && (m.card.action === 'draft_alert_rule' ? <RuleDraft card={m.card} threadId={threadId} /> : <ActionCard card={m.card} threadId={threadId} />)}
             </div>

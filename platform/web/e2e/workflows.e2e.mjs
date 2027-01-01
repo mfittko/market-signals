@@ -140,7 +140,6 @@ const holdChats = async (page) => {
   };
 };
 const FIRST_ANSWER = [{ type: 'thread', id: 'go:thread:e2e', title: 'First question' }, { type: 'turn', id: 'go:message:1' }, { type: 'delta', text: 'Part one' }];
-const BROKE_OFF = 'The answer broke off, so its text was removed. Ask again.'; // the error after visible text
 
 scenario('an answer continues over two quick page changes, and each question carries only the chart of its own page', async (page) => {
   const chats = await holdChats(page);
@@ -252,17 +251,21 @@ scenario('the text of an answer shows while it is written, disappears with a cal
   await chats.send(1, { type: 'turn', id: 'go:message:3' }, opening('runs', '', 'Runs'), part('Gold is'));
   await expect(text('Gold is')).toBeVisible({ timeout: WAIT_MS });
   await chats.send(1, { type: 'error', error: 'chat failed' });
-  const alert = copilot(page).getByRole('alert');
-  await expect(alert).toHaveText(BROKE_OFF, { timeout: WAIT_MS });
+  const alert = copilot(page).getByRole('alert'), failed = 'chat failed Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.';
+  await expect(alert).toHaveText(failed, { timeout: WAIT_MS });
   await expect(text('Gold is')).toHaveCount(0);
   await expect(last).toContainText('Opened Runs');
   await expect(log).toHaveAttribute('aria-busy', 'false');
 
-  // the focus on a link of the text goes to the conversation when a call, the complete answer or an error takes the link away
+  // a link of the text keeps the focus while the text grows, and the focus goes to the conversation when a call, the complete
+  // answer or an error takes the link away
   const source = '[Source](https://example.com/)', link = last.getByRole('link', { name: 'Source', exact: true });
   const loses = async (n, event) => {
     await chats.send(n, part(source));
     await link.focus({ timeout: WAIT_MS });
+    await chats.send(n, part(' and more'));
+    await expect(text('Source and more')).toBeVisible();
+    await expect(link, 'the link after more text').toBeFocused();
     await chats.send(n, event);
     await expect(log, `the focus after ${event.type}`).toBeFocused();
   };
@@ -274,13 +277,13 @@ scenario('the text of an answer shows while it is written, disappears with a cal
   await ask(page, 'And another one?');
   await loses(3, { type: 'error', error: 'chat failed' });
 
-  // text before a call counts too, and without any text the reason of the error stays
+  // the error is the same after text before a call and without any text
   await ask(page, 'And silver?');
   await chats.send(4, part('Let me look.'), { type: 'tool', name: 'sentinel_news', state: 'running' }, { type: 'error', error: 'chat failed' });
-  await expect(alert).toHaveText(BROKE_OFF, { timeout: WAIT_MS });
+  await expect(alert).toHaveText(failed, { timeout: WAIT_MS });
   await ask(page, 'And copper?');
   await chats.send(5, part('\n'), { type: 'error', error: 'chat failed' });
-  await expect(alert).toHaveText('chat failed Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.', { timeout: WAIT_MS });
+  await expect(alert).toHaveText(failed, { timeout: WAIT_MS });
 });
 
 scenario('the conversation follows the text of an answer only while the operator is at its end', async (page) => {
@@ -399,7 +402,7 @@ scenario('after a broken connection the question and the typed text stay, and th
   await see(conversation(page).getByText('Part one', { exact: true }), 'Part one', 'console.log');
   await messageField(page).fill('Next question');
   await chats.fail(0);
-  await see(copilot(page).getByRole('alert').filter({ hasText: BROKE_OFF }), BROKE_OFF, 'console.log');
+  await see(copilot(page).getByRole('alert').filter({ hasText: 'Load failed' }), 'Load failed', 'console.log');
   await see(conversation(page).getByText('First question', { exact: true }), 'First question', 'console.log');
   await holds(messageField(page), 'Next question', 'console.log');
   await sendButton(page).click();
@@ -569,7 +572,7 @@ scenario('the copilot shows its fixed questions first, then the suggestions of t
   await ask(page, 'This fails');
   await chats.send(3, { type: 'turn', id: 'go:message:4' }, { type: 'delta', text: 'Broken' });
   await chats.fail(3);
-  await see(copilot(page).getByRole('alert').filter({ hasText: BROKE_OFF }), BROKE_OFF, 'console.log');
+  await see(copilot(page).getByRole('alert').filter({ hasText: 'Load failed' }), 'Load failed', 'console.log');
   await asks.none(7, 'after a failed answer');
   await shows(threeOf('Answer'), 'after a stopped and a failed answer');
 
