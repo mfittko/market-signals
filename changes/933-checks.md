@@ -1,0 +1,1 @@
+- Console: on the page of an instrument, a click on another timeframe no longer moves the page. The chart card keeps its height until the new chart is drawn, so the scroll position and the cards below it stay in place, also when the live candles cannot be read (#933)
