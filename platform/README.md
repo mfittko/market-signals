@@ -474,8 +474,9 @@ the rules, and `internal/search/metadata.json` holds the words. This file is par
 changed list to each installation. Rules, signals, bots, agents and orders read none of these words.
 
 Each instrument of `config/candle-symbols.json` and each first fund needs an entry in `metadata.json`, which a unit test
-checks. The file also has 32 well-known stocks. Their words count as soon as the stock is added. The key is the ticker, or the
-symbol of an instrument of OANDA. Each field can be empty:
+checks. The file also has 32 well-known stocks. Their words count on the Desk as soon as the stock is added, and in
+the field ["Ticker or company name"](#find-a-stock-or-fund-by-its-name) also before that. The key is the ticker, or the symbol
+of an instrument of OANDA. Each field can be empty:
 
 | Field | Content |
 |---|---|
@@ -494,6 +495,8 @@ The groups, the 11 sectors, the countries and the markets are fixed values with 
 - The prefix `ALP` and the addition "(AAPL, Alpaca, one exchange)" of a stored name are not searched. The kind of the share at
   the end of a name, for example "Class A Common Stock" or "Ordinary Shares", is also not searched and does not count for the
   length of the name. An addition to the shares, "of Beneficial Interest" or ", each representing ...", is left out with it.
+  The api also leaves out these words at the end of the typed text when other words stand before them, so the full name
+  "Apple Inc. Common Stock" finds Apple.
   The matches that the Desk itself finds follow the same rule for the kind of the share. "comm" then finds the commodities
   and not each company.
 
@@ -1872,7 +1875,10 @@ company that gets the old ticker. Remove the instrument and add it again with th
 From 2 characters on, the field "Ticker or company name" shows at most 8 matches with ticker, name and exchange below it. A
 click on a match does the same as "Find" with its ticker: Alpaca is asked again, and nothing is stored before "Add". The
 button "Find" still takes only an exact ticker. The [rules of the instrument search](#search-for-an-instrument) also decide the
-matches and their order here, so "iphone" shows AAPL. The field takes no text while the card searches, adds or removes.
+matches and their order here, so "iphone" shows AAPL. Two rules differ. The market of an instrument is not searched here. A
+ticker that starts with the whole text comes first, then a company whose name starts with it, then each other match. "micro"
+therefore shows Microsoft before a company with the later word "Micro". The field takes no text while the card searches, adds
+or removes.
 
 `GET /api/v1/sources/alpaca/names?q=` answers at once with `state` and `matches`, a list with `ticker`, `name` and `exchange`.
 `loadedAt` is the time of the list and is missing while there is none.

@@ -71,7 +71,7 @@ func (n *Names) Find(key Key, network http.RoundTripper, text string) NameMatche
 	default:
 		return out
 	}
-	found := list.index.Find(text)
+	found := list.index.FindNames(text)
 	for _, it := range found[:min(len(found), maxMatches)] {
 		out.Matches = append(out.Matches, NameMatch{it.Ticker, it.Name, list.exchanges[it.Ticker]})
 	}

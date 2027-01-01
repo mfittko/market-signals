@@ -116,10 +116,16 @@ func TestTheNextLoadCountsTheSleepOfTheMac(t *testing.T) {
 func TestTheMatchesHaveTheOrderOfTheSearch(t *testing.T) {
 	many := append([]string{}, cola...)
 	for i := range 9 {
-		many = append(many, listed("M"+string(rune('A'+i)), "Many Words Inc. Class A Common Stock", "TXSE"))
+		many = append(many, listed("M"+string(rune('A'+i)), "Many Words Inc. Class A Common Stock", "TXSE"),
+			listed("N"+string(rune('A'+i)), "Later Micro Inc. Common Stock", "NYSE"))
 	}
+	many = append(many, listed("MSFT", "Microsoft Corporation Common Stock", "NASDAQ"), listed("MICF", "Micro Growth ETF", "NYSEARCA"),
+		listed("ZZ", "Coke Ovens Inc. Common Stock", "NYSE"))
 	for text, want := range map[string]string{
-		"coca": "KO COKE ARCA COLA", "iphone": "AAPL", "aapl": "AAPL", "many": "MA MB MC MD ME MF MG MH", "common": "", "class a": "", "etf": "COLA", "stock": "",
+		// a name that starts with the text comes before each later whole word, and a ticker before both
+		"micro": "MSFT NA NB NC ND NE NF NG", "coke": "COKE ZZ KO", "mic": "MICF MSFT NA NB NC ND NE NF",
+		"Apple Inc. Common Stock": "AAPL", "Microsoft Corporation Common Stock": "MSFT",
+		"coca": "KO COKE ARCA COLA", "iphone": "AAPL", "aapl": "AAPL", "many": "MA MB MC MD ME MF MG MH", "common": "", "class a": "", "etf": "COLA MICF", "stock": "",
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			var n Names

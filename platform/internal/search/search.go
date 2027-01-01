@@ -102,22 +102,35 @@ func NewIndex(items []Item) Index {
 func Find(items []Item, text string) []Item { return NewIndex(items).Find(text) }
 
 // Find returns the items that match each word of the text, the best match first.
-func (x Index) Find(text string) []Item {
+func (x Index) Find(text string) []Item { return x.find(text, false) }
+
+// FindNames is Find, but a ticker that starts with the whole text comes first, and then a company whose name starts with it.
+func (x Index) FindNames(text string) []Item { return x.find(text, true) }
+
+func (x Index) find(text string, startsFirst bool) []Item {
 	type hit struct {
 		Item
-		score, length int
+		start, score, length int
 	}
-	typed := split(text, withUmlauts)
+	typed := split(withoutShareKind(text), withUmlauts)
 	if len(typed) == 0 {
 		return nil
 	}
+	whole := strings.Join(typed, "")
 	hits := []hit{}
 	for _, r := range x {
 		if score := score(r.fields, typed); score > 0 {
-			hits = append(hits, hit{r.Item, score, r.length})
+			start := 0
+			if startsFirst {
+				start = r.start(whole)
+			}
+			hits = append(hits, hit{r.Item, start, score, r.length})
 		}
 	}
 	slices.SortFunc(hits, func(a, b hit) int {
+		if a.start != b.start {
+			return cmp.Compare(b.start, a.start)
+		}
 		if a.score == b.score && a.Fund != b.Fund {
 			if a.Fund {
 				return 1
@@ -133,6 +146,17 @@ func (x Index) Find(text string) []Item {
 	return out
 }
 
+// start is the weight of the ticker or the company name that starts with the whole typed text, or 0. A fund name has a lower
+// weight and does not count.
+func (r row) start(whole string) (best int) {
+	for _, f := range r.fields {
+		if f.weight >= weightName && slices.ContainsFunc(f.forms, func(words []string) bool { return strings.HasPrefix(strings.Join(words, ""), whole) }) {
+			best = max(best, f.weight)
+		}
+	}
+	return best
+}
+
 // shareKind is the kind of the share at the end of a name, for example " Class A Common Stock". In the middle of a name these
 // words can belong to the company. The Desk has the same pattern in web/lib/instrument-search.ts.
 var shareKind = regexp.MustCompile(`(?i)([ ,-]+((common|preferred|capital) stock|(common|ordinary|american depositary) shares?( of beneficial interest|, each representing .*)?|(class|series) [a-z]))+$`)
@@ -145,10 +169,15 @@ func (it Item) plainName() string {
 			name = name[:i]
 		}
 	}
-	if i := shareKind.FindStringIndex(name); i != nil && i[0] > 0 {
-		name = name[:i[0]]
+	return withoutShareKind(name)
+}
+
+// withoutShareKind cuts a name and a typed text in the same way, so that the full name finds its instrument.
+func withoutShareKind(text string) string {
+	if i := shareKind.FindStringIndex(text); i != nil && i[0] > 0 {
+		return text[:i[0]]
 	}
-	return name
+	return text
 }
 
 type field struct {

@@ -24,7 +24,7 @@ func BenchmarkNames(b *testing.B) {
 	for _, text := range []string{"co", "coca", "community bancshares", "zzzz"} {
 		b.Run(text, func(b *testing.B) {
 			for b.Loop() {
-				names.Find(text)
+				names.FindNames(text)
 			}
 		})
 	}
