@@ -32,20 +32,21 @@ export function shortName({ symbol, name }: Named) {
 // signalAt is the time of a new signal or 0, favourite the place among the favourites or -1, and used covers a bot, an
 // active agent, a paper position and an agent position that needs attention.
 export type Item = { row: DeskRow; paper: boolean; attention: boolean; stopped: boolean; paused: boolean; signalAt: number; favourite: number; used: boolean };
-export type Ranked = Item & { rank: number; folded: boolean };
+export type Ranked = Item & { rank: number; folded: boolean; mine: boolean };
 export const PAPER = 0, ATTENTION = 1;
 export const AGENT_NEEDS_YOU = 'Agent position needs attention: open it';
 const STOPPED = 2, PAUSED = 3, NEW = 4, FAVOURITE = 5, USED = 6, OTHER = 7, FOLD_ABOVE = 3;
 export const isMine = (i: Item) => i.used || i.favourite >= 0;
+export const onlyStopped = (i: Item) => i.stopped && !i.paper && !i.attention && !i.paused;
 
 // All items by importance. More than three with only stopped prices are folded: they keep their normal place, and one line stands for them.
 export function rankItems(items: Item[]): Ranked[] {
-  const alone = items.filter((i) => i.stopped && !i.paper && !i.attention && !i.paused);
+  const alone = items.filter(onlyStopped);
   const markets = marketsOf(items.map((i) => i.row));
   return items.map((i) => {
     const folded = alone.length > FOLD_ABOVE && alone.includes(i);
     const rank = i.paper ? PAPER : i.attention ? ATTENTION : i.stopped && !folded ? STOPPED : i.paused ? PAUSED : i.signalAt ? NEW : i.favourite >= 0 ? FAVOURITE : i.used ? USED : OTHER;
-    return { ...i, folded, rank };
+    return { ...i, folded, rank, mine: isMine(i) };
   }).sort((a, b) => {
     if (a.rank !== b.rank) return a.rank - b.rank;
     if (a.rank === NEW) return b.signalAt - a.signalAt || Number(isMine(b)) - Number(isMine(a));
@@ -55,6 +56,10 @@ export function rankItems(items: Item[]): Ranked[] {
     return markets.indexOf(a.row.market) - markets.indexOf(b.row.market) || (a.row.market === 'stocks' ? Number(x > y) - Number(x < y) : 0);
   });
 }
+
+// An order that rests: `kept` gives the places, the sections and the members of "Mine", and `now` the values. An instrument that
+// left the answer of the api keeps its place and its old values until the next order.
+export const keepOrder = (kept: Ranked[], now: Ranked[]): Ranked[] => kept.map((old) => ({ ...old, ...now.find((i) => i.row.symbol === old.row.symbol), rank: old.rank, folded: old.folded, mine: old.mine }));
 
 // `lone` is the number of positions whose market is not in the list.
 export const needCount = (list: Ranked[], lone = 0) => list.filter((i) => i.rank <= PAUSED).length + lone + Number(list.some((i) => i.folded));

@@ -243,7 +243,9 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .split-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 10px; }
 .split-title h2 { font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--text); } .split-title .category { flex: 0 1 180px; } .split-title .find { flex: 1 1 100px; min-width: 0; }
 .split-title select { height: 44px; } .split-title :is(.ghost, .switch) { min-height: 44px; } .split-title :is(label, .ghost) { white-space: nowrap; } .split-title .seg button { font-size: 13px; }
-.split-notice { margin: 0; font-weight: 600; } .split-notice:not(:empty) { margin-bottom: 8px; }
+/* "Update the order" comes and goes: it has two lines, takes the place of the number of bars, and adds no row to the head */
+.split-title .update { flex: none; width: 90px; min-height: 44px; padding: 4px 6px; font-size: 13px; line-height: 16px; } .split-title:has(.update) .bars-note { display: none; }
+.split-notice { margin: 0; font-weight: 600; } .split-notice:is(:not(:empty), .rests) { margin-bottom: 8px; } .split-notice.rests { min-height: 1lh; } /* an old text keeps its height while the order rests */
 .split-list h3 { margin: 12px 0 4px; font-size: 13px; color: var(--muted); } .split-list section:first-of-type h3 { margin-top: 0; } .split-list .needy { color: var(--warn); }
 .split-lines, .split-swing { list-style: none; margin: 0; padding: 0; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-card); } .split-swing { padding: 8px 12px; }
 .split-row { display: grid; grid-template-columns: 44px minmax(0, 1fr); } .split-row + .split-row { border-top: 1px solid var(--border); } .split-row:hover { background: var(--surface-2); color: var(--text); }
@@ -294,11 +296,12 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 }
 /* WebKit on Linux draws wider selects, so the narrowest head in one row hides the word "View". The category has a fixed width there, because two widths that grow together leave a part of a pixel that moves the view control. */
 @container page (min-width: 700px) and (max-width: 799px) { .view-select span { display: none; } .split-title { flex-wrap: nowrap; column-gap: 6px; } .split-title:has(> .ghost) > .category { flex: 0 0 164px; } }
+@container page (max-width: 899px) { .split-title:has(.update) label span { display: none; } } /* the words "Candles" and "View" give their room to the button */
 @container page (max-width: 1099px) { .split-title .seg, .bars-note { display: none; } } @container page (min-width: 1100px) { .view-select { display: none; } }
 @container page (min-width: 700px) { .rows a:has(.split-facts:empty) .split-name { grid-row: 1 / -1; align-self: center; } }
 @container page (max-width: 699px) {
   /* the controls stand in a second row, and the view control at its right side */
-  .split-title { gap: 4px 10px; } .split-title > :is(.category, .find) { flex: 1 1 0; } .wall { --tile: 156px; column-gap: 8px; } .big-tiles { --tile: 340px; } .small-tiles .fav { padding-left: 10px; /* moves the sign away from a long name, and the tap area stays */ } .split-title::after { content: ''; flex-basis: 100%; order: 1; } .split-title > label { order: 2; } .split-title .view-select { margin-left: auto; }
+  .split-title { gap: 4px 10px; } .split-title > :is(.category, .find) { flex: 1 1 0; } .wall { --tile: 156px; column-gap: 8px; } .big-tiles { --tile: 340px; } .small-tiles .fav { padding-left: 10px; /* moves the sign away from a long name, and the tap area stays */ } .split-title::after { content: ''; flex-basis: 100%; order: 1; } .split-title > :is(label, .update) { order: 2; } .split-title label + .update { margin-inline: -4px; } .split-title .view-select { margin-left: auto; }
   .rows { --chart: 40px; } .rows .split-row > a { grid-template: 'name price' auto 'chart chart' auto 'facts facts' auto / minmax(0, 1fr) auto; gap: 3px 12px; } .rows .fav { height: 44px; margin-top: -6px; }
   /* the time of an old price stands below it and beside the chart, which gives it the width, so that no line grows and no name wraps when it arrives */
   .rows .split-price { position: relative; align-self: start; min-width: 72px; } .rows .split-price .small { position: absolute; top: calc(100% + 4px); right: 0; } .rows a:has(.split-price .small) .split-chart { margin-right: 76px; }

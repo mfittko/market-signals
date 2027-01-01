@@ -23,7 +23,8 @@
 // the market filter on a phone, the colours of the results, the messages, the next step without a bot or agent, the search and the list.
 // Two more Desk checks open 64 instruments and count the requests of those near the screen, away from it and after a return. The
 // checks of the Desk "Split" open 64 instruments with prepared answers and read its sections, categories, texts, parts, prices, search and requests
-// in each of the four views, then the choice, the heights, the candles and the timeframe of the views, and the marks, facts and places of the tiles. The
+// in each of the four views, then the choice, the heights, the candles and the timeframe of the views, and the marks, facts and places of the tiles,
+// and at last the order that rests, its button, and the way back from an instrument. The
 // landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
 // check measures the page Bots and each tab of the Settings page, one follows the links to a tab, and one
@@ -3462,6 +3463,8 @@ const paper = (instrument) => ({ id: 1, instrument, side: 'long', unrealized: 5 
 const SPLIT_SIZES = [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], { width: 1024, height: 768 }, VIEWPORTS.desktop, { width: 1728, height: 1000 }];
 const REVIEW_SIZES = SPLIT_SIZES.filter(({ width }) => width !== 1024);
 const OANDA_OFF = 'OANDA is switched off. Switch it on in Settings, tab Providers'; // the text of the api, without the full stop of MiniCandles
+// an event stream that opens at once; the check sends its events through window.stream
+const replaceStream = (page) => page.addInitScript(() => { window.EventSource = class extends EventTarget { constructor() { super(); window.stream = this; setTimeout(() => this.onopen?.(), 0); } close() {} }; });
 const storeView = (page, view) => page.addInitScript((id) => localStorage.setItem('ms-desk-view', id), view);
 
 const isTiles = (view) => view.endsWith('tiles');
@@ -3526,7 +3529,7 @@ const LIST_CHECKS = {
     const counted = async () => /\d/.test((await page.locator('.split-views, .category').allTextContents()).join());
     const PARTS = { '/desk': 'Instruments', '/health': 'System status, bots', '/portfolio': 'Positions', '/positions': 'Positions', '/settings': 'Bots' };
     await page.clock.install();
-    await page.addInitScript(() => { window.EventSource = class extends EventTarget { constructor() { super(); window.stream = this; setTimeout(() => this.onopen?.(), 0); } close() {} }; });
+    await replaceStream(page);
     await openSplit(page, state);
     await says(CALM, 'five good reads');
     for (const [path, part] of Object.entries(PARTS)) {
@@ -3793,6 +3796,12 @@ const BARS = { slim: 0, rows: 72, 'small-tiles': 48, 'big-tiles': 96 }, TILES = 
 const viewName = (view) => (view.charAt(0).toUpperCase() + view.slice(1)).replace('-', ' ');
 const showView = async (page, view) => { if (await viewSelect(page).isVisible()) await viewSelect(page).selectOption(view); else await viewButton(page, viewName(view)).click(); };
 const useDesign = (page, design) => page.evaluate((name) => { if (name) document.documentElement.dataset.design = name; else delete document.documentElement.dataset.design; scrollTo(0, 0); }, design);
+// the free width beside the texts of the category and of the search in the head, without the arrow of the select; a wide page hides the select
+const headRoom = (page) => page.locator('.split-title').evaluate((head) => ['.category', '.find'].map((part) => head.querySelector(part)).filter((el) => el.checkVisibility()).map((el) => {
+  const style = getComputedStyle(el), ruler = document.createElement('canvas').getContext('2d');
+  ruler.font = style.font;
+  return Math.round(el.clientWidth - parseFloat(style.paddingLeft) - ruler.measureText((el.placeholder ?? el.selectedOptions[0].text).trim()).width - (el.placeholder ? parseFloat(style.paddingRight) : 20));
+}));
 // Gold with each fact that an instrument can have, and Silver with its own signal and a bot
 const fullState = () => {
   const signal = { lastSignal: 'sell', lastSignalAt: minutesAgo(180) };
@@ -3949,12 +3958,7 @@ Object.assign(PAGE_CHECKS, {
       for (const category of ['commodities', 'currencies', 'stocks']) {
         await page.locator('.category').selectOption(category);
         await page.getByRole('button', { name: '4 need you', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-        // the free width beside each text, without the arrow of the select
-        const free = await page.locator('.split-title').evaluate((head) => ['.category', '.find'].map((part) => {
-          const el = head.querySelector(part), style = getComputedStyle(el), ruler = document.createElement('canvas').getContext('2d');
-          ruler.font = style.font;
-          return Math.round(el.clientWidth - parseFloat(style.paddingLeft) - ruler.measureText((el.placeholder ?? el.selectedOptions[0].text).trim()).width - (el.placeholder ? parseFloat(style.paddingRight) : 20));
-        }));
+        const free = await headRoom(page);
         expect(free.every((px) => px >= 0) && (await page.locator('.split-title').boundingBox()).height < 100, `${design || 'standard'}, ${viewport.width} px, ${category}: beside the category and the hint ${free} px are free`);
       }
     }
@@ -4539,6 +4543,177 @@ for (const view of ['slim', ...TILES]) PAGE_CHECKS[`an answer of the search afte
   // the late tile stands in the line of the others, except in the one column of "Big tiles" on a phone
   for (const [{ late, first }, beside] of [[wide, true], [narrow, view === 'small-tiles']]) expect((late.y === first.y) === beside && late.height >= first.height + 20, `the late tile is ${JSON.stringify(late)}, the first one ${JSON.stringify(first)}`);
 };
+
+// The Desk "Split" with a clock that stands still. `arrives` gives an instrument an open paper position, which the page reads after
+// an event of the stream, and `waits` tells whether "Update the order" shows.
+const openCalm = async (page, { state = splitState(), ...options } = {}) => {
+  await page.clock.install();
+  await replaceStream(page);
+  await openSplit(page, state, options);
+  await seesText(page, CALM);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000)); // the last use of the list is long ago
+  const { positions } = state['/portfolio'].portfolio, button = page.getByRole('button', { name: 'Update the order', exact: true });
+  return {
+    button, waits: () => button.isVisible(),
+    arrives: async (symbol) => {
+      positions.push({ ...paper(symbol), id: positions.length + 1 });
+      await page.evaluate(() => window.stream.dispatchEvent(new MessageEvent('run', { data: '{}' })));
+      await page.clock.runFor(250);
+      await page.waitForFunction((n) => document.querySelector('.split-views small')?.textContent.startsWith(`${n} `), positions.length, { timeout: SETTLE_CAP_MS });
+    },
+  };
+};
+// the headings and the instruments with their places on the screen, and the first instrument below the menu
+const placesOf = (page) => page.evaluate(() => {
+  const edge = document.querySelector('.nav').getBoundingClientRect().bottom;
+  const items = [...document.querySelectorAll(':is(.split-row, .tile):has(> .fav)')].map((el) => { const { left, top, bottom } = el.getBoundingClientRect(); return { name: el.querySelector('strong').textContent, left, top, seen: (top + bottom) / 2 > Math.max(0, edge) }; });
+  return { heads: [...document.querySelectorAll('.split-list h3')].map((el) => el.textContent).join('|'), names: items.map((i) => i.name), items, first: items.find((i) => i.seen) };
+});
+// the instruments that stand at another place than before
+const movesOf = (items, after) => items.flatMap((i) => { const now = after.items.find((n) => n.name === i.name); return now && Math.hypot(now.left - i.left, now.top - i.top) <= 1 ? [] : `${i.name} from ${i.left}, ${i.top} to ${now?.left}, ${now?.top}`; });
+Object.assign(PAGE_CHECKS, {
+  'the order of the Desk "Split" rests in each view while the pointer is over the list, and "Update the order" applies the waiting one': async (page) => {
+    const state = splitState(), { button, waits, arrives } = await openCalm(page, { state }), need = page.getByRole('region', { name: 'Needs you', exact: true });
+    for (const [i, view] of Object.keys(BARS).entries()) {
+      // at the top of the page, where the text "Nothing needs you." goes away in the first view, and in the middle of it
+      await showView(page, view);
+      await page.evaluate((top) => scrollTo(0, top), i && 700);
+      await page.mouse.move(800, 500);
+      await priced(page);
+      await page.clock.runFor(4000);
+      const before = await placesOf(page), symbol = `ALP/S${50 - i}`, name = `S${50 - i}`;
+      state['/swing-trades'].trades = [{ instrument: 'SPX500/USD', entryTime: '2026-12-29T21:00:00Z', entryPrice: 100, price: 101 }]; // a section of its own
+      await arrives(symbol);
+      await page.clock.runFor(60_000);
+      await drained(page);
+      const rests = await placesOf(page), moves = movesOf(before.items, rests);
+      expect(await waits() && !moves.length && rests.names.join() === before.names.join() && rests.heads === before.heads, `${view}: the button shows: ${await waits()}, the headings change from ${before.heads} to ${rests.heads}, and these move: ${moves}`);
+      expect(await splitRow(page, name).getByText(paperText(view), { exact: true }).count() === 1, `${view}: the new position does not show at its instrument`);
+      await button.evaluate((el) => el.click()); // a click of the mouse would scroll to the head first
+      const after = await placesOf(page);
+      expect(!await waits() && after.names.indexOf(name) <= i && await need.getByText(name, { exact: true }).count() === 1 && after.heads.startsWith(`Needs you ${i + 1}|Swing trades|`), `${view}: after the button the order is ${after.heads} ${after.names}`);
+      const first = movesOf([before.first], after);
+      expect(i ? !first.length : await page.evaluate(() => scrollY === 0), `${view}: the first visible instrument moves: ${first}`);
+    }
+    // the pointer leaves the list, and the button stays for 3 seconds; then the order changes on its own
+    await page.evaluate(() => scrollTo(0, 0));
+    await page.mouse.move(800, 500);
+    await page.clock.runFor(4000);
+    await arrives('XPD/USD'); // a position without its instrument
+    await page.mouse.move(2, 500);
+    await page.clock.runFor(2900);
+    expect(await waits() && await need.getByText('XPD/USD').count() === 0, 'the order changes less than 3 seconds after the pointer left the list');
+    await page.clock.runFor(400);
+    expect(!await waits() && (await splitHeads(page))[0] === 'Needs you 5' && await need.getByText('XPD/USD').count() === 1, 'the order still waits without a use of the list');
+    await arrives('ALP/S21');
+    expect(!await waits(), 'an order waits without a use of the list');
+  },
+  'on a phone the order of the Desk "Split" rests during a touch and for 3 seconds after a touch, a scroll or a key, and a choice applies it at once': async (page) => {
+    const { waits, arrives } = await openCalm(page, { viewport: VIEWPORTS.phone });
+    const touch = (name, touches) => page.locator('.split-row').nth(40).evaluate((el, [type, count]) => el.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: Array(count).fill({}) })), [name, touches]);
+    const uses = { scroll: () => page.evaluate(() => scrollBy(0, 1500)), touch: async () => { await touch('touchstart', 1); await page.clock.runFor(60_000); await touch('touchend', 0); }, key: () => page.keyboard.press('Shift') };
+    for (const [i, [name, use]] of Object.entries(uses).entries()) {
+      await use();
+      await still(page); // the event of the scroll comes with the next frame
+      const before = await placesOf(page);
+      await arrives(`ALP/S${40 - i}`);
+      await page.clock.runFor(2500);
+      // the new position adds a line to its row, which is below the screen
+      const moves = movesOf(before.items.filter((i) => i.seen && i.top < VIEWPORTS.phone.height), await placesOf(page));
+      expect(await waits() && !moves.length, `${name}: the button shows: ${await waits()}, and these move: ${moves}`);
+      await page.clock.runFor(600);
+      const after = await placesOf(page), first = movesOf([before.first], after);
+      expect(!await waits() && after.heads.startsWith(`Needs you ${i + 1}|`) && !first.length, `${name}: 3 seconds later the order is ${after.heads}, and the first visible instrument moves: ${first}`);
+      await page.clock.runFor(4000); // the page scrolled to keep the place
+    }
+    await touch('touchstart', 1);
+    await arrives('ALP/S30');
+    expect(await waits(), 'the order changes during a touch');
+    await showView(page, 'slim');
+    expect(!await waits() && (await splitHeads(page))[0] === 'Needs you 4', 'a choice of the view does not apply the waiting order');
+    await arrives('XAU/USD');
+    await page.locator('.category').selectOption('commodities');
+    expect(!await waits() && (await splitNames(page))[0] === 'Gold, XAU/USD', 'a choice of the category does not apply the waiting order');
+    await page.locator('.category').selectOption('crypto');
+    await mineBox(page).check();
+    await arrives('BTC/USD');
+    expect(!await waits() && (await splitNames(page)).join() === 'Bitcoin, BTC/USD', 'an empty list waits with its first instrument');
+  },
+  'the focus stays on an instrument of the Desk "Split" that moves to another section, and it leaves the button that goes away': async (page) => {
+    const { button, waits } = await openCalm(page), star = splitRow(page, 'S30').locator('.fav');
+    await star.press('Enter');
+    expect(await waits() && await star.getAttribute('aria-pressed') === 'true', 'a favourite moves at once');
+    await page.clock.runFor(3300);
+    expect(!await waits() && (await splitHeads(page))[0] === 'Your instruments 1' && await focused(star), 'the favourite does not move, or it loses the focus');
+    await star.press('Enter');
+    await button.press('Enter');
+    expect(!await waits() && await focused(mineBox(page)), 'the button loses the focus');
+  },
+  'the way back from the page of an instrument leads to the same category, "Mine" and place of the Desk "Split", and a reload shows all instruments': async (page) => {
+    const title = page.locator('.split-title h2'), stocks = SPLIT_ROWS.slice(-40);
+    for (const viewport of [VIEWPORTS.desktop, VIEWPORTS.phone]) for (const back of [() => page.goBack(), () => page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Desk', exact: true }).click()]) {
+      await openSplit(page, splitState(), { viewport, favs: stocks.map((r) => r.symbol) });
+      await seesText(page, CALM);
+      await page.locator('.split-views [value=stocks]').evaluate((el) => el.click());
+      await mineBox(page).check();
+      await page.evaluate(() => scrollTo(0, 1200));
+      await still(page);
+      const before = await placesOf(page);
+      await page.locator('.split-row > a').nth(before.names.indexOf(before.first.name) + 2).click();
+      await page.waitForURL(/\/instruments\/alp-s/, { timeout: SETTLE_CAP_MS });
+      await page.locator('.split-desk').waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+      await back();
+      await seesText(page, CALM);
+      await still(page, 500); // the browser can also scroll after a step back
+      const after = await placesOf(page), when = `${viewport.width} px, ${back}`, moves = movesOf(before.items, after);
+      expect(await title.textContent() === 'US stocks, only mine' && await mineBox(page).isChecked() && after.names.length === 40, `${when}: the title is ${await title.textContent()}`);
+      expect(!moves.length, `${when}: these move: ${moves}`);
+      await page.reload({ waitUntil: 'load' });
+      await seesText(page, CALM);
+      expect(await title.textContent() === 'All instruments' && !await mineBox(page).isChecked() && (await splitNames(page)).length === 64, `${when}: after a reload the title is ${await title.textContent()}`);
+      await page.unrouteAll();
+    }
+  },
+  'the head of the Desk "Split" has room for "Update the order" beside the counter in each design, and the button moves no view control': async (page) => {
+    const { waits, arrives, button } = await openCalm(page, { favs: ['XAU/USD'] });
+    for (const n of [0, 1, 2, 3]) await arrives(`ALP/S${20 + n}`);
+    await page.clock.resume(); // the layout check waits for frames
+    await page.locator('.split-views [value=commodities]').evaluate((el) => el.click());
+    const control = async () => { const view = (await viewSelect(page).isVisible()) ? viewSelect(page) : viewButton(page, 'Slim'), [{ x, y }, head] = [await view.boundingBox(), await page.locator('.split-title').boundingBox()]; return `${Math.round(x)}, ${Math.round(y - head.y)}`; };
+    for (const [width, height] of [[390, 844], [700, 900], [799, 900], [800, 900], [844, 340], [900, 900], [1100, 900], [1179, 900], [1180, 900], [1440, 900]]) for (const design of ['', ...LOOKS.design]) for (const view of ['rows', 'slim']) {
+      const when = `${design || 'standard'}, ${view} at ${width} px`;
+      await page.setViewportSize({ width, height });
+      await useDesign(page, design);
+      await showView(page, view);
+      const place = await control();
+      // a touch without an end holds the order, and the star of an instrument changes it
+      await page.locator('.split-title').dispatchEvent('touchstart');
+      await splitRow(page, 'WTI Crude').locator('.fav').click();
+      await button.waitFor({ timeout: SETTLE_CAP_MS });
+      const faults = await page.evaluate(layoutFaults), box = await button.boundingBox(), head = await page.locator('.split-title').boundingBox();
+      const free = await headRoom(page), now = await control();
+      expect(box.height === 44 && head.height < (width < 700 ? 100 : 50) && now === place && free.every((px) => px >= 0) && !faults.length, `${when}: the button is ${box.height} px high, the head ${head.height} px, beside the category and the hint ${free} px are free, the view control moves from ${place} to ${now}, ${faults}`);
+      await button.click();
+      expect(!await waits(), `${when}: the button does not apply the order`);
+    }
+  },
+  'no view of the Desk "Split" cuts a name or a price or scrolls sideways at 1024 by 768, and beside the open copilot': async (page) => {
+    await openSplit(page, fullState());
+    await seesText(page, 'Bot paused · M15');
+    const wide = SPLIT_SIZES.slice(2);
+    for (const open of [false, true]) {
+      if (open) await openCopilot(page);
+      for (const viewport of open ? wide : wide.slice(0, 1)) for (const design of ['', ...LOOKS.design]) for (const view of Object.keys(BARS)) {
+        await page.setViewportSize(viewport);
+        await useDesign(page, design);
+        await showView(page, view);
+        await priced(page);
+        const faults = [...await page.evaluate(rowFaults), ...await page.evaluate(layoutFaults)];
+        expect(!faults.length, `${design || 'standard'}, ${view} at ${viewport.width} px, copilot ${open}: ${faults.join('; ')}`);
+      }
+    }
+  },
+});
 
 // Failed reads. While `state.fails`, each read of the path answers an error; otherwise the routes set before answer it.
 const READ_ERROR = 'the page read failed';
