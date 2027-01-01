@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, money, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
+import { api, money, readHealth, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
 import { priceStopped, systemStatus } from '@/lib/health-text';
 import { mergeMatches, useInstrumentSearch } from '@/lib/instrument-search';
@@ -147,7 +147,7 @@ export default function Desk() {
   useEffect(() => { if (healthFailed.current) setHealthRetry((n) => n + 1); }, [tick]);
   useEffect(() => {
     let dead = false;
-    api<Health>('/health').then((h) => {
+    readHealth().then((h) => {
       if (dead) return;
       healthFailed.current = false;
       setHealth(h); setMode(h.mode); setKnownFaults(h.degraded); setPausedPairs((h.bots ?? []).filter((b) => b.pause).map((b) => b.combo));
