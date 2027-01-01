@@ -34,6 +34,7 @@ export function shortName({ symbol, name }: Named) {
 export type Item = { row: DeskRow; paper: boolean; attention: boolean; stopped: boolean; paused: boolean; signalAt: number; favourite: number; used: boolean };
 export type Ranked = Item & { rank: number; folded: boolean };
 export const PAPER = 0, ATTENTION = 1;
+export const AGENT_NEEDS_YOU = 'Agent position needs attention: open it';
 const STOPPED = 2, PAUSED = 3, NEW = 4, FAVOURITE = 5, USED = 6, OTHER = 7, FOLD_ABOVE = 3;
 export const isMine = (i: Item) => i.used || i.favourite >= 0;
 
@@ -77,6 +78,16 @@ export function findItems(list: Ranked[], text: string) {
   const score = ({ row }: Item) => { const { lead, ticker } = shortName(row); return [lead, ticker].findLastIndex((s) => s.toLowerCase().startsWith(text)); };
   return list.filter(({ row: r }) => text.split(/\s+/).every((word) => `${withoutShareKind(r.name)} ${r.symbol} ${labelOf(r.market)} ${groupOf(r) ?? ''}`.toLowerCase().includes(word)))
     .sort((a, b) => score(b) - score(a));
+}
+
+// What a small tile shows: each state of "Needs you" that is true, or else the first of new signal, bot and older signal.
+// `texts` has the words of each other fact that the instrument has, and `hidden` those that the tile leaves to its title.
+const NEEDS = ['paper', 'attention', 'stopped', 'paused'] as const;
+export type Mark = (typeof NEEDS)[number] | 'signal' | 'bot';
+export function marksOf(i: Item, texts: Partial<Record<'signal' | 'bot' | 'agents' | 'trades', string>>) {
+  const needs: Mark[] = NEEDS.filter((f) => i[f]), first = i.signalAt ? 'signal' : (['bot', 'signal'] as const).find((f) => texts[f]);
+  const marks = needs.length || !first ? needs : [first];
+  return { marks, hidden: Object.entries(texts).filter(([f, text]) => text && !marks.includes(f as Mark)).map(([, text]) => text) };
 }
 
 // The text above the list. A read is undefined before its first answer and false after a failure.

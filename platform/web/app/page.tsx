@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, money, readHealth, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
+import { AGENT_NEEDS_YOU } from '@/lib/desk-order';
 import { priceStopped, systemStatus } from '@/lib/health-text';
 import { mergeMatches, useInstrumentSearch, withoutShareKind } from '@/lib/instrument-search';
 import { useLive, useNow } from '@/lib/live';
@@ -139,7 +140,8 @@ export default function Desk() {
   // The paused pairs of the last successful read. A failed read keeps them, so no tile moves and no link loses its timeframe.
   const [pausedPairs, setPausedPairs] = useState<string[]>([]);
   const [knownFaults, setKnownFaults] = useState<Health['degraded']>([]); // of the same read, for the Desk of DeskSplit
-  const pausedGran = (symbol: string) => pausedPairs.find((p) => p.startsWith(`${symbol}|`))?.split('|')[1];
+  const pausedGrans = (symbol: string) => pausedPairs.filter((p) => p.startsWith(`${symbol}|`)).map((p) => p.split('|')[1]);
+  const pausedGran = (symbol: string): string | undefined => pausedGrans(symbol)[0]; // the one that a link opens
   // A run event changes no health, so a tick reads it again only after a failed read.
   const healthFailed = useRef(false);
   const [healthRetry, setHealthRetry] = useState(0);
@@ -201,8 +203,9 @@ export default function Desk() {
       onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleFav(r.symbol, e.detail === 0); }}>{fav ? '★' : '☆'}</button>;
   };
   const stopped = (r: DeskRow) => priceStopped(r, health?.degraded) && <span className="pill warn">Price data stopped</span>;
-  const warnings = (r: DeskRow, look: string) => agentPositions.filter((p) => p.instrument === r.symbol && p.needsAttention).map((p) => (
-    <Link key={p.id} href={`/positions/${p.id}`} className={`${look} small`} title={`${r.name} ${p.granularity}`}>Agent position needs attention: open it</Link>
+  // with a short text, the title also has the whole sentence
+  const warnings = (r: DeskRow, look: string, short?: string) => agentPositions.filter((p) => p.instrument === r.symbol && p.needsAttention).map((p) => (
+    <Link key={p.id} href={`/positions/${p.id}`} className={`${look} small`} title={`${short ? `${AGENT_NEEDS_YOU}, ` : ''}${r.name} ${p.granularity}`}>{short ?? AGENT_NEEDS_YOU}</Link>
   ));
 
   const line = (r: DeskRow) => {
@@ -275,7 +278,7 @@ export default function Desk() {
   const modeChip = (mode || health !== undefined) && <ModeChip mode={mode} />;
   const realized = rows && closed.trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={closed.realized >= 0 ? 'good-t' : 'bad-t'}>{money(closed.realized)}</span><span className="won"> · {closed.wins} of {closed.trades} trades won</span></Link>;
   // the search is no typed text of the page, so its input event stays away from the copilot
-  const finder = rows && <input ref={box} type="text" className="find" placeholder="Find an instrument" aria-label="Find an instrument" autoComplete="off" autoCorrect="off" value={text}
+  const finder = (hint = 'Find an instrument') => rows && <input ref={box} type="text" className="find" placeholder={hint} aria-label="Find an instrument" autoComplete="off" autoCorrect="off" value={text}
     onInput={(e) => e.stopPropagation()} onChange={(e) => search.type(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') search.type(''); else if (e.key === 'Enter') search.enter(); }} />;
   const statusText = status && (status.ok ? <Link href="/runs" className="good-t"><span className="dot" aria-hidden="true" />{status.lines[0]}</Link>
     : <div className="msg err"><div>{status.lines.map((line) => <div key={line}>{line}</div>)}</div>{health?.oandaOff && <Link href="/settings#providers">Open Settings</Link>}<Link href="/runs">Open Runs</Link></div>);
@@ -295,8 +298,8 @@ export default function Desk() {
   if (split) {
     const reads: [string, boolean | undefined][] = [['instruments', error === undefined ? error : !error], ['system status', health === null ? false : health && true],
       ['positions', paperOk], ['positions', agentsOk], ['bots', botsOk]];
-    return <DeskSplit {...{ rows, favs, bots, isActive, pausedGran, faults: knownFaults, agentPositions, paperPositions, now, lost, reads, load, save, gran, candles, href, star, warnings, finder, foundLine, loading, errors, swingLines, noRows, modeChip, realized, readAt }}
-      healthy={!!status?.ok} statusText={(lost || !error) && statusText} equity={book?.portfolio.equity} search={search} />;
+    return <DeskSplit {...{ rows, favs, bots, isActive, pausedGrans, faults: knownFaults, agentPositions, paperPositions, now, lost, reads, load, save, gran, candles, href, star, warnings, finder, foundLine, loading, errors, swingLines, noRows, modeChip, realized, readAt }}
+      healthy={!!status?.ok} healthRead={!!health} statusText={(lost || !error) && statusText} equity={book?.portfolio.equity} search={search} />;
   }
 
   return (
@@ -304,7 +307,7 @@ export default function Desk() {
       <div className="top"><div className="left"><h1>Desk</h1>{modeChip}
         {realized}</div>
         <div className="left finder">
-          {finder}
+          {finder()}
           <div className="left controls">{controls}</div></div>
         {(lost || !error) && <div className="system" role="status">{statusText}</div>}
       </div>

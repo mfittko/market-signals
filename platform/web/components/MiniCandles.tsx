@@ -16,12 +16,31 @@ const cache = new Map<string, { at: number; cs: C[] }>();
 const refused = new Map<string, { at: number; error: ApiError }>();
 const FRESH = REFRESH - 1000;
 const fresh = (at: number) => Date.now() - at < FRESH;
+// The newest running read per slug|gran. No chart cancels it, so it fills the store also after its chart is gone.
+const running = new Map<string, { at: number; read: Promise<void> }>();
+
+function startRead(key: string, slug: string, gran: string) {
+  // `at` is the request start: a slower response from an older request (an unmounted effect or another card)
+  // never overwrites candles from a request that started later.
+  const at = Date.now();
+  const read = api<{ candles: C[] }>(`/instruments/${slug}/live?granularity=${gran}&tile=1`).then((r) => {
+    if ((cache.get(key)?.at ?? -1) <= at) cache.set(key, { at, cs: r.candles.slice(-KEPT) });
+    refused.delete(key);
+  }).catch((error: ApiError) => {
+    // as above, a late answer never replaces a newer one
+    if (error.code !== 'candles_loading' && (refused.get(key)?.at ?? -1) <= at) refused.set(key, { at, error });
+    throw error;
+  }).finally(() => { if (running.get(key)?.read === read) running.delete(key); });
+  running.set(key, { at, read });
+  return read;
+}
 
 // The last `bars` candles of one instrument at one resolution, refreshed every 30 s while the card is near the screen and the tab is visible.
 // `price` is the card's latest tick; it moves the forming (last) candle between refreshes.
 // `tile=1` lets the api read the provider for an unwatched market once per bar, at least every 5 minutes, and for four cards at a time.
+// With `join`, a chart waits for a read that started less than 29 s ago, and without it a card that returns asks anew.
 // shortcut: one /live call per near card, and the others ask nothing; add a batch endpoint if many are near at once.
-export function MiniCandles({ slug, gran, near, height: H = 44, bars = 48, price = null }: { slug: string; gran: string; near: boolean; height?: number; bars?: number; price?: Price | null }) {
+export function MiniCandles({ slug, gran, near, height: H = 44, bars = 48, price = null, join = false }: { slug: string; gran: string; near: boolean; height?: number; bars?: number; price?: Price | null; join?: boolean }) {
   const key = `${slug}|${gran}`;
   const [raw, setCs] = useState<C[] | null>(() => cache.get(key)?.cs ?? null);
   const range = useRef<PollRange | null>(null);
@@ -47,20 +66,14 @@ export function MiniCandles({ slug, gran, near, height: H = 44, bars = 48, price
         soon = setTimeout(start, no.at + FRESH - Date.now());
         return;
       }
-      const started = Date.now();
+      const open = join ? running.get(key) : undefined;
       try {
-        const r = await api<{ candles: C[] }>(`/instruments/${slug}/live?granularity=${gran}&tile=1`);
-        // `at` is the request start: a slower response from an older request (an unmounted effect or another card)
-        // never overwrites candles from a request that started later.
-        if ((cache.get(key)?.at ?? -1) <= started) cache.set(key, { at: started, cs: r.candles.slice(-KEPT) });
-        refused.delete(key);
+        await (open && fresh(open.at) ? open.read : startRead(key, slug, gran));
         if (!dead) { setCs(cache.get(key)!.cs); setOff(null); }
       } catch (e) {
-        const error = e as ApiError, loading = error.code === 'candles_loading';
-        // also for a card that left; as above, a late answer never replaces a newer one
-        if (!loading && (refused.get(key)?.at ?? -1) <= started) refused.set(key, { at: started, error });
+        const error = e as ApiError;
         if (dead) return;
-        if (loading) { clearTimeout(soon); soon = setTimeout(again, LOADING_RETRY_MS); return; } // the tile stays as it is
+        if (error.code === 'candles_loading') { clearTimeout(soon); soon = setTimeout(again, LOADING_RETRY_MS); return; } // the tile stays as it is
         refuse(error);
       }
     };
@@ -70,7 +83,7 @@ export function MiniCandles({ slug, gran, near, height: H = 44, bars = 48, price
     const start = () => { clearInterval(t); t = setInterval(pull, REFRESH); void pull(); };
     start();
     return () => { dead = true; clearInterval(t); clearTimeout(soon); };
-  }, [key, slug, gran, near, missing]);
+  }, [key, slug, gran, near, missing, join]);
 
   // only a fund or a stock misses a resolution of the Desk
   if (missing === key) return <div className="small muted" style={{ minHeight: H }}>This instrument has no {gran} candles. M1 to M30 work.</div>;
