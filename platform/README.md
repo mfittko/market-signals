@@ -444,7 +444,7 @@ instrument in each of them, and the classes `.slim` and `.rows` in `web/app/glob
 
 | View | Shows | Height of a line |
 |---|---|---|
-| Slim | No candles. As many columns of at least 520 px as fit, two at 1440 px. | 28 px, and at least 44 px below 900 px of page width |
+| Slim | No candles. As many columns of at least 520 px as fit, two at 1440 px. During a search the columns fill line by line, so that a late match moves no instrument. | 28 px, and at least 44 px below 900 px of page width |
 | Rows | 72 candles between the facts and the price, or below the name under 700 px of page width | At least 66 px. From 700 px of page width on a screen of at most 500 px of height, at least 48 px. |
 
 - "Rows" shows first. The browser keeps the view as `ms-desk-view`, apart from `ms-desk-size` of "Standard". An unknown value

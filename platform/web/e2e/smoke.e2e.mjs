@@ -4201,6 +4201,28 @@ for (const view of ['rows', 'slim']) PAGE_CHECKS[`the view "${view}" of the Desk
   await page.waitForURL(`${BASE}/instruments/gbp-usd${view === 'rows' ? '?granularity=M5' : ''}`, { timeout: SETTLE_CAP_MS });
 };
 
+PAGE_CHECKS['an answer of the search after 1 second moves no instrument in the two columns of the view "slim" of the Desk "Split"'] = async (page) => {
+  await page.clock.install();
+  await storeView(page, 'slim');
+  await openSplit(page, splitState());
+  await seesText(page, CALM);
+  const held = await holdFirst(page, /\/api\/v1\/search\?/);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  await searchBox(page).fill('crude');
+  await page.clock.runFor(200);
+  const route = await held();
+  await page.clock.runFor(300);
+  const places = () => page.locator('.split-row').evaluateAll((els) => els.map((el) => { const { x, y } = el.getBoundingClientRect(); return { name: el.querySelector('strong').textContent, x, y }; }));
+  await seesText(page.locator('.found'), '2 matches');
+  const before = await places(), [brent, wti] = before;
+  expect(before.map((p) => p.name).join() === 'Brent Crude,WTI Crude' && brent.y === wti.y && brent.x < wti.x, `without an answer the list shows ${JSON.stringify(before)}`);
+  await page.clock.runFor(700);
+  await route.fulfill(symbolsOf('WTICO/USD', 'BCO/USD', 'ALP/USO'));
+  await seesText(page.locator('.found'), '3 matches');
+  const after = await places();
+  expect(after.length === 3 && after[2].name === 'USO' && JSON.stringify(after.slice(0, 2)) === JSON.stringify(before), `the answer changes ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
+};
+
 // Failed reads. While `state.fails`, each read of the path answers an error; otherwise the routes set before answer it.
 const READ_ERROR = 'the page read failed';
 const FIRST_READ = '2026-12-22T12:05:00Z';

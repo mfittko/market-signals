@@ -96,7 +96,7 @@ export function DeskSplit(d: Props) {
   };
   // the role stays in the markup, because WebKit hides a list without bullets from VoiceOver
   // the key starts each row anew in another view, so a row that was near the screen only in "Slim" asks for no candles in "Rows"
-  const lines = (content: ReactNode) => <ul key={display.id} className={`split-lines ${display.id}`} role="list">{content}</ul>;
+  const lines = (content: ReactNode) => <ul key={display.id} className={`split-lines ${display.id}${query ? ' by-line' : ''}`} role="list">{content}</ul>;
   const folded = list.filter((i) => i.folded).length;
   const needs = (items: Ranked[]) => lines(<>
     {items.filter((i) => i.rank === PAPER).map(item)}
