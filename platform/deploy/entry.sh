@@ -1,5 +1,5 @@
 #!/bin/sh
-# Starts one process of a copy. The api, the worker and the console share one loopback address, as in a pod.
+# Starts one process of a copy. The api, the worker, the console and the heartbeat share one loopback address, as in a pod.
 set -eu
 db=/app/platform/.dev/ms.db
 data=/app/platform/.dev/data # the target of the link /app/data; a new volume does not hold it
@@ -72,6 +72,7 @@ case "${1:-}" in
       backup & wait $!
       sleep 86400 & wait $!
     done ;;
+  heartbeat) exec node /app/platform/deploy/heartbeat.mjs ;;
   restore) restore "${2:?usage: entry.sh restore <backup folder>}" ;;
   # works beside a running api and without one. Never the argument of a pod, because its log would then hold the code.
   recovery-code)
@@ -81,5 +82,5 @@ case "${1:-}" in
       die "there is no database at $db; start this version once, then create the recovery code again"
     use_db
     exec /app/bin/api -db "$db" -recovery-code "$name" ;;
-  *) echo "usage: entry.sh api|worker|console|backup|restore <backup folder>|recovery-code <login name>" >&2; exit 2 ;;
+  *) echo "usage: entry.sh api|worker|console|backup|heartbeat|restore <backup folder>|recovery-code <login name>" >&2; exit 2 ;;
 esac
