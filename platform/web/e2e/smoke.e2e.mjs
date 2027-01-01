@@ -3002,7 +3002,7 @@ const NO_CANDLES = (gran) => `This instrument has no ${gran} candles. M1 to M30 
 
 Object.assign(PAGE_CHECKS, {
   'of 64 instruments on the Desk only those at most 200 px away from the screen ask, and the page does not jump while they load': async (page) => {
-    for (const viewport of [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], VIEWPORTS.desktop, { width: 1728, height: 1000 }]) for (const size of ['M', 'List']) {
+    for (const viewport of REVIEW_SIZES) for (const size of ['M', 'List']) {
       const when = `${size} at ${viewport.width} by ${viewport.height}`;
       const asked = await openMany(page, { size, viewport }), quiet = asked.length;
       const found = await page.locator('.tile, .lines li').evaluateAll((els) => els.map((el) => `${el.querySelector('h3, .line > strong').textContent} ${el.querySelector('a').pathname} ${el.querySelector('button').dataset.fav}`));
@@ -3334,7 +3334,7 @@ Object.assign(PAGE_CHECKS, {
       }
     }
     // SMOKE/TEST is still open with recent candles, and now its prices are off
-    await page.route(/\/api\/v1\/instruments\/smoke-test\/price$/, (route) => route.fulfill({ status: 503, json: { error: 'OANDA is switched off', code: 'prices_off' } }));
+    await page.route(/\/api\/v1\/instruments\/smoke-test\/price$/, (route) => route.fulfill({ status: 503, json: { error: OANDA_OFF, code: 'prices_off' } }));
     await page.locator('.chart-aside').getByText(/^last candle /).waitFor({ timeout: SETTLE_CAP_MS });
   },
 });
@@ -3389,6 +3389,7 @@ const CALM = 'Nothing needs you.', CHECKING = 'Checking positions, faults and bo
 const paper = (instrument) => ({ id: 1, instrument, side: 'long', unrealized: 5 });
 const SPLIT_SIZES = [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], { width: 1024, height: 768 }, VIEWPORTS.desktop, { width: 1728, height: 1000 }];
 const REVIEW_SIZES = SPLIT_SIZES.filter(({ width }) => width !== 1024);
+const OANDA_OFF = 'OANDA is switched off. Switch it on in Settings, tab Providers'; // the text of the api, without the full stop of MiniCandles
 const storeView = (page, view) => page.addInitScript((id) => localStorage.setItem('ms-desk-view', id), view);
 
 // what both views of the list show; each check runs once in each view
@@ -3817,7 +3818,8 @@ Object.assign(PAGE_CHECKS, {
     const state = splitState();
     state['/health'].bots = [{ combo: 'BTC/USD|M30', pause: { id: 1, reason: 'loss' } }];
     await page.addInitScript(() => { if (!localStorage.getItem('ms-desk-gran')) localStorage.setItem('ms-desk-gran', 'M15'); });
-    const asked = await openSplit(page, state, { price: () => ({ json: { mid, prevMid: mid, time: new Date().toISOString() } }) });
+    const refusals = { 'alp-qqq': { status: 400, json: { error: 'no_timeframe', code: 'no_timeframe' } }, 'xag-usd': { status: 503, json: { error: OANDA_OFF, code: 'prices_off' } } };
+    const asked = await openSplit(page, state, { favs: ['XAU/USD', 'ALP/QQQ', 'XAG/USD'], live: (slug) => refusals[slug] ?? {}, price: () => ({ json: { mid, prevMid: mid, time: new Date().toISOString() } }) });
     const gold = splitRow(page, 'Gold'), bitcoin = splitRow(page, 'Bitcoin'), chart = gold.getByRole('img'), paths = async () => (await Promise.all([gold, bitcoin].map((row) => row.locator('a').first().getAttribute('href')))).join(' ');
     await seesText(page, 'Bot paused · M30');
     for (const gran of ['M15', 'M1']) {
@@ -3847,18 +3849,29 @@ Object.assign(PAGE_CHECKS, {
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000)); // far enough ahead that this moment is not over before the pause
     await page.clock.fastForward(30_000); // now each candle is new
     await drained(page);
-    const before = asked.live.length;
+    const slimAndBack = async () => {
+      await viewButton(page, 'Slim').click();
+      expect(await paths() === '/instruments/xau-usd /instruments/btc-usd?granularity=M30' && await chart.count() === 0, `in "Slim" the addresses are ${await paths()}`);
+      await viewButton(page, 'Rows').click();
+      await chart.waitFor({ timeout: SETTLE_CAP_MS });
+      await seesText(splitRow(page, 'QQQ'), NO_CANDLES('M5'));
+      await seesText(splitRow(page, 'Silver'), `${OANDA_OFF}.`);
+      await drained(page);
+    };
+    // a row without the timeframe asks only when it starts anew, and its refusal is older than 29 seconds
+    let before = asked.live.length;
+    await slimAndBack();
+    expect(asked.live.slice(before).join() === 'alp-qqq', `after an old refusal, a change of the view asks for ${asked.live.slice(before)}`);
+    before = asked.live.length;
     await page.clock.fastForward(20_000);
-    await viewButton(page, 'Slim').click();
-    expect(await paths() === '/instruments/xau-usd /instruments/btc-usd?granularity=M30' && await chart.count() === 0, `in "Slim" the addresses are ${await paths()}`);
-    await viewButton(page, 'Rows').click();
-    await chart.waitFor({ timeout: SETTLE_CAP_MS });
-    await drained(page);
-    expect(asked.live.length === before, `a change of the view asks ${asked.live.length - before} times for candles`);
+    await slimAndBack();
+    expect(asked.live.length === before, `a change of the view asks for ${asked.live.slice(before)}`);
+    delete refusals['xag-usd'];
     await page.clock.fastForward(30_000);
     await drained(page);
     const again = asked.live.slice(before);
-    expect(again.length > 5 && new Set(again).size === again.length, `after 30 seconds ${again} ask`);
+    expect(again.length > 5 && new Set(again).size === again.length && again.includes('xag-usd'), `after 30 seconds ${again} ask`);
+    await splitRow(page, 'Silver').getByRole('img').waitFor({ timeout: SETTLE_CAP_MS });
 
     await searchBox(page).fill('gold');
     await searchBox(page).press('Enter');
@@ -3866,15 +3879,16 @@ Object.assign(PAGE_CHECKS, {
   },
   'a row of the Desk "Split" says inside the line why it has no candles, and a closed fund keeps its last ones': async (page) => {
     const refusal = (status, code, error = code) => ({ status, json: { error, code } });
-    const answers = { 'alp-qqq': refusal(400, 'no_timeframe'), 'xau-usd': refusal(503, 'prices_off', 'OANDA is switched off'), 'xag-usd': refusal(502, 'down') };
+    const answers = { 'alp-qqq': refusal(400, 'no_timeframe'), 'xau-usd': refusal(503, 'prices_off', OANDA_OFF), 'xag-usd': refusal(502, 'down') };
+    await page.addInitScript(() => localStorage.setItem('ms-desk-gran', 'H1')); // the timeframe that a fund does not have
     await openSplit(page, splitState(), { favs: ['ALP/QQQ', 'XAU/USD', 'XAG/USD', 'ALP/SPY'], live: (slug) => answers[slug] ?? {}, price: (slug) => (slug === 'alp-spy' ? refusal(409, 'market_closed') : {}) });
-    for (const viewport of REVIEW_SIZES.slice(0, 3)) {
+    for (const viewport of [...REVIEW_SIZES.slice(0, 3), { width: 740, height: 340 }]) {
       await page.setViewportSize(viewport);
-      for (const [name, text] of [['QQQ', NO_CANDLES('M5')], ['Gold', 'OANDA is switched off.'], ['Silver', 'M5 candles could not be loaded'], ['SPY', 'Market closed']]) {
+      for (const [name, text] of [['QQQ', NO_CANDLES('H1')], ['Gold', `${OANDA_OFF}.`], ['Silver', 'H1 candles could not be loaded'], ['SPY', 'Market closed']]) {
         const row = splitRow(page, name);
         await row.scrollIntoViewIfNeeded();
         await seesText(row, text);
-        if (name === 'SPY') await row.getByRole('img', { name: /^M5 candles, last 72: / }).waitFor({ timeout: SETTLE_CAP_MS });
+        if (name === 'SPY') await row.getByRole('img', { name: /^H1 candles, last 72: / }).waitFor({ timeout: SETTLE_CAP_MS });
         const inside = await row.getByText(text, { exact: true }).evaluate((el) => {
           const range = document.createRange(), line = (el.closest('.split-chart') ?? el).getBoundingClientRect();
           range.selectNodeContents(el);

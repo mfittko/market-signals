@@ -12,6 +12,9 @@ const REFRESH = 30000;
 // Client cache per slug|gran for the page session: switching resolution back or returning to the Desk draws at once,
 // and a fresh entry skips the request. A full reload clears it.
 const cache = new Map<string, { at: number; cs: C[] }>();
+// The last refusal per slug|gran, so a card that mounts anew within 29 s shows it and asks nothing.
+const refused = new Map<string, { at: number; error: ApiError }>();
+const fresh = (at: number) => Date.now() - at < REFRESH - 1000;
 
 // The last `bars` candles of one instrument at one resolution, refreshed every 30 s while the card is near the screen and the tab is visible.
 // `price` is the card's latest tick; it moves the forming (last) candle between refreshes.
@@ -28,24 +31,30 @@ export function MiniCandles({ slug, gran, near, height: H = 44, bars = 48, price
     setCs(cache.get(key)?.cs ?? null); // also what arrived after the card left
     if (!near || missing === key) return;
     let dead = false, soon: ReturnType<typeof setTimeout> | undefined;
+    const refuse = ({ code, message }: ApiError) => {
+      if (code === 'no_timeframe') { setMissing(key); return; } // this ends the effect
+      setOff(code === 'prices_off' ? message : null);
+      setCs(cache.get(key)?.cs ?? []); // a failed request shows whatever is cached, which another request may have filled
+    };
     const pull = async () => {
       if (document.visibilityState !== 'visible') return;
-      const hit = cache.get(key);
-      if (hit && Date.now() - hit.at < REFRESH - 1000) { setCs(hit.cs); setOff(null); return; } // another request brought it moments ago
+      const hit = cache.get(key), no = refused.get(key);
+      if (hit && fresh(hit.at)) { setCs(hit.cs); setOff(null); return; } // another request brought it moments ago
+      if (no && fresh(no.at)) { refuse(no.error); return; }
       const started = Date.now();
       try {
         const r = await api<{ candles: C[] }>(`/instruments/${slug}/live?granularity=${gran}&tile=1`);
         // `at` is the request start: a slower response from an older request (an unmounted effect or another card)
         // never overwrites candles from a request that started later.
         if ((cache.get(key)?.at ?? -1) <= started) cache.set(key, { at: started, cs: r.candles.slice(-KEPT) });
+        refused.delete(key);
         if (!dead) { setCs(cache.get(key)!.cs); setOff(null); }
       } catch (e) {
         if (dead) return;
-        const { code } = e as ApiError;
-        if (code === 'candles_loading') { clearTimeout(soon); soon = setTimeout(again, LOADING_RETRY_MS); return; } // the tile stays as it is
-        if (code === 'no_timeframe') { setMissing(key); return; } // this ends the effect
-        setOff(code === 'prices_off' ? (e as ApiError).message : null);
-        setCs(cache.get(key)?.cs ?? []); // a failed request shows whatever is cached, which another request may have filled
+        const error = e as ApiError;
+        if (error.code === 'candles_loading') { clearTimeout(soon); soon = setTimeout(again, LOADING_RETRY_MS); return; } // the tile stays as it is
+        refused.set(key, { at: started, error });
+        refuse(error);
       }
     };
     // a hidden tab keeps the retry, so a returning tab does not wait for the interval

@@ -443,16 +443,17 @@ instrument in each of them, and the classes `.slim` and `.rows` in `web/app/glob
 
 | View | Shows | Height of a line |
 |---|---|---|
-| Slim | No candles. Columns of at least 520 px, so a wide page has two. | 28 px, and at least 44 px below 900 px of page width |
-| Rows | 72 candles between the facts and the price, or below the name on an upright phone | At least 66 px, and 48 px on a landscape phone |
+| Slim | No candles. As many columns of at least 520 px as fit, two at 1440 px. | 28 px, and at least 44 px below 900 px of page width |
+| Rows | 72 candles between the facts and the price, or below the name under 700 px of page width | At least 66 px. From 700 px of page width on a screen of at most 500 px of height, at least 48 px. |
 
 - "Rows" shows first. The browser keeps the view as `ms-desk-view`, apart from `ms-desk-size` of "Standard". An unknown value
   and blocked storage also give "Rows".
 - From 1100 px of page width the views are buttons, and below it a select with the label "View".
 - "Candles" holds for "Standard" and "Split" (`ms-desk-gran`). In "Rows", a row and Enter in the search open the instrument in
   this timeframe. "Slim" has no "Candles", and its links name no timeframe. The timeframe of a paused bot comes first.
-- Only a row at most 200 px outside the screen asks for candles. `MiniCandles` keeps the newest 96 bars of an answer for the
-  page, so a change of the view within 29 seconds sends no request for an instrument with a stored answer.
+- Only a row at most 200 px outside the screen asks for candles. `MiniCandles` keeps the newest 96 bars of an answer and
+  the last refusal for the page, so a change of the view within 29 seconds sends no request for an instrument with a stored
+  answer or refusal.
 
 A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
 `config/candle-symbols.json`.

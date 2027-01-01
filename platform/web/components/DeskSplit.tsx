@@ -8,7 +8,6 @@ import { ATTENTION, findItems, isMine, needCount, PAPER, rankItems, readText, se
 import { barMs } from '@/lib/forming-bar';
 import { priceStopped } from '@/lib/health-text';
 import { liveTitle, useLivePrice } from '@/lib/live-price';
-import { amount } from '@/lib/text';
 import { oldPrice, oldTrade, timeMs, when } from '@/lib/time';
 import { MiniCandles } from '@/components/MiniCandles';
 import { Ago } from '@/components/ui';
@@ -120,7 +119,7 @@ export function DeskSplit(d: Props) {
     <div className="split-top"><div className="system" role="status">{!d.healthy && d.statusText}</div>{d.errors}</div>
     <div className="split-side">
       <div className="split-account small">{d.modeChip}
-        {d.equity !== undefined && <span>Equity <strong className="num">{amount(d.equity, 2)}</strong></span>}
+        {d.equity !== undefined && <span>Equity <strong className="num">{d.equity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>}
         {d.realized}{d.readAt > 0 && <span className="muted">Updated {when(d.readAt, TIME)}</span>}
         <div className="system">{d.healthy && d.statusText}</div></div>
       {/* a narrow page hides the buttons and shows the select, but the copilot always presses the buttons */}
