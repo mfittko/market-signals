@@ -33,8 +33,12 @@ COPY --from=console /src/platform/web/node_modules platform/web/node_modules
 COPY --from=console /src/platform/web/.next platform/web/.next
 # backup.sh finds its root through git, so /app is a repository without a commit. The user of the processes does not
 # own it, so git needs the exception. That user owns only the folders of the database and of the backups.
-RUN git init -q && git config --system safe.directory /app && install -d -o 1000 -g 1000 platform/.dev /backup
+# The link puts the notes and the journal on the volume of the database; entry.sh creates its target.
+RUN git init -q && git config --system safe.directory /app && install -d -o 1000 -g 1000 platform/.dev /backup \
+  && ln -s platform/.dev/data data
 # the backup writes to this folder, and the api reads the age of the newest copy from it
 ENV MS_BACKUP_DIR=/backup
+# the api keeps the journal of the forward test here, but only when MS_PULLBACK_START is set as well
+ENV MS_PULLBACK_JOURNAL=/app/platform/.dev/data/pb1.jsonl
 USER 1000:1000
 ENTRYPOINT ["/app/platform/deploy/entry.sh"]

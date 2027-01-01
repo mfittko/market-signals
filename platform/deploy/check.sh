@@ -8,9 +8,9 @@ set -euo pipefail
 image="${1:?usage: $0 <image>}"
 COMMIT="$(git -C "$(dirname "$0")" rev-parse HEAD)"
 run="ms758-check-$$-$RANDOM"
-names=(no-login empty-login news no-db empty-db no-folder api api-2 api-3 api-4 api-5 api-6 api-7 api-new worker console
+names=(no-login empty-login news no-db empty-db no-folder api api-2 api-3 api-4 api-5 api-6 api-7 api-8 api-new worker console
   backup backup-2 backup-3 backup-4 backup-killed touch
-  restore-new restore-busy restore-unmarked restore-unmarked-2 restore-again restore-killed
+  restore-new restore-busy restore-unmarked restore-unmarked-2 restore-again restore-killed restore-killed-2 restore-last
   recovery recovery-no-db recovery-busy recovery-killed recovery-new-busy recovery-new-failed)
 api=http://127.0.0.1:8080 console=http://127.0.0.1:3000
 
@@ -20,6 +20,7 @@ MS_WORKER_TOKEN="check-only-worker-$RANDOM"
 MS_INGEST_TOKEN="check-only-ingest-$RANDOM"
 MS_OPERATOR_TOKEN="check-only-operator-$RANDOM"
 export COMMIT MS_LOGIN MS_WORKER_TOKEN MS_INGEST_TOKEN MS_OPERATOR_TOKEN
+unset MS_PULLBACK_START # only the api that sets it below may record the forward test
 
 cleanup() {
   local code=$? n
@@ -40,10 +41,10 @@ trap 'exit 1' INT TERM
 
 die() { echo "FAIL $*" >&2; exit 1; }
 start() { docker run -d --pull never --name "$run-$1" "${@:2}" >/dev/null || die "$1 did not start"; }
-# start_api <container> [volume of the database]
+# start_api <container> [volume of the database]: docker passes MS_PULLBACK_START only when it is set
 start_api() {
   start "$1" --network none -v "$run-${2:-db}:/app/platform/.dev" -v "$run-backup:/backup:ro" \
-    -e MS_LOGIN -e MS_WORKER_TOKEN -e MS_INGEST_TOKEN -e MS_OPERATOR_TOKEN "$image" api
+    -e MS_PULLBACK_START -e MS_LOGIN -e MS_WORKER_TOKEN -e MS_INGEST_TOKEN -e MS_OPERATOR_TOKEN "$image" api
 }
 start_recovery() { start "$1" --network none -v "$run-db:/app/platform/.dev" "$image" recovery-code check; }
 start_backup() { start "$1" --network none -v "$run-db:/app/platform/.dev" -v "$run-backup:/backup" "$image" backup; }
@@ -131,6 +132,19 @@ save_cap() {
 # finds_cap <what> <container> <value>
 finds_cap() { expect "$1" ".body.settings.llmDailyCapUsd == $3" "$(http "$2" GET "$api/api/v1/settings")"; }
 
+# put_files <container> <text>: writes the notes and the journal
+put_files() {
+  docker exec "$run-$1" sh -c 'cd /app/data && echo "notes $1" >notes.md && echo "journal $1" >pb1.jsonl' sh "$2" ||
+    die "$1 could not write the notes and the journal"
+}
+# finds_files <what> <container> <text>: reads the path of the alert filter, then the path of the journal on the volume
+finds_files() {
+  local got
+  got="$(docker exec "$run-$2" cat /app/data/notes.md /app/platform/.dev/data/pb1.jsonl)" || die "$1: a file is missing"
+  [ "$got" = "notes $3"$'\n'"journal $3" ] || die "$1: $got"
+  echo "ok   $1"
+}
+
 # backup_folder <container>: prints the folder of its finished copy and fails while there is none
 backup_folder() { docker logs "$run-$1" 2>&1 | sed -n 's/^backup written to \([^ ]*\) .*/\1/p' | grep .; }
 backup_done() { backup_folder "$1" >/dev/null; }
@@ -212,6 +226,7 @@ done
 expect "health knows no backup yet" '.body.backup.configured and .body.backup.ageSeconds == null' \
   "$(http console GET "$console/api/v1/health")"
 save_cap console "$console" 5
+put_files api 5
 start_backup backup
 start no-folder --network none -v "$run-db:/app/platform/.dev" --tmpfs /backup:mode=555 "$image" backup
 within 30 "the backup did not finish" backup_done backup
@@ -261,12 +276,13 @@ within 60 "the api did not start after a crash" answers api-3 "$api/api/v1/healt
 finds_cap "a new api finds the setting after a crash" api-3 7
 expect "a new api finds the paper account after a crash" '.status == 200 and .body.portfolio != null' \
   "$(http api-3 GET "$api/api/v1/portfolio")"
+finds_files "a new api container finds the notes and the journal" api-3 5
 
 ended restore-new 0 "restored."
 start recovery --network none -v "$run-db-new:/app/platform/.dev" --entrypoint sleep "$image" 900
 code_new="$(docker exec "$run-recovery" /app/platform/deploy/entry.sh recovery-code check)" ||
   die "the command does not work without an api"
-start_api api-new db-new
+MS_PULLBACK_START=2026-01-01T00:00:00Z start_api api-new db-new
 
 before="$(http api-3 GET "$api/api/v1/settings")"
 start_restore restore-busy "$folder"
@@ -298,6 +314,7 @@ echo "ok   the next backup finishes"
 within 60 "the api did not start after a refused restore" answers api-4 "$api/api/v1/health"
 finds_cap "the api starts after a refused restore and finds the setting" api-4 7
 save_cap api-4 "$api" 8
+put_files api-4 8
 docker kill "$run-api-4" >/dev/null # a killed api leaves this change in the WAL file, which the restore must keep
 
 start_paused restore-killed cp 'case "$3" in */.dev/ms.db) head -c 4096 "$2" >"$3"; touch /tmp/paused; exec sleep 120 ;; esac
@@ -320,16 +337,33 @@ ended api-7 1 "run restore <folder> again"
 echo "ok   a refused restore does not release the database of a killed one"
 start_restore restore-again "$folder"
 ended restore-again 0 "restored."
+# the same folder again, with no api in between: only the times of the database show that this restore changed something
+start_paused restore-killed-2 cp 'case "$3" in */app/data/pb1.jsonl) echo half >"$3"; touch /tmp/paused; exec sleep 120 ;; esac
+  exec /bin/cp "$@"' restore "$folder"
+docker kill "$run-restore-killed-2" >/dev/null
+start_api api-8
+ended api-8 1 "run restore <folder> again"
+echo "ok   no api starts after a restore that was killed between the notes and the journal"
+start_restore restore-last "$folder"
+ended restore-last 0 "restored."
 docker start "$run-api-5" >/dev/null
 within 60 "the api did not start after the second restore" answers api-5 "$api/api/v1/health"
 finds_cap "a restore after a killed one brings back the setting" api-5 5
+finds_files "a restore after a killed one brings back the notes and the journal" api-5 5
+docker exec "$run-api-5" sh -c 'cat /app/platform/.dev/.pre-restore-*/pb1.jsonl' | grep -x 'journal 8' >/dev/null ||
+  die "the journal from before the restore is not kept"
 old="$(docker exec "$run-api-5" sh -c 'for d in /app/platform/.dev/.pre-restore-*; do
   sqlite3 "$d/ms.db" "select value from settings where key = '\''llmDailyCapUsd'\''" 2>/dev/null; done; true')"
-[ "$old" = 8 ] || die "the database from before the restore is not kept: $old"
+grep -qx 8 <<<"$old" || die "the database from before the restore is not kept: $old"
 echo "ok   the database from before the restore is kept, with the last change before the crash"
 
 within 60 "the api did not start on the new volume" answers api-new "$api/api/v1/health"
 expect "the session of the backup is over after the command" '.status == 401' "$(http api-new GET "$api/api/v1/settings")"
 set_up api-new "$api" "$code_new"
 finds_cap "a restore to an empty volume brings back the setting" api-new 5
+finds_files "a restore to an empty volume brings back the notes and the journal" api-new 5
+docker logs "$run-api-new" 2>&1 | grep -F 'msg="pullback journal on" journal=/app/platform/.dev/data/pb1.jsonl' >/dev/null ||
+  die "the api with MS_PULLBACK_START does not log the journal"
+[ -z "$(docker logs "$run-api" 2>&1 | grep -F 'pullback journal' || true)" ] || die "the api without MS_PULLBACK_START uses the journal"
+echo "ok   only a copy with MS_PULLBACK_START records the forward test"
 echo "The image passed in $SECONDS s."

@@ -2,6 +2,7 @@
 # Starts one process of a copy. The api, the worker and the console share one loopback address, as in a pod.
 set -eu
 db=/app/platform/.dev/ms.db
+data=/app/platform/.dev/data # the target of the link /app/data; a new volume does not hold it
 # Two uses of one file on the volume of the database. Its lock: shared for an api and for each backup copy, exclusive for
 # a restore. Its text: the state of the database before a restore; empty after a complete one.
 mark=$db.restore
@@ -13,6 +14,7 @@ incomplete() { [ -s "$mark" ] && [ "$(cat "$mark")" != "$(state)" ]; }
 
 # use_db: keeps the shared lock until this process and its children end
 use_db() {
+  mkdir -p "$data"
   exec 9>>"$mark"
   flock -ns 9 || die "a restore of this database is running; wait until it ends, then start this again"
   ! incomplete || die "a restore of this database did not finish; run restore <folder> again until it prints 'restored.'." \
@@ -30,6 +32,7 @@ backup() {
 }
 
 restore() {
+  mkdir -p "$data"
   exec 9>>"$mark" 8>>"$db.lock" # the second file is the lock of the api itself
   { flock -n 9 && flock -n 8; } ||
     die "an api, a backup copy or another restore uses the database; stop the api, or wait until the copy or the other" \
