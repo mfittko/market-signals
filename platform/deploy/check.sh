@@ -9,7 +9,7 @@ image="${1:?usage: $0 <image>}"
 COMMIT="$(git -C "$(dirname "$0")" rev-parse HEAD)"
 run="ms758-check-$$-$RANDOM"
 names=(no-login empty-login news no-db empty-db no-folder api api-2 api-3 api-4 api-5 api-6 api-7 api-8 api-new worker console
-  backup backup-2 backup-3 backup-4 backup-killed touch
+  heartbeat no-address backup backup-2 backup-3 backup-4 backup-killed touch
   restore-new restore-busy restore-unmarked restore-unmarked-2 restore-again restore-killed restore-killed-2 restore-last
   recovery recovery-no-db recovery-busy recovery-killed recovery-new-busy recovery-new-failed)
 api=http://127.0.0.1:8080 console=http://127.0.0.1:3000
@@ -151,6 +151,9 @@ backup_done() { backup_folder "$1" >/dev/null; }
 # old_files <container>: prints the folders that a restore left beside the database
 old_files() { docker exec "$run-$1" find /app/platform/.dev -name '.pre-restore-*'; }
 
+# heartbeat_says <pattern>: looks for a reason in the log of the heartbeat
+heartbeat_says() { docker logs "$run-heartbeat" 2>&1 | grep -E "no call: ($1)" >/dev/null; }
+
 worker_online() {
   http console GET "$console/api/v1/health" 2>/dev/null |
     jq -e '.body.stats.workers | any(.id == "worker-1" and .online)' >/dev/null
@@ -187,6 +190,7 @@ start empty-db --network none --entrypoint sh "$image" -c \
   ': >/app/platform/.dev/ms.db && exec /app/platform/deploy/entry.sh backup'
 start no-login --network none -e MS_WORKER_TOKEN -e MS_INGEST_TOKEN "$image" api
 start empty-login --network none -e MS_LOGIN= -e MS_WORKER_TOKEN -e MS_INGEST_TOKEN "$image" api
+start no-address --network none "$image" heartbeat
 start news --network none -e SENTINEL_NEWS_OFFLINE=1 --entrypoint sh "$image" -c '
   node --input-type=module -e "await import(\"./skills/fxempire-analysis/scripts/fxempire_articles.mjs\")" &&
     exec node skills/market-sentinel/scripts/sentinel_news.mjs --instrument WTICO/USD --json'
@@ -225,6 +229,10 @@ done
 
 expect "health knows no backup yet" '.body.backup.configured and .body.backup.ageSeconds == null' \
   "$(http console GET "$console/api/v1/health")"
+# Nothing listens at the address. Without a network, the api can also list a condition, which the heartbeat reports first.
+start heartbeat --network "container:$run-api" -e MS_HEARTBEAT_URL=http://127.0.0.1:3999/ "$image" heartbeat
+within 15 "the heartbeat did not read the conditions of the api" heartbeat_says 'health lists|health shows no age of a backup'
+echo "ok   the heartbeat reads health and makes no call without a backup"
 save_cap console "$console" 5
 put_files api 5
 start_backup backup
@@ -253,6 +261,8 @@ for name in no-login empty-login; do
   ended "$name" 1 "set MS_LOGIN=<name>:<password>"
   echo "ok   the api refuses to start: $name"
 done
+ended no-address 1 "set the key MS_HEARTBEAT_URL in the secret"
+echo "ok   the heartbeat refuses to start without its address"
 ended news 0 '"instrument": "WTICO/USD"'
 echo "ok   the news tool runs"
 
@@ -366,4 +376,8 @@ docker logs "$run-api-new" 2>&1 | grep -F 'msg="pullback journal on" journal=/ap
   die "the api with MS_PULLBACK_START does not log the journal"
 [ -z "$(docker logs "$run-api" 2>&1 | grep -F 'pullback journal' || true)" ] || die "the api without MS_PULLBACK_START uses the journal"
 echo "ok   only a copy with MS_PULLBACK_START records the forward test"
+# The first api stopped long ago, and the heartbeat still uses its network. It looks once a minute.
+within 75 "the heartbeat did not see the stopped api" heartbeat_says 'health does not answer'
+echo "ok   the heartbeat makes no call after the api stopped"
+stop heartbeat 5
 echo "The image passed in $SECONDS s."
