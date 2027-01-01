@@ -78,6 +78,16 @@ export function findItems(list: Ranked[], text: string) {
     .sort((a, b) => score(b) - score(a));
 }
 
+// What a small tile shows: each state of "Needs you" that is true, or else the first of new signal, bot and older signal.
+// `texts` has the words of each other fact that the instrument has, and `hidden` those that the tile leaves to its title.
+const NEEDS = ['paper', 'attention', 'stopped', 'paused'] as const;
+export type Mark = (typeof NEEDS)[number] | 'signal' | 'bot';
+export function marksOf(i: Item, texts: Partial<Record<'signal' | 'bot' | 'agents' | 'trades', string>>) {
+  const needs: Mark[] = NEEDS.filter((f) => i[f]), first = i.signalAt ? 'signal' : (['bot', 'signal'] as const).find((f) => texts[f]);
+  const marks = needs.length || !first ? needs : [first];
+  return { marks, hidden: Object.entries(texts).filter(([f, text]) => text && !marks.includes(f as Mark)).map(([, text]) => text) };
+}
+
 // The text above the list. A read is undefined before its first answer and false after a failure.
 export function readText(reads: [string, boolean | undefined][], calm: boolean) {
   const failed = [...new Set(reads.filter(([, ok]) => ok === false).map(([name]) => name))];

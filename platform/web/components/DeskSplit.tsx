@@ -1,50 +1,54 @@
 'use client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { money, noSignals, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { BotBadge, type Grans } from '@/lib/bots';
-import { ATTENTION, findItems, isMine, needCount, PAPER, rankItems, readText, sectionsOf, shortName, viewsOf, type Ranked, type View } from '@/lib/desk-order';
+import { ATTENTION, findItems, isMine, marksOf, needCount, PAPER, rankItems, readText, sectionsOf, shortName, viewsOf, type Mark, type Ranked, type View } from '@/lib/desk-order';
 import { barMs } from '@/lib/forming-bar';
 import { priceStopped } from '@/lib/health-text';
 import { liveTitle, useLivePrice } from '@/lib/live-price';
 import { oldPrice, oldTrade, timeMs, when } from '@/lib/time';
 import { MiniCandles } from '@/components/MiniCandles';
-import { Ago } from '@/components/ui';
+import { Ago, ago } from '@/components/ui';
 
 export type PaperPosition = { id: number; instrument: string; side: string; unrealized: number };
 const HOUR_MS = 3600_000;
 const TIME = { month: undefined, day: undefined };
 // The views of the list. The id is the stored value and the class of the list, and a view without bars shows no candles.
-const ROWS = { id: 'rows', name: 'Rows', bars: 72 }, DISPLAYS = [{ id: 'slim', name: 'Slim', bars: 0 }, ROWS], DISPLAY_KEY = 'ms-desk-view';
-const CHART_PX = 56;
-const spanText = (gran: string, bars: number) => { const hours = bars * barMs(gran)! / HOUR_MS; return hours < 48 ? `${hours} h` : `${hours / 24} d`; };
+type Display = { id: string; name: string; bars: number; height: number; tiles?: boolean };
+const ROWS: Display = { id: 'rows', name: 'Rows', bars: 72, height: 56 }, SMALL: Display = { id: 'small-tiles', name: 'Small tiles', bars: 48, height: 48, tiles: true };
+const DISPLAYS: Display[] = [{ id: 'slim', name: 'Slim', bars: 0, height: 0 }, ROWS, SMALL, { id: 'big-tiles', name: 'Big tiles', bars: 96, height: 120, tiles: true }], DISPLAY_KEY = 'ms-desk-view';
+const spanText = (gran: string, bars: number) => { const hours = bars * barMs(gran)! / HOUR_MS; return hours < 1 ? `${hours * 60} min` : hours < 48 ? `${hours} h` : `${hours / 24} d`; };
 
 // One instrument in each view: globals.css arranges the same parts. One tick gives the price and moves the last candle.
-function Row({ r, href, star, facts, warnings, gran, bars }: { r: DeskRow; href: string; gran: string; bars: number } & Record<'star' | 'facts' | 'warnings', ReactNode>) {
+function Row({ r, href, title, star, facts, details, warnings, heading, gran, display }: { r: DeskRow; href: string; title: string; gran: string; display: Display } & Record<'star' | 'facts' | 'details' | 'warnings' | 'heading', ReactNode>) {
   const { ref, near, p, closed } = useLivePrice(r.slug), now = Date.now(), { lead, second } = shortName(r);
   // an old OANDA price also shows its time, because the api gives the last one at any time; only a fund or a stock says that its market is closed
   const old = p && (noSignals(r.symbol) ? oldTrade(r.symbol, p.time, now) : oldPrice(p.time, now));
-  return <li className="split-row">
-    {star}
-    <Link href={href} title={r.name}>
-      <span className="split-name"><strong>{lead}</strong><span className="comma">, </span><span className="muted">{second}</span></span>
-      <span ref={ref} className={`num split-price${p && !old ? '' : ' muted'}`} title={p && !old ? liveTitle(p) : undefined}>
+  const link = <Link href={href} title={title} className={display.tiles ? 'card inst' : undefined}>
+    <span className="split-name"><strong>{lead}</strong><span className="comma">, </span><span className="muted">{second}</span></span>
+    <span className="split-foot">
+      <span ref={ref} className={`num split-price${display.id === 'big-tiles' ? ' price' : ''}${p && !old ? '' : ' muted'}`} title={p && !old ? liveTitle(p) : undefined}>
         {p ? p.mid : closed ? 'Market closed' : '–'}{old && <span className="small">{old}</span>}</span>
-      {bars > 0 && <div className="split-chart"><MiniCandles slug={r.slug} gran={gran} near={near} height={CHART_PX} bars={bars} price={p} /></div>}
       <span className="split-facts small">{facts}</span>
-    </Link>
-    <div className="warnings">{warnings}</div>
-  </li>;
+    </span>
+    {display.bars > 0 && <div className="split-chart"><MiniCandles slug={r.slug} gran={gran} near={near} height={display.height} bars={display.bars} price={p} /></div>}
+    {details}
+  </Link>;
+  return display.tiles ? <li>{heading}<div className="tile">{star}{link}{warnings}</div></li>
+    : <li className="split-row">{star}{link}<div className="warnings">{warnings}</div></li>;
 }
 
-const paperText = (p: PaperPosition) => <span key={p.id}>Paper {p.side} <strong className={`num ${p.unrealized >= 0 ? 'good-t' : 'bad-t'}`}>{money(p.unrealized)}</strong></span>;
+const paperValue = (p: PaperPosition) => <>{p.side} <strong className={`num ${p.unrealized >= 0 ? 'good-t' : 'bad-t'}`}>{money(p.unrealized)}</strong></>;
+const paperText = (p: PaperPosition) => <span key={p.id}>Paper {paperValue(p)}</span>;
+const agentText = (a: DeskRow['agents'][number]) => `${a.name}, ${a.granularity}${a.enabled ? '' : ', off'}`;
 
 type Props = {
   rows: DeskRow[] | null; favs: string[]; bots: Map<string, Grans> | null; isActive: (r: DeskRow) => boolean | undefined; pausedGran: (symbol: string) => string | undefined;
   faults: Health['degraded']; agentPositions: ShadowPosition[]; paperPositions: PaperPosition[]; now: number; lost: boolean; healthy: boolean; reads: [string, boolean | undefined][];
-  typed: string; query: string; search: (text: string) => void; finder: (onEnter: () => void) => ReactNode; foundLine: (matches: number) => ReactNode;
-  href: (r: DeskRow, gran?: string) => string; star: (r: DeskRow) => ReactNode; warnings: (r: DeskRow, look: string) => ReactNode;
+  typed: string; query: string; search: (text: string) => void; finder: (onEnter: () => void, hint?: string) => ReactNode; foundLine: (matches: number) => ReactNode;
+  href: (r: DeskRow, gran?: string) => string; star: (r: DeskRow) => ReactNode; warnings: (r: DeskRow, look: string, short?: string) => ReactNode;
   load: (key: string) => string | null; save: (key: string, value: string) => void; gran: string; candles: (note: string) => ReactNode;
   equity?: number; readAt: number; swingLines?: ReactNode[]; noRows: string;
 } & Record<'loading' | 'errors' | 'modeChip' | 'realized' | 'statusText', ReactNode>;
@@ -76,6 +80,7 @@ export function DeskSplit(d: Props) {
   const list = query ? findItems(all, query) : of(view);
   const sections = query || view.id !== 'all' ? [] : sectionsOf(list, loneCount);
   const need = needCount(all, loneCount), needText = `${need} need${need === 1 ? 's' : ''} you`;
+  const counter = need > 0 && (!!query || view.id !== 'all' || mine);
   const pick = (id: string) => { setChosen(id); d.search(''); };
   const only = (on: boolean) => { setMine(on); d.search(''); };
   // the button that calls this goes away, so the focus moves to a control that stays
@@ -86,32 +91,49 @@ export function DeskSplit(d: Props) {
     if (first) router.push(href(first.row));
   };
 
-  const item = (i: Ranked) => {
-    const r = i.row, agents = r.agents.filter((a) => a.enabled).length, buy = r.lastSignal === 'buy', paused = d.pausedGran(r.symbol);
-    return <Row key={r.symbol} {...{ r, href: href(r), gran: d.gran, bars: display.bars, star: d.star(r), warnings: d.warnings(r, 'notice') }} facts={<>
-      {d.paperPositions.filter((p) => p.instrument === r.symbol).map(paperText)}
-      {i.stopped && <span className="pill warn">Price data stopped</span>}
-      {/* the health also names a paused bot while the settings could not be read */}
-      <BotBadge grans={d.bots?.get(r.symbol) ?? (paused ? { paused: [paused] } : undefined)} />
-      {r.lastSignal && <span className="signal"><span className={buy ? 'good-t' : 'bad-t'}><span aria-hidden="true">{buy ? '▲' : '▼'}</span> {buy ? 'Buy' : 'Sell'}</span> <span className="muted"><Ago iso={r.lastSignalAt} /></span></span>}
-      {agents > 0 && <span className="muted">{agents} {agents === 1 ? 'agent' : 'agents'}</span>}
-    </>} />;
+  const item = (i: Ranked, heading?: ReactNode) => {
+    const r = i.row, agents = r.agents.filter((a) => a.enabled).length, side = r.lastSignal === 'buy' ? 'Buy' : 'Sell', paused = d.pausedGran(r.symbol), papers = d.paperPositions.filter((p) => p.instrument === r.symbol);
+    // the health also names a paused bot while the settings could not be read
+    const bots: Grans = d.bots?.get(r.symbol) ?? (paused ? { paused: [paused] } : {}), { on, ...off } = bots;
+    const parts: Record<Mark, ReactNode> = {
+      paper: papers.map(paperText), stopped: i.stopped && <span className="pill warn">Price data stopped</span>, bot: <BotBadge grans={bots} />, paused: <BotBadge grans={off} />,
+      signal: r.lastSignal && <span className="signal"><span className={side === 'Buy' ? 'good-t' : 'bad-t'}><span aria-hidden="true">{side === 'Buy' ? '▲' : '▼'}</span> {side}</span> <span className="muted"><Ago iso={r.lastSignalAt} /></span></span>,
+      attention: null, // its link stands below the line or the tile
+    };
+    const trades = r.trades > 0 && `${money(r.realized)} · ${r.wins}/${r.trades} won`;
+    const row = (facts: ReactNode, warnings: ReactNode, hidden: string[] = [], details: [string, ReactNode][] = []) => <Row key={r.symbol} {...{ r, href: href(r), gran: d.gran, display, star: d.star(r), heading, facts, warnings }}
+      title={[r.name, ...hidden].join('\n')} details={details.length > 0 && <div className="split-details small">{details.map(([name, value], n) => <div key={n}><span className="muted">{name}</span><span>{value}</span></div>)}</div>} />;
+    if (display === SMALL) {
+      const { marks, hidden } = marksOf(i, {
+        signal: r.lastSignal && `Last signal: ${side} ${ago(r.lastSignalAt, d.now)}`, bot: Object.entries(i.paused ? { on } : bots).flatMap(([state, grans]) => (grans ? `Bot ${state} · ${grans.join(' ')}` : [])).join(', '),
+        agents: r.agents.length ? `Agents: ${r.agents.map(agentText).join('; ')}` : '', trades: trades ? `Closed trades: ${trades}` : '',
+      });
+      return row(marks.map((m) => <Fragment key={m}>{parts[m]}</Fragment>), d.warnings(r, 'attention', 'Agent needs attention'), hidden);
+    }
+    if (display.tiles) return row(<>{parts.stopped}{parts.bot}</>, d.warnings(r, 'attention'), [], ([
+      ...papers.map((p) => ['Paper position', paperValue(p)]), ['Last signal', parts.signal],
+      ['Closed trades', trades && <span key="trades" className={`num ${r.realized >= 0 ? 'good-t' : 'bad-t'}`}>{trades}</span>], ...r.agents.map((a) => ['Agent', agentText(a)]),
+    ] as [string, ReactNode][]).filter(([, value]) => value));
+    return row(<>{parts.paper}{parts.stopped}{parts.bot}{parts.signal}{agents > 0 && <span className="muted">{agents} {agents === 1 ? 'agent' : 'agents'}</span>}</>, d.warnings(r, 'notice'));
   };
+  const items = (list: Ranked[]) => list.map((i) => item(i));
   // the role stays in the markup, because WebKit hides a list without bullets from VoiceOver
   // the key starts each row anew in another view, so a row that was near the screen only in "Slim" asks for no candles in "Rows"
-  const lines = (content: ReactNode) => <ul key={display.id} className={`split-lines ${display.id}`} role="list">{content}</ul>;
+  const lines = (content: ReactNode, look = display.id) => <ul key={look} className={`split-lines ${look}`} role="list">{content}</ul>;
+  const wall = (content: ReactNode) => <ul key={display.id} className={`wall ${display.id}`} role="list">{content}</ul>;
   const folded = list.filter((i) => i.folded).length;
-  const needs = (items: Ranked[]) => lines(<>
-    {items.filter((i) => i.rank === PAPER).map(item)}
-    {lonePaper.map((p) => <li key={`paper ${p.id}`} className="split-row"><Link href="/portfolio"><strong>{p.instrument}</strong><span className="split-facts small">{paperText(p)}</span></Link></li>)}
-    {items.filter((i) => i.rank === ATTENTION).map(item)}
-    {loneAgents.map((p) => <li key={`agent ${p.id}`} className="split-row"><Link href={`/positions/${p.id}`}><strong>{p.instrument}</strong><span className="split-facts notice">Agent position needs attention: open it</span></Link></li>)}
-    {folded > 0 && <li className="split-row"><span className="notice">Price data stopped for {folded} instrument{folded > 1 && 's'}</span></li>}
-    {items.filter((i) => i.rank > ATTENTION).map(item)}
-  </>);
-  const needy = sections.find((s) => s.name === 'Needs you');
-  const section = (s: (typeof sections)[number], content: ReactNode) => <section key={s.name} aria-label={s.name}><h3 className={s === needy ? 'needy' : undefined}>{s.name} {s.count}{s.above > 0 && `, ${s.above} above`}</h3>{content}</section>;
-  const swing =!!d.swingLines?.length && !query && view.id === 'all' && <section aria-label="Swing trades" className="small"><h3>Swing trades</h3><div className="split-swing">{d.swingLines}</div></section>;
+  const needs = (list: Ranked[]) => {
+    const paper = lonePaper.map((p) => <li key={`paper ${p.id}`} className="split-row"><Link href="/portfolio"><strong>{p.instrument}</strong><span className="split-facts small">{paperText(p)}</span></Link></li>);
+    const agents = loneAgents.map((p) => <li key={`agent ${p.id}`} className="split-row"><Link href={`/positions/${p.id}`}><strong>{p.instrument}</strong><span className="split-facts notice">Agent position needs attention: open it</span></Link></li>);
+    const stopped = folded > 0 && <li className="split-row"><span className="notice">Price data stopped for {folded} instrument{folded > 1 && 's'}</span></li>;
+    // what has no tile stands above the tiles as lines of "Slim"
+    if (display.tiles) return <>{(loneCount > 0 || folded > 0) && lines(<>{paper}{agents}{stopped}</>, 'slim')}{list.length > 0 && wall(items(list))}</>;
+    return lines(<>{items(list.filter((i) => i.rank === PAPER))}{paper}{items(list.filter((i) => i.rank === ATTENTION))}{agents}{stopped}{items(list.filter((i) => i.rank > ATTENTION))}</>);
+  };
+  const needy = sections.find((s) => s.name === 'Needs you'), others = sections.filter((s) => s !== needy);
+  const head = (s: (typeof sections)[number]) => <h3 className={s === needy ? 'needy' : undefined}>{s.name} {s.count}{s.above > 0 && `, ${s.above} above`}</h3>;
+  const section = (s: (typeof sections)[number], content: ReactNode) => <section key={s.name} aria-label={s.name}>{head(s)}{content}</section>;
+  const swing = !!d.swingLines?.length && !query && view.id === 'all' && <section aria-label="Swing trades" className="small"><h3>Swing trades</h3><div className="split-swing">{d.swingLines}</div></section>;
   const notice = d.lost ? '' : readText(d.reads, !query && !need && d.healthy);
 
   return <main className="wrap low-top desk-page split-desk">
@@ -132,8 +154,8 @@ export function DeskSplit(d: Props) {
       <div className="split-title"><h2>{query ? 'All instruments' : `${view.name}${mine ? ', only mine' : ''}`}</h2>
         {/* a search has an entry of its own, because a choice of the entry that is already selected fires no change */}
         <select className="category" aria-label="Category" value={query ? '' : view.id} onChange={(e) => pick(e.target.value)}>{query && <option value="" hidden>All instruments</option>}{views.map((v) => <option key={v.id} value={v.id}>{v.sub && '\u2003'}{v.name}{d.rows && ` (${of(v).length})`}</option>)}</select>
-        {d.finder(openFirst)}
-        {need > 0 && (query || view.id !== 'all' || mine) && <button type="button" className="ghost" onClick={showAll}>{needText}</button>}
+        {d.finder(openFirst, counter ? 'Find' : undefined) /* beside the counter a narrow head has no room for the long hint */}
+        {counter && <button type="button" className="ghost" onClick={showAll}>{needText}</button>}
         {display.bars > 0 && d.candles(`${display.bars} bars, ${spanText(d.gran, display.bars)}`)}
         {/* the width of the page shows one of the two forms */}
         <div className="seg" role="group" aria-label="View">{DISPLAYS.map((v) => <button key={v.id} type="button" aria-pressed={v === display} onClick={() => show(v.id)}>{v.name}</button>)}</div>
@@ -144,8 +166,8 @@ export function DeskSplit(d: Props) {
       {d.loading}
       {needy && section(needy, needs(needy.items))}
       {swing}
-      {sections.filter((s) => s !== needy).map((s) => section(s, lines(s.items.map(item))))}
-      {!sections.length && list.length > 0 && lines(list.map(item))}
+      {!display.tiles ? others.map((s) => section(s, lines(items(s.items)))) : others.length > 0 && wall(others.flatMap((s) => s.items.map((i, n) => item(i, n === 0 && head(s)))))}
+      {!sections.length && list.length > 0 && (display.tiles ? wall : lines)(items(list))}
       {d.rows && !query && !sections.length && !list.length && <div className="empty">{!rows.length ? d.noRows : mine && d.bots?.size === 0 && !all.some(isMine) ? 'You have no favourites and no bots yet.' : 'No instruments match these filters.'}
         {rows.length > 0 && <p><button type="button" onClick={showAll}>Show all instruments</button></p>}</div>}
     </div>

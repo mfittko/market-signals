@@ -18,6 +18,7 @@ const GRANS = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'];
 const SIZES: Record<string, { min: number; candles: number }> = { S: { min: 220, candles: 32 }, M: { min: 300, candles: 44 }, L: { min: 440, candles: 80 } };
 const LIST = 'List', VIEWS = [...Object.keys(SIZES), LIST];
 const SEARCH_WAIT_MS = 200;
+const ATTENTION = 'Agent position needs attention: open it';
 const GRAN_KEY = 'ms-desk-gran', SIZE_KEY = 'ms-desk-size', FAV_KEY = 'ms-desk-favs', ACTIVE_KEY = 'ms-desk-active';
 
 // Per-browser Desk preferences. shortcut: localStorage only, so favourites do not follow you to another browser; move to settings if that matters.
@@ -197,8 +198,9 @@ export default function Desk() {
       onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleFav(r.symbol, e.detail === 0); }}>{fav ? '★' : '☆'}</button>;
   };
   const stopped = (r: DeskRow) => priceStopped(r, health?.degraded) && <span className="pill warn">Price data stopped</span>;
-  const warnings = (r: DeskRow, look: string) => agentPositions.filter((p) => p.instrument === r.symbol && p.needsAttention).map((p) => (
-    <Link key={p.id} href={`/positions/${p.id}`} className={`${look} small`} title={`${r.name} ${p.granularity}`}>Agent position needs attention: open it</Link>
+  // with a short text, the title also has the whole sentence
+  const warnings = (r: DeskRow, look: string, short?: string) => agentPositions.filter((p) => p.instrument === r.symbol && p.needsAttention).map((p) => (
+    <Link key={p.id} href={`/positions/${p.id}`} className={`${look} small`} title={`${short ? `${ATTENTION}, ` : ''}${r.name} ${p.granularity}`}>{short ?? ATTENTION}</Link>
   ));
 
   const line = (r: DeskRow) => {
@@ -267,7 +269,7 @@ export default function Desk() {
   const modeChip = (mode || health !== undefined) && <ModeChip mode={mode} />;
   const realized = rows && closed.trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={closed.realized >= 0 ? 'good-t' : 'bad-t'}>{money(closed.realized)}</span><span className="won"> · {closed.wins} of {closed.trades} trades won</span></Link>;
   // the search is no typed text of the page, so its input event stays away from the copilot
-  const finder = (onEnter?: () => void) => rows && <input ref={box} type="text" className="find" placeholder="Find an instrument" aria-label="Find an instrument" autoComplete="off" autoCorrect="off" value={text}
+  const finder = (onEnter?: () => void, hint = 'Find an instrument') => rows && <input ref={box} type="text" className="find" placeholder={hint} aria-label="Find an instrument" autoComplete="off" autoCorrect="off" value={text}
     onInput={(e) => e.stopPropagation()} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setText(''); else if (e.key === 'Enter') onEnter?.(); }} />;
   const statusText = status && (status.ok ? <Link href="/runs" className="good-t"><span className="dot" aria-hidden="true" />{status.lines[0]}</Link>
     : <div className="msg err"><div>{status.lines.map((line) => <div key={line}>{line}</div>)}</div>{health?.oandaOff && <Link href="/settings#providers">Open Settings</Link>}<Link href="/runs">Open Runs</Link></div>);

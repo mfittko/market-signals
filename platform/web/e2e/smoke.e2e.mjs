@@ -23,7 +23,7 @@
 // the market filter on a phone, the colours of the results, the messages, the next step without a bot or agent, the search and the list.
 // Two more Desk checks open 64 instruments and count the requests of those near the screen, away from it and after a return. The
 // checks of the Desk "Split" open 64 instruments with prepared answers and read its sections, categories, texts, parts, prices, search and requests
-// in both views, then the choice, the heights, the candles and the timeframe of the views. The
+// in each of the four views, then the choice, the heights, the candles and the timeframe of the views, and the marks, facts and places of the tiles. The
 // landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
 // check measures the page Bots and each tab of the Settings page, one follows the links to a tab, and one
@@ -191,7 +191,7 @@ const layoutFaults = async () => {
       const range = document.createRange();
       range.selectNodeContents(texts.currentNode);
       if (texts.currentNode.parentElement.closest('.sr-only')) continue;
-      const second = texts.currentNode.parentElement.closest('.slim .split-name > .muted');
+      const second = texts.currentNode.parentElement.closest(':is(.slim, .wall) .split-name > .muted');
       if (second && second.getBoundingClientRect().top >= second.parentElement.getBoundingClientRect().bottom) continue; // a second name without room goes away as a whole
       const large = (by) => faults.add(`the text of ${name(el)} is ${by.toFixed(1)} px larger than its box`);
       for (const part of parts(range)) {
@@ -204,6 +204,7 @@ const layoutFaults = async () => {
       .filter((b) => b.right - b.left > 1 && b.bottom - b.top > 1);
   });
   controls.forEach((a, i) => controls.slice(i + 1).forEach((b, j) => {
+    if (a.matches('.wall .fav') && b === a.nextElementSibling) return; // the star stands over its own tile on purpose, but over no control in it
     if (a.contains(b) || !a.closest('.voice-strip') !== !b.closest('.voice-strip')) return;
     const over = boxes[i].some((p) => boxes[i + 1 + j].some((q) => Math.min(p.right, q.right) - Math.max(p.left, q.left) > 1 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 1));
     if (over) faults.add(`${name(a)} and ${name(b)} overlap`);
@@ -3438,7 +3439,8 @@ const openSplit = async (page, state, { viewport = VIEWPORTS.desktop, favs = [],
   return asked;
 };
 const splitNames = (page) => page.locator('.split-name').allTextContents();
-const splitRow = (page, name) => page.locator('.split-row').filter({ has: page.getByText(name, { exact: true }) });
+const ITEM = ':is(.split-row, .wall .tile)'; // the line or the tile of an instrument
+const splitRow = (page, name) => page.locator(ITEM).filter({ has: page.getByText(name, { exact: true }) });
 const splitHeads = (page) => page.locator('.split-list h3').allInnerTexts();
 const seesText = (scope, text) => scope.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: SETTLE_CAP_MS });
 // each request that the page sent before is in the lists, and the page shows its answer, because the requests and the answers keep their order
@@ -3460,9 +3462,12 @@ const REVIEW_SIZES = SPLIT_SIZES.filter(({ width }) => width !== 1024);
 const OANDA_OFF = 'OANDA is switched off. Switch it on in Settings, tab Providers'; // the text of the api, without the full stop of MiniCandles
 const storeView = (page, view) => page.addInitScript((id) => localStorage.setItem('ms-desk-view', id), view);
 
-// what both views of the list show; each check runs once in each view
+const isTiles = (view) => view.endsWith('tiles');
+// the texts of an agent position that needs attention and of a paper position in each view
+const attentionText = (view) => (view === 'small-tiles' ? 'Agent needs attention' : 'Agent position needs attention: open it'), paperText = (view) => (view === 'big-tiles' ? 'long +5.00' : 'Paper long +5.00');
+// what each view of the list shows; each check runs once in each view
 const LIST_CHECKS = {
-  'the Desk "Split" shows each of 64 instruments once by importance, and each category and "Mine" show their number and exactly their instruments': async (page) => {
+  'the Desk "Split" shows each of 64 instruments once by importance, and each category and "Mine" show their number and exactly their instruments': async (page, view) => {
     const state = splitState({ 'EUR/USD': { lastSignal: 'buy', lastSignalAt: minutesAgo(59) }, 'GBP/USD': { lastSignal: 'sell', lastSignalAt: minutesAgo(61) }, 'ALP/AAPL': { agents: [deskAgent('a', 'Agent', 'M5')] } });
     state['/portfolio'].portfolio.positions = [paper('XAU/USD')];
     state['/positions'].positions = [agentPosition(7, 'XAG/USD', 'open', true)];
@@ -3470,17 +3475,18 @@ const LIST_CHECKS = {
     state['/settings'].settings.bot.bots = { 'BTC/USD|M15': { enabled: true }, 'NAS100/USD|M5': { enabled: true } };
     await openSplit(page, state, { favs: ['DE30/EUR'] });
     await seesText(page, 'Bot paused · M15');
-    await seesText(page, 'Agent position needs attention: open it');
-    await seesText(page, 'Paper long +5.00');
+    await seesText(page, attentionText(view));
+    await seesText(page, paperText(view));
     await seesText(page, 'Bot on · M5'); // the settings are read on their own, and they decide which instruments are "Your other instruments"
     const heads = (await splitHeads(page)).join('|');
     expect(heads === 'Needs you 3|New signals, last hour 1|Your other instruments 3|Commodities 4, 2 above|Indices 6, 2 above|Currencies 2, 1 above|Funds 4|US stocks 41, 1 above', `the headings are ${heads}`);
     expect(await colorOf(page.getByRole('heading', { name: 'Needs you 3', exact: true })) === (await colorVars(page)).warn && await page.getByRole('button', { name: '3 need you', exact: true }).count() === 0, 'the heading "Needs you" has no warning colour, or its counter shows twice');
-    const names = await splitNames(page), links = await page.locator('.split-row > a').evaluateAll((els) => els.map((el) => el.pathname));
+    const names = await splitNames(page), links = await page.locator(`${ITEM} > a:not(.attention)`).evaluateAll((els) => els.map((el) => el.pathname));
     expect(names.length === 64 && new Set(names).size === 64 && new Set(links).size === 64, `${names.length} rows with ${new Set(names).size} names and ${new Set(links).size} addresses`);
     const top = ['Gold, XAU/USD', 'Silver, XAG/USD', 'Bitcoin, BTC/USD', 'Euro, EUR/USD', 'DAX 40, DE30/EUR', 'Nasdaq 100, NAS100/USD', 'AAPL, Apple'];
     expect(names.slice(0, 7).join('|') === top.join('|'), `the first rows are ${names.slice(0, 7)}`);
-    expect(await page.getByTitle('Apple Inc. Common Stock (AAPL, Alpaca, one exchange)', { exact: true }).count() === 1, 'the full name is missing');
+    const full = await splitRow(page, 'AAPL').locator('a').getAttribute('title');
+    expect(full === `Apple Inc. Common Stock (AAPL, Alpaca, one exchange)${view === 'small-tiles' ? '\nAgents: Agent, M5' : ''}`, `the title is ${full}`);
 
     const has = { 'All instruments': 64, Commodities: 6, Oil: 2, Gas: 1, Metals: 3, Indices: 8, US: 3, Europe: 3, Asia: 2, Currencies: 3, Crypto: 1, Funds: 4, 'US stocks': 42 };
     const own = { 'All instruments': 6, Commodities: 2, Metals: 2, Indices: 2, US: 1, Europe: 1, Crypto: 1, 'US stocks': 1 };
@@ -3576,7 +3582,7 @@ const LIST_CHECKS = {
       await says('', 'the connection is lost again');
     }
   },
-  'the Desk "Split" shows a position without its instrument, and more than three stopped prices as one line': async (page) => {
+  'the Desk "Split" shows a position without its instrument, and more than three stopped prices as one line': async (page, view) => {
     const state = splitState(), stocks = SPLIT_ROWS.slice(-18);
     state['/portfolio'].portfolio.positions = [paper('XPD/USD')];
     state['/positions'].positions = [agentPosition(12, 'XCU/USD', 'open', true)];
@@ -3600,9 +3606,12 @@ const LIST_CHECKS = {
     await openSplit(page, state);
     await page.getByText('Needs you 3', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     const needs = await page.getByRole('region', { name: 'Needs you', exact: true }).getByRole('listitem').allInnerTexts();
-    expect(needs.length === 3 && needs[0].includes('Gold') && needs[1] === 'Price data stopped for 18 instruments' && needs[2].includes('Bitcoin'), `the entries are ${JSON.stringify(needs)}`);
+    // the line has no tile, so it stands above the tiles
+    const line = 'Price data stopped for 18 instruments', order = isTiles(view) ? [line, 'Gold', 'Bitcoin'] : ['Gold', line, 'Bitcoin'];
+    expect(needs.length === 3 && needs.every((text, i) => (order[i] === line ? text === line : text.includes(order[i]))), `the entries are ${JSON.stringify(needs)}`);
     await seesText(page, '3 need you');
-    expect(await page.getByRole('region', { name: 'US stocks', exact: true }).getByText('Price data stopped', { exact: true }).count() === 18, 'a stopped stock has no mark');
+    const others = isTiles(view) ? page.locator('.split-list > .wall') : page.getByRole('region', { name: 'US stocks', exact: true });
+    expect(await others.getByText('Price data stopped', { exact: true }).count() === 18, 'a stopped stock has no mark');
   },
   'the Desk "Split" has each part of the Desk at three sizes, no layout fault, and a form that follows the width of the page': async (page, view) => {
     await page.clock.install();
@@ -3615,19 +3624,20 @@ const LIST_CHECKS = {
     await openSplit(page, state, { favs: ['DE30/EUR'] });
     const bitcoin = splitRow(page, 'Bitcoin');
     const parts = async (bots) => {
-      for (const text of ['Paper trading only', 'Equity 10,020.50', 'Paper long +5.00', ...bots, '▼ Sell', '3 agents', 'Swing trades', '+1.0%', 'Agent position needs attention: open it']) {
+      const last = { 'small-tiles': [], 'big-tiles': ['▼ Sell', '−10.00 · 1/4 won', 'Index agent for the midday hours, H1', 'Old, H1, off'] }[view] ?? ['▼ Sell', '3 agents'];
+      for (const text of ['Paper trading only', 'Equity 10,020.50', paperText(view), ...bots, ...last, 'Swing trades', '+1.0%', attentionText(view)]) {
         const found = page.locator('main').getByText(text, { exact: true }).filter({ visible: true });
         await found.first().waitFor({ timeout: SETTLE_CAP_MS });
       }
       expect((await page.locator('.realized').innerText()).endsWith('1 of 4 trades won') && /^Updated \d\d:\d\d/.test(await page.locator('.split-account').getByText('Updated').innerText()), 'the result or the time of the last read is missing');
       expect(await bitcoin.locator('a').first().getAttribute('href') === '/instruments/btc-usd?granularity=M15', 'the link of the paused bot loses its timeframe');
-      expect(await page.locator('.split-row .fav').count() === 64 && await page.getByRole('button', { name: 'Remove DAX 40 from favourites', exact: true }).isVisible(), 'a star is missing');
+      expect(await page.locator(`${ITEM} .fav`).count() === 64 && await page.getByRole('button', { name: 'Remove DAX 40 from favourites', exact: true }).isVisible(), 'a star is missing');
     };
     for (const viewport of [VIEWPORTS.desktop, LANDSCAPE['a landscape phone'], VIEWPORTS.phone]) {
       await page.setViewportSize(viewport);
       await seesText(page.locator('.split-account'), HEALTHY);
       await parts(['Bot on · M5 H1', 'Bot paused · M15']);
-      const [account, last] = [await page.locator('.split-account').boundingBox(), await page.locator('.split-row').last().boundingBox()];
+      const [account, last] = [await page.locator('.split-account').boundingBox(), await page.locator(ITEM).last().boundingBox()];
       expect((account.y > last.y) === (viewport.height === 340), `${viewport.width} px: the account is at ${account.y} px, the last row at ${last.y} px`);
     }
     delete state['/health'];
@@ -3641,15 +3651,15 @@ const LIST_CHECKS = {
     const wide = await page.locator('.split-facts').evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent));
     expect(!wide.length, `these facts reach the price: ${wide}`);
 
-    // the form without and with the copilot beside the page; in the phone form the chart or, without one, the facts stand below the name
+    // the form without and with the copilot beside the page; in a tile and in the phone form the chart or, without one, the facts stand below the name
     const form = async () => `${await page.locator('.split-views').isVisible() ? 'categories' : 'select'}, ${await bitcoin.evaluate((el) => ((el.querySelector('.split-chart') ?? el.querySelector('.split-facts')).getBoundingClientRect().top >= el.querySelector('.split-name').getBoundingClientRect().bottom ? 'two lines' : 'one line'))}`;
     for (const [open, want] of [[false, ['select, two lines', 'select, one line', 'select, one line', 'categories, one line', 'categories, one line']], [true, [, , 'select, two lines', 'select, one line', 'categories, one line']]]) {
       if (open) await openCopilot(page);
       for (const [i, viewport] of SPLIT_SIZES.entries()) {
         if (!want[i]) continue; // there the copilot covers the page
         await page.setViewportSize(viewport);
-        expect(await form() === want[i], `${viewport.width} px, copilot ${open}: ${await form()}`);
-        const low = await page.evaluate(lowControls), rows = await page.locator('.split-row').evaluateAll((els) => Math.min(...els.map((el) => el.getBoundingClientRect().height)));
+        expect(await form() === (isTiles(view) ? want[i].replace('one line', 'two lines') : want[i]), `${viewport.width} px, copilot ${open}: ${await form()}`);
+        const low = await page.evaluate(lowControls), rows = await page.locator(ITEM).evaluateAll((els) => Math.min(...els.map((el) => el.getBoundingClientRect().height)));
         const wide = await page.locator('.page').evaluate((el) => el.clientWidth >= 900);
         expect(!low.length && rows >= (view === 'slim' && wide ? 28 : 44), `${viewport.width} px: low controls ${low}, the lowest row has ${rows} px`);
       }
@@ -3731,7 +3741,7 @@ const LIST_CHECKS = {
   'on the Desk "Split" only rows at most 200 px away from the screen ask for the price and for candles': async (page, view) => {
     for (const viewport of REVIEW_SIZES) {
       await page.clock.setFixedTime(new Date()); // so candles stay new, and a row asks a second time only because of a fault
-      const asked = await openSplit(page, splitState(), { viewport }), when = `${viewport.width} by ${viewport.height}`, dense = view === 'slim' && viewport.width >= 900;
+      const asked = await openSplit(page, splitState(), { viewport }), when = `${viewport.width} by ${viewport.height}`, dense = ['slim', 'small-tiles'].includes(view) && viewport.width >= 900;
       await seesText(page, CALM);
       const near = (px) => page.locator('.split-price').evaluateAll((els, limit) => els.flatMap((el) => {
         const { top, bottom } = el.getBoundingClientRect();
@@ -3755,40 +3765,215 @@ const LIST_CHECKS = {
     }
   },
 };
-for (const view of ['rows', 'slim']) for (const [label, check] of Object.entries(LIST_CHECKS)) PAGE_CHECKS[`${label}, in the view "${view}"`] = async (page) => { await storeView(page, view); await check(page, view); };
+for (const view of ['rows', 'slim', 'small-tiles', 'big-tiles']) for (const [label, check] of Object.entries(LIST_CHECKS)) PAGE_CHECKS[`${label}, in the view "${view}"`] = async (page) => { await storeView(page, view); await check(page, view); };
 
 const viewSelect = (page) => page.getByRole('combobox', { name: 'View', exact: true }), viewButton = (page, name) => page.getByRole('group', { name: 'View', exact: true }).getByRole('button', { name, exact: true });
 const frames = (page) => page.getByRole('combobox', { name: 'Candle resolution', exact: true });
 // the view that the visible form of the control shows
-const viewOf = async (page) => (await viewSelect(page).isVisible() ? viewSelect(page).evaluate((el) => el.value) : page.getByRole('group', { name: 'View', exact: true }).locator('[aria-pressed=true]').evaluate((el) => el.textContent.toLowerCase()));
-// Runs in the page: each row whose first name or price is cut or covered, and a page that scrolls sideways.
+const viewOf = async (page) => (await viewSelect(page).isVisible() ? viewSelect(page).evaluate((el) => el.value) : page.getByRole('group', { name: 'View', exact: true }).locator('[aria-pressed=true]').evaluate((el) => el.textContent.toLowerCase().replace(' ', '-')));
+// Runs in the page: each row or tile whose first name or price is cut or covered, and a page that scrolls sideways. The tap area of a star can lie over the chart of a tile, but its sign does not.
 const rowFaults = () => {
   const box = (el) => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect(); };
   const meet = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
   const faults = document.documentElement.scrollWidth > innerWidth ? [`the page is ${document.documentElement.scrollWidth} px wide`] : [];
-  for (const row of document.querySelectorAll('.split-row:has(.split-name)')) {
-    const [name, cell, price, link, star] = [box(row.querySelector('strong')), ...['.split-name', '.split-price', 'a', '.fav'].map((s) => row.querySelector(s)).map((el, i) => (i === 1 ? box(el) : el.getBoundingClientRect()))];
-    const others = [...row.querySelectorAll('.split-facts > *, .split-chart')].map((el) => el.getBoundingClientRect());
+  for (const row of document.querySelectorAll(':is(.split-row, .wall .tile):has(.split-name)')) {
+    const [name, cell, price, link, star] = [box(row.querySelector('strong')), ...['.split-name', '.split-price', 'a', '.fav'].map((s) => row.querySelector(s)).map((el, i) => (i === 1 || (i === 3 && row.matches('.tile')) ? box(el) : el.getBoundingClientRect()))];
+    const others = [...row.querySelectorAll('.split-facts > *, .split-chart, .split-details > div')].map((el) => el.getBoundingClientRect());
+    const time = row.querySelector('.split-price .small')?.getBoundingClientRect(); // in "Rows" on a phone it stands outside the box of the price
     const whole = name.right <= cell.right + 1 && name.bottom <= cell.bottom + 3 && price.left >= link.left && price.right <= link.right + 1;
-    if (!whole || meet(name, price) || others.some((o) => o.right > link.right + 1 || [name, price, star].some((b) => meet(o, b)))) faults.push(row.innerText.replace(/\s+/g, ' '));
+    if (!whole || meet(name, price) || meet(name, star) || (time && meet(name, time)) || others.some((o) => o.right > link.right + 1 || [name, price, star, time].some((b) => b && meet(o, b)))) faults.push(row.innerText.replace(/\s+/g, ' '));
   }
   return faults;
 };
+const BARS = { slim: 0, rows: 72, 'small-tiles': 48, 'big-tiles': 96 }, TILES = ['small-tiles', 'big-tiles'];
+const viewName = (view) => (view.charAt(0).toUpperCase() + view.slice(1)).replace('-', ' ');
+const showView = async (page, view) => { if (await viewSelect(page).isVisible()) await viewSelect(page).selectOption(view); else await viewButton(page, viewName(view)).click(); };
+const useDesign = (page, design) => page.evaluate((name) => { if (name) document.documentElement.dataset.design = name; else delete document.documentElement.dataset.design; scrollTo(0, 0); }, design);
+// Gold with each fact that an instrument can have, and Silver with its own signal and a bot
+const fullState = () => {
+  const signal = { lastSignal: 'sell', lastSignalAt: minutesAgo(180) };
+  const state = splitState({ 'XAU/USD': { ...signal, trades: 4, wins: 1, realized: -10, agents: [deskAgent('on', 'Trend', 'M5'), deskAgent('off', 'Old', 'H1', false)] }, 'XAG/USD': signal, 'EUR/USD': { ...signal, lastSignalAt: minutesAgo(20) } });
+  state['/portfolio'].portfolio.positions = [paper('XAU/USD')];
+  state['/positions'].positions = [agentPosition(7, 'XAU/USD', 'open', true)];
+  state['/health'].bots = [{ combo: 'XAU/USD|M15', pause: { id: 1, reason: 'loss' } }];
+  state['/health'].degraded = [DESK_FAULT('feed_age', 'stored candles are more than 3 bars behind for XAU/USD|M5')];
+  state['/settings'].settings.bot.bots = Object.fromEntries(['XAU/USD|M5', 'XAU/USD|M15', 'XAG/USD|M5', 'EUR/USD|M5'].map((pair) => [pair, { enabled: true }]));
+  return state;
+};
 
 Object.assign(PAGE_CHECKS, {
+  'a small tile shows each state of "Needs you" or else one mark and names the other facts in its title, and a big tile shows all facts': async (page) => {
+    await storeView(page, 'small-tiles');
+    await openSplit(page, fullState());
+    const gold = splitRow(page, 'Gold'), texts = async (name) => (await splitRow(page, name).locator('.split-facts > *').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ')).join('|');
+    const states = async (when) => {
+      await seesText(gold, 'Bot paused · M15');
+      expect(await texts('Gold') === 'Paper long +5.00|Price data stopped|Bot paused · M15' && await gold.getByRole('link', { name: 'Agent needs attention', exact: true }).getAttribute('title') === 'Agent position needs attention: open it, Gold M15', `${when}: Gold shows ${await texts('Gold')}`);
+      const title = await gold.locator('.inst').getAttribute('title');
+      expect(title === 'Gold\nLast signal: Sell 3h ago\nBot on · M5\nAgents: Trend, M5; Old, H1, off\nClosed trades: −10.00 · 1/4 won', `${when}: the title is ${title}`);
+    };
+    await states('in "Needs you"');
+    await seesText(splitRow(page, 'Silver'), 'Bot on · M5');
+    for (const [name, marks, title] of [['Silver', 'Bot on · M5', 'Silver\nLast signal: Sell 3h ago'], ['Euro', '▼ Sell 20m ago', 'Euro\nBot on · M5'], ['Platinum', '', 'Platinum']]) {
+      const got = await splitRow(page, name).locator('.inst').getAttribute('title');
+      expect(await texts(name) === marks && got === title, `${name} shows "${await texts(name)}" with the title "${got}"`);
+    }
+    await page.getByRole('group', { name: 'Market', exact: true }).getByRole('button', { name: /^Metals/ }).click();
+    await states('in its category');
+    await searchBox(page).fill('gold');
+    await searchLine(page).getByText('2 matches', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await states('in a search');
+
+    await showView(page, 'big-tiles');
+    await gold.getByRole('img', { name: /^M5 candles, last 96: / }).waitFor({ timeout: SETTLE_CAP_MS });
+    const lines = (await gold.locator('.split-details > div').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ')).join('|');
+    expect(lines === 'Paper position long +5.00|Last signal ▼ Sell 3h ago|Closed trades −10.00 · 1/4 won|Agent Trend, M5|Agent Old, H1, off' && await texts('Gold') === 'Price data stopped|Bot on · M5|Bot paused · M15', `the big tile shows ${lines} and ${await texts('Gold')}`);
+    await seesText(gold, 'Agent position needs attention: open it');
+    await searchBox(page).fill('platinum');
+    await searchLine(page).getByText('1 match', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await splitRow(page, 'Platinum').locator('.split-details, .split-facts > *').count() === 0, 'a tile has a line for a fact that does not exist');
+  },
+  'the tiles of "Needs you" share no line with another tile, and a heading in the other sections stands above its first tile and moves none': async (page) => {
+    for (const view of TILES) for (const needs of [1, 4, 5]) {
+      const state = splitState({ 'EUR/USD': { lastSignal: 'buy', lastSignalAt: minutesAgo(20) } });
+      state['/portfolio'].portfolio.positions = SPLIT_ROWS.slice(0, needs).map((r, id) => ({ ...paper(r.symbol), id }));
+      await openSplit(page, state, { favs: ['BTC/USD'] });
+      await showView(page, view);
+      await page.getByText(`Needs you ${needs}`, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      for (const viewport of REVIEW_SIZES) {
+        await page.setViewportSize(viewport);
+        const faults = await page.evaluate((count) => {
+          const rect = (el) => el.getBoundingClientRect(), tiles = [...document.querySelectorAll('.wall .tile')], own = [...document.querySelectorAll('[aria-label="Needs you"] .tile')], rest = tiles.filter((t) => !own.includes(t)), found = [];
+          if (own.length !== count || tiles.length !== 64) found.push(`${own.length} of ${tiles.length} tiles need you`);
+          if (Math.max(...own.map((t) => rect(t).bottom)) >= Math.min(...rest.map((t) => rect(t).top))) found.push('another tile stands beside those that need you');
+          const columns = new Set(rest.map((t) => rect(t).left)).size;
+          if (rest.some((t, i) => i % columns && Math.abs(rect(t).top - rect(rest[i - i % columns]).top) > 1)) found.push('the other tiles are no full lines');
+          const heads = [...document.querySelectorAll('.split-list > .wall h3')];
+          if (heads.length < 6) found.push(`${heads.length} headings`);
+          for (const head of heads) { const h = rect(head), t = rect(head.parentElement.querySelector('.tile')); if (Math.abs(h.left - t.left) > 1 || h.right > t.right + 1 || h.bottom > t.top) found.push(`the heading ${head.textContent} stands beside its tile`); }
+          return found;
+        }, needs);
+        expect(!faults.length, `${view}, ${needs} need you, ${viewport.width} px: ${faults.join('; ')}`);
+      }
+      await page.goto('about:blank');
+      await page.unrouteAll();
+      await page.setViewportSize(VIEWPORTS.desktop);
+    }
+  },
+  'the star and the price of a tile stay free with the pointer over the chart, and only a big tile shows the values of a candle': async (page) => {
+    await openSplit(page, fullState());
+    await seesText(page, 'Bot paused · M15');
+    const gold = splitRow(page, 'Gold'), star = gold.locator('.fav');
+    for (const view of TILES) for (const viewport of REVIEW_SIZES) {
+      await page.setViewportSize(viewport);
+      await showView(page, view);
+      for (const design of ['', ...LOOKS.design]) for (const colorScheme of THEMES) {
+        const when = `${view}, ${design || 'standard'}, ${colorScheme} at ${viewport.width} px`;
+        await page.emulateMedia({ colorScheme });
+        await useDesign(page, design);
+        await gold.getByRole('img').waitFor({ timeout: SETTLE_CAP_MS });
+        await gold.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+        await priced(page);
+        const box = await gold.locator('.split-chart').boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        if (view === 'big-tiles') await seesText(gold, '93.5');
+        const seen = await gold.evaluate((el) => ['.fav', '.split-price'].filter((part) => { const target = el.querySelector(part), { x, y, width, height } = target.getBoundingClientRect(); return target.contains(document.elementFromPoint(x + width / 2, y + height / 2)); }).join());
+        expect(seen === '.fav,.split-price' && await gold.getByText('93.5', { exact: true }).count() === Number(view === 'big-tiles'), `${when}: free are ${seen}`);
+        const faults = await page.evaluate(rowFaults);
+        expect(!faults.length, `${when}: ${faults.join('; ')}`);
+        const size = await star.boundingBox(), least = await page.locator('.page').evaluate((el) => (el.clientWidth < 900 ? 44 : 28));
+        expect(size.width >= least && size.height >= least, `${when}: the star has ${size.width} by ${size.height} px`);
+        const { height } = await gold.locator('.attention').boundingBox();
+        expect(height >= least, `${when}: the link of the agent position is ${height} px high`);
+        await star.click();
+        expect(await star.getAttribute('aria-pressed') === 'true', `${when}: a click does not press the star`);
+        await star.press('Enter');
+        expect(await star.getAttribute('aria-pressed') === 'false' && page.url() === `${BASE}/`, `${when}: the key does not release the star, or a page opens`);
+        await page.mouse.move(0, 0);
+      }
+    }
+  },
+  'on a phone the head of the Desk "Split" shows the whole category and hint beside the counter, and the names in "Rows" keep one line when old prices arrive': async (page) => {
+    const state = splitState({ 'BCO/USD': { lastSignal: 'sell', lastSignalAt: minutesAgo(180), agents: THREE_AGENTS } });
+    state['/portfolio'].portfolio.positions = SPLIT_ROWS.slice(0, 4).map((r, id) => ({ ...paper(r.symbol), id }));
+    let time = new Date().toISOString();
+    const MIDS = { 'btc-usd': 98920.55, 'de30-eur': 24987.15, 'eu50-eur': 5881.05 };
+    await openSplit(page, state, { viewport: VIEWPORTS.phone, live: (slug) => (slug === 'alp-qqq' ? { status: 400, json: { error: 'no_timeframe', code: 'no_timeframe' } } : {}), price: (slug) => ({ json: { mid: MIDS[slug] ?? 1.36285, prevMid: 1, time } }) });
+    await seesText(page, 'Needs you 4');
+    // all rows up to the funds are on the screen, so that each of them asks
+    await page.setViewportSize({ width: 390, height: 4000 });
+    for (const design of ['', ...LOOKS.design]) {
+      await useDesign(page, design);
+      const rows = () => page.locator('.split-row').evaluateAll((els) => els.slice(0, 22).map((el) => { const name = document.createRange(); name.selectNodeContents(el.querySelector('.split-name')); return { name: el.querySelector('strong').textContent, height: el.getBoundingClientRect().height, text: name.getBoundingClientRect().height }; }));
+      time = new Date().toISOString();
+      await page.waitForFunction(() => [...document.querySelectorAll('.split-row')].slice(0, 22).every((el) => el.querySelector('.split-price').textContent !== '–' && !el.querySelector('.split-price .small, .mini-spin')), null, { timeout: SETTLE_CAP_MS });
+      const before = await rows();
+      time = minutesAgo(600);
+      await page.waitForFunction(() => [...document.querySelectorAll('.split-row')].slice(0, 22).every((el) => el.querySelector('.split-price .small')), null, { timeout: SETTLE_CAP_MS });
+      const after = await rows(), wrong = after.filter((r, i) => r.text > 25 || Math.abs(r.height - before[i].height) > 0.5);
+      expect(after.length === 22 && !wrong.length, `${design || 'standard'}: these rows wrap or grow: ${JSON.stringify(wrong)}`);
+      const faults = await page.evaluate(rowFaults);
+      expect(!faults.length, `${design || 'standard'}: ${faults.join('; ')}`);
+    }
+    for (const viewport of [VIEWPORTS.phone, { width: 740, height: 900 }]) for (const design of ['', ...LOOKS.design]) {
+      await page.setViewportSize(viewport);
+      await useDesign(page, design);
+      for (const category of ['commodities', 'currencies', 'stocks']) {
+        await page.locator('.category').selectOption(category);
+        await page.getByRole('button', { name: '4 need you', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+        // the free width beside each text, without the arrow of the select
+        const free = await page.locator('.split-title').evaluate((head) => ['.category', '.find'].map((part) => {
+          const el = head.querySelector(part), style = getComputedStyle(el), ruler = document.createElement('canvas').getContext('2d');
+          ruler.font = style.font;
+          return Math.round(el.clientWidth - parseFloat(style.paddingLeft) - ruler.measureText((el.placeholder ?? el.selectedOptions[0].text).trim()).width - (el.placeholder ? parseFloat(style.paddingRight) : 20));
+        }));
+        expect(free.every((px) => px >= 0) && (await page.locator('.split-title').boundingBox()).height < 100, `${design || 'standard'}, ${viewport.width} px, ${category}: beside the category and the hint ${free} px are free`);
+      }
+    }
+  },
+  'a fund without facts has its name in the middle of its row on a wide page': async (page) => {
+    await openSplit(page, splitState());
+    await seesText(page, CALM);
+    for (const viewport of REVIEW_SIZES.slice(1)) {
+      await page.setViewportSize(viewport);
+      const off = await splitRow(page, 'QQQ').evaluate((el) => { const row = el.getBoundingClientRect(), name = el.querySelector('.split-name').getBoundingClientRect(); return Math.abs(row.top + row.bottom - name.top - name.bottom) / 2; });
+      expect(off <= 1.5, `${viewport.width} px: the name is ${off} px away from the middle`);
+    }
+  },
+  'a change between the views of the Desk "Split" shows the same instruments and asks for no candles twice, and the last candle of a tile follows the price': async (page) => {
+    await page.clock.setFixedTime(new Date());
+    let mid = 93.02;
+    const asked = await openSplit(page, splitState({ 'EUR/USD': { lastSignal: 'buy', lastSignalAt: minutesAgo(20) } }), { favs: ['XAU/USD'], price: () => ({ json: { mid, prevMid: mid, time: new Date().toISOString() } }) });
+    await seesText(page, CALM);
+    const heads = (await splitHeads(page)).join('|'), names = (await splitNames(page)).join('|');
+    for (const view of [...TILES, 'rows', 'slim', ...TILES]) {
+      await showView(page, view);
+      if (BARS[view]) await splitRow(page, 'Gold').getByRole('img', { name: new RegExp(`^M5 candles, last ${BARS[view]}: `) }).waitFor({ timeout: SETTLE_CAP_MS });
+      await drained(page);
+      expect((await splitNames(page)).join('|') === names && (await splitHeads(page)).join('|') === heads, `${view} shows other instruments or sections`);
+    }
+    expect(asked.live.length > 20 && new Set(asked.live).size === asked.live.length, `${asked.live} ask for candles`);
+    for (const [i, view] of TILES.entries()) {
+      await showView(page, view);
+      mid = 97 + i;
+      await splitRow(page, 'Gold').getByRole('img', { name: new RegExp(`last ${BARS[view]}: .* to ${mid}$`) }).waitFor({ timeout: SETTLE_CAP_MS });
+    }
+  },
   'the Desk "Split" starts with the view "Rows", keeps another choice after a reload, and shares no size with "Standard"': async (page) => {
     await page.addInitScript(() => { if (!localStorage.getItem('ms-desk-size')) localStorage.setItem('ms-desk-size', 'L'); });
     await openSplit(page, splitState());
     const shows = async (want, when) => {
       await seesText(page, CALM);
-      await page.locator(`.split-lines.${want}`).first().waitFor({ timeout: SETTLE_CAP_MS });
-      expect(await viewOf(page) === want && (await page.locator('.split-chart').count() > 0) === (want === 'rows'), `${when}: the list has the view ${await viewOf(page)}`);
+      await page.locator(`:is(.split-lines, .wall).${want}`).first().waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await viewOf(page) === want && (await page.locator('.split-chart').count() > 0) === (want !== 'slim'), `${when}: the list has the view ${await viewOf(page)}`);
     };
     await shows('rows', 'without a value');
-    await viewButton(page, 'Slim').click();
-    await shows('slim', 'after the choice');
-    await page.reload({ waitUntil: 'load' });
-    await shows('slim', 'after a reload');
+    for (const view of [...TILES, 'slim']) {
+      await showView(page, view);
+      await shows(view, 'after the choice');
+      await page.reload({ waitUntil: 'load' });
+      await shows(view, 'after a reload');
+    }
     const size = () => page.evaluate(() => localStorage.getItem('ms-desk-size'));
     await page.evaluate(() => localStorage.setItem('ms-desk', 'standard'));
     await page.reload({ waitUntil: 'load' });
@@ -3825,17 +4010,18 @@ Object.assign(PAGE_CHECKS, {
         await page.locator('.page:not([inert])').waitFor({ timeout: SETTLE_CAP_MS }); // beside a wide page the copilot stops covering it, a moment after the resize
         const width = await page.locator('.page').evaluate((el) => el.clientWidth), when = `${width} by ${viewport.height} px, ${category}, copilot ${open}`, places = [];
         expect(await counter.isVisible() === (category !== 'all' && width < 1180), `${when}: the counter`);
-        for (const view of ['Rows', 'Slim']) {
+        for (const view of Object.keys(BARS).map(viewName)) {
           const words = viewButton(page, view), select = viewSelect(page), control = width >= 1100 ? words : select;
           expect(await words.isVisible() === width >= 1100 && await select.isVisible() === width < 1100, `${when}: the control has the wrong form`);
           if (width >= 1100) await words.click(); else await select.selectOption({ label: view });
-          expect(await frames(page).count() === Number(view === 'Rows'), `${when}: "Candles" shows in ${view}`);
-          if (view === 'Rows') expect(await page.getByText('72 bars, 6 h', { exact: true }).isVisible() === width >= 1100, `${when}: the number of bars`);
+          expect(await frames(page).count() === Number(view !== 'Slim'), `${when}: "Candles" shows in ${view}`);
+          const length = { Rows: '72 bars, 6 h', 'Small tiles': '48 bars, 4 h', 'Big tiles': '96 bars, 8 h' }[view];
+          if (length) expect(await page.getByText(length, { exact: true }).isVisible() === width >= 1100, `${when}: the number of bars`);
           const { x, y } = await (width >= 1100 ? viewButton(page, 'Slim') : control).boundingBox(), { height } = await page.locator('.split-title').boundingBox();
           places.push(`${x} ${y}`);
           expect(height < (width < 700 ? 100 : 50), `${when}: in ${view} the head is ${height} px high`);
         }
-        expect(places[0] === places[1], `${when}: the control moves from ${places[0]} to ${places[1]}`);
+        expect(new Set(places).size === 1, `${when}: the control moves: ${places.join(', ')}`);
       }
     }
   },
@@ -3848,20 +4034,27 @@ Object.assign(PAGE_CHECKS, {
     state['/settings'].settings.bot.bots = { 'NAS100/USD|M15': { enabled: true }, 'NAS100/USD|H1': { enabled: true }, 'EU50/EUR|M5': { enabled: true } };
     await openSplit(page, state, { price: (slug) => ({ 'de30-eur': { json: { mid: 24987.15, prevMid: 1, time: minutesAgo(600) } }, 'btc-usd': { json: { mid: 98920.55, prevMid: 1, time: minutesAgo(600) } }, 'alp-spy': { status: 409, json: { error: 'closed', code: 'market_closed' } } }[slug] ?? {}) });
     for (const text of ['Agent position needs attention: open it', 'Bot paused · M15', 'Price data stopped', 'Paper short −1234.56', 'Bot on · M5']) await seesText(page, text);
-    for (const design of ['', ...LOOKS.design]) for (const view of ['rows', 'slim']) for (const viewport of [...REVIEW_SIZES, { width: 740, height: 900 }]) {
+    for (const design of ['', ...LOOKS.design]) for (const view of ['rows', 'slim', ...TILES]) for (const viewport of [...REVIEW_SIZES, { width: 740, height: 900 }]) {
       const when = `${design || 'standard'}, ${view} at ${viewport.width} px`;
       await page.setViewportSize(viewport);
-      await page.evaluate((name) => { if (name) document.documentElement.dataset.design = name; else delete document.documentElement.dataset.design; scrollTo(0, 0); }, design);
-      if (viewport.width >= 1100) await viewButton(page, view === 'rows' ? 'Rows' : 'Slim').click(); else await viewSelect(page).selectOption(view);
+      await useDesign(page, design);
+      await showView(page, view);
       await priced(page);
       const faults = await page.evaluate(rowFaults);
       expect(!faults.length, `${when}: ${faults.join('; ')}`);
       const found = await page.evaluate(() => {
-        const rows = [...document.querySelectorAll('.split-row')].map((el) => el.getBoundingClientRect()), stocks = [...document.querySelectorAll('[aria-label="US stocks"] .split-row')].map((el) => el.getBoundingClientRect());
-        return { low: Math.min(...rows.map((r) => r.height)), plain: stocks[0].height, columns: new Set(stocks.map((r) => r.left)).size, chart: document.querySelector('.split-chart')?.getBoundingClientRect().height };
+        const rows = [...document.querySelectorAll(':is(.split-row, .wall .tile)')].map((el) => el.getBoundingClientRect()), stocks = [...document.querySelectorAll(':is([aria-label="US stocks"] .split-row, .split-list > .wall .tile)')].map((el) => el.getBoundingClientRect());
+        return { low: Math.min(...rows.map((r) => r.height)), plain: stocks[0].height, columns: new Set(stocks.map((r) => r.left)).size, chart: Math.min(...[...document.querySelectorAll('.split-chart')].map((el) => el.getBoundingClientRect().height)) };
       });
-      const wide = viewport.width >= 900, want = view === 'slim' ? { low: wide ? 28 : 44, columns: wide ? 2 : 1, chart: undefined } : { low: viewport.height === 340 ? 48 : 66, columns: 1, chart: viewport.width === 740 || wide ? 56 : 40 };
-      expect(Math.floor(found.low) >= want.low && found.columns === want.columns && found.chart === want.chart && (view === 'rows' ? !wide || found.plain <= 70 : !wide || found.plain === 28), `${when}: the rows are ${JSON.stringify(found)}`);
+      if (!BARS[view]) found.chart = undefined;
+      const wide = viewport.width >= 900, i = [390, 740, 844, 1440, 1728].indexOf(viewport.width);
+      if (isTiles(view)) {
+        const small = view === 'small-tiles', columns = (small ? [2, 3, 4, 5, 6] : [1, 2, 2, 3, 4])[i], chart = small ? 48 : viewport.height === 340 ? 76 : 120;
+        expect(found.columns === columns && found.chart >= chart && found.chart < chart + 1, `${when}: the tiles are ${JSON.stringify(found)}`);
+        if (!design && viewport.width === 1440) expect(small ? found.low === 118 : found.low >= 200 && found.low <= 281, `${when}: the lowest tile has ${found.low} px`);
+      }
+      const want = view === 'slim' ? { low: wide ? 28 : 44, columns: wide ? 2 : 1, chart: undefined } : { low: viewport.height === 340 ? 48 : 66, columns: 1, chart: viewport.width === 740 || wide ? 56 : 40 };
+      if (!isTiles(view)) expect(Math.floor(found.low) >= want.low && found.columns === want.columns && found.chart === want.chart && (view === 'rows' ? !wide || found.plain <= 70 : !wide || found.plain === 28), `${when}: the rows are ${JSON.stringify(found)}`);
       if (view === 'rows' && viewport.width === 390) { // an old price and its time stand on one line and take no more width than a current price
         const priceBox = async (slug, shown) => {
           const price = page.locator(`.split-row a[href^="/instruments/${slug}"] .split-price`);
@@ -3962,18 +4155,19 @@ Object.assign(PAGE_CHECKS, {
     await searchBox(page).press('Enter');
     await page.waitForURL(`${BASE}/instruments/xau-usd?granularity=M5`, { timeout: SETTLE_CAP_MS });
   },
-  'a row of the Desk "Split" says inside the line why it has no candles, and a closed fund keeps its last ones': async (page) => {
+  'a row and a tile of the Desk "Split" say inside the line or the tile why they have no candles, and a closed fund keeps its last ones': async (page) => {
     const refusal = (status, code, error = code) => ({ status, json: { error, code } });
     const answers = { 'alp-qqq': refusal(400, 'no_timeframe'), 'xau-usd': refusal(503, 'prices_off', OANDA_OFF), 'xag-usd': refusal(502, 'down') };
     await page.addInitScript(() => localStorage.setItem('ms-desk-gran', 'H1')); // the timeframe that a fund does not have
     await openSplit(page, splitState(), { favs: ['ALP/QQQ', 'XAU/USD', 'XAG/USD', 'ALP/SPY'], live: (slug) => answers[slug] ?? {}, price: (slug) => (slug === 'alp-spy' ? refusal(409, 'market_closed') : {}) });
-    for (const viewport of [...REVIEW_SIZES.slice(0, 3), { width: 740, height: 340 }]) {
+    for (const view of ['rows', ...TILES]) for (const viewport of [...REVIEW_SIZES.slice(0, 3), { width: 740, height: 340 }]) {
       await page.setViewportSize(viewport);
+      await showView(page, view);
       for (const [name, text] of [['QQQ', NO_CANDLES('H1')], ['Gold', `${OANDA_OFF}.`], ['Silver', 'H1 candles could not be loaded'], ['SPY', 'Market closed']]) {
         const row = splitRow(page, name);
         await row.scrollIntoViewIfNeeded();
         await seesText(row, text);
-        if (name === 'SPY') await row.getByRole('img', { name: /^H1 candles, last 72: / }).waitFor({ timeout: SETTLE_CAP_MS });
+        if (name === 'SPY') await row.getByRole('img', { name: new RegExp(`^H1 candles, last ${BARS[view]}: `) }).waitFor({ timeout: SETTLE_CAP_MS });
         const inside = await row.getByText(text, { exact: true }).evaluate((el) => {
           const range = document.createRange(), line = (el.closest('.split-chart') ?? el).getBoundingClientRect();
           range.selectNodeContents(el);
