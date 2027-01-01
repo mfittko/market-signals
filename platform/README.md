@@ -146,7 +146,8 @@ You supply the rest:
 3. A model provider with its key, on the Settings page. The provider `claude-code` needs no key. Pushover keys are optional.
    From then on, the alert filter makes paid calls for the watched pairs ([provider table](../docs/job-owners.md#alerts)).
 4. The watched pairs, in the card "Signal alerts per instrument" on the Settings page, which has a box for each timeframe
-   of each instrument that has signals, and a first strategy on the Strategies page.
+   of each instrument of OANDA, and a first strategy on the Strategies page. You switch the signal alerts of
+   an Alpaca instrument on with the box on its own page (see [Signal alerts of Alpaca](#signal-alerts-of-alpaca)).
    A new copy watches BCO/USD M5. The Desk shows only instruments with a bot or agent until you press "Show all instruments".
    The search box "Find an instrument" also finds an instrument without a bot or agent.
 5. The first bot, with "Add bot" on the page Bots, and an agent, with "Add agent for M5" in
@@ -1769,7 +1770,9 @@ A store that already holds more than 20 pairs, or a pair of a missing instrument
 - OANDA comes first. The `alpaca_flips` hook is the last step of a [cycle](#cycle-runner), so a slow filter delays no message and
   no bot of OANDA. It also ends before the next cycle of OANDA can start, even when its own cycle started late. It asks
   the filter through breakers of its own, so its failed calls leave the filter of OANDA open. The flips that do not fit
-  into this time wait for the next cycle. A flip that is too old then is not stored.
+  into this time wait for the next cycle. A flip whose filter call is cut off at the end of this time is sent without the
+  filter, with a reason that starts with `filter error:`, and only the flips after it wait for the next cycle. A flip that
+  is too old then is not stored.
 - After a stop or a long cycle, the cycle runner catches up on the older buckets. The `alpaca_flips` hook skips them, because
   the current bucket of OANDA waits for them. The current bucket then handles only the last flip of a pair, and only while
   it is fresh. An older flip, an earlier one of two flips, and a flip of the last bar of a session whose bucket ended

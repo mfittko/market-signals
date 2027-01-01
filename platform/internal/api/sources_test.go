@@ -522,4 +522,9 @@ func TestTheSettingsRouteLimitsTheWatchedPairsOfAlpaca(t *testing.T) {
 	patch(pairs(1, "ALP/t0|M5"), missing, again)
 	storedStock(t, d, "NEW", "stock")
 	patch(pairs(1, "ALP/NEW|M30"), "200", "")
+
+	// an enabled flat bot without a list trades every watched pair
+	testutil.StoreSettings(t, d, map[string]any{"watchers": pairs(1), "bot": map[string]any{"enabled": true}})
+	patch(pairs(1, "ALP/NEW|M5"), "409 market_without_signals", "Name the pairs of the bot in bot.watchers or switch it off first.")
+	patch(pairs(1, "ALP/NEW|H1"), "400 alpaca_timeframe", "Choose M1, M5, M15 or M30.")
 }

@@ -24,10 +24,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func okAnswer(body string) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
 }
@@ -100,7 +96,7 @@ func TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda(t *testing.T) {
 			}
 			gw := runtime.NewGateway(storeSource(d), log)
 			gw.Record = api.RecordSpend(d)
-			gw.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			gw.HTTP = &http.Client{Transport: chatTransport(func(r *http.Request) (*http.Response, error) {
 				select {
 				case <-time.After(slow):
 					return okAnswer(`{"choices":[{"message":{"role":"assistant","content":"{\"alert\":true,\"reason\":\"ok\"}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`), nil
@@ -203,7 +199,7 @@ func TestAWatchedFundAndStockGiveOneMessagePerFlip(t *testing.T) {
 		addAlpaca(t, r.d, "AAPL", "stock")
 		r.set(t, settings.FromAPI, map[string]any{"watchers": "A/USD|M5,ALP/SPY|M5,ALP/AAPL|M5"})
 		var now time.Time
-		service := roundTrip(func(req *http.Request) (*http.Response, error) {
+		service := chatTransport(func(req *http.Request) (*http.Response, error) {
 			q := req.URL.Query()
 			from, err := time.Parse(time.RFC3339, q.Get("start"))
 			if err != nil || q.Get("timeframe") != "5Min" {

@@ -51,6 +51,7 @@ const (
 	AlpacaTimeframe AlpacaPairError = "Alpaca instruments have no signal alerts in this timeframe. Choose M1, M5, M15 or M30."
 	AlpacaPairLimit AlpacaPairError = "20 pairs of Alpaca instruments are watched already, which is the limit. Stop watching another Alpaca pair first."
 	AlpacaMissing   AlpacaPairError = "This Alpaca instrument does not exist or was removed. Add it again in Settings, tab Providers."
+	AlpacaFlatBot   AlpacaPairError = "A paper bot without a list of pairs is on and would trade this instrument. Name the pairs of the bot in bot.watchers or switch it off first."
 )
 
 // checkAlpacaPairs refuses a pair of another source than oanda that after watches and before does not, unless it is an
@@ -562,11 +563,15 @@ func WriteTx(ctx context.Context, tx *sql.Tx, o Origin, patch map[string]any, ba
 	if slices.ContainsFunc(changed, func(k string) bool {
 		return k == "watchers" || k == "bot" || k == "instrument" || k == "granularity"
 	}) {
-		if addsNoSignals(cur.Values, next) {
+		refused := addsNoSignals(cur.Values, next)
+		if refused && (slices.Contains(changed, "bot") || slices.Contains(changed, "instrument")) {
 			return fail(ErrNoSignals)
 		}
 		if err := checkAlpacaPairs(ctx, tx, cur.Values, next); err != nil {
 			return fail(err)
+		}
+		if refused { // the bot did not change, so a flat bot without a list would trade the new pair
+			return fail(AlpacaFlatBot)
 		}
 		// The position rule comes before the bot rule: disabling the bot, the recovery of the bot rule, does not free the pair
 		// while the position is open.
