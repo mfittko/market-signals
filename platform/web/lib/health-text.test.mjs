@@ -109,3 +109,24 @@ test('prices stopped for a named pair, and for a stale row while the keeper is s
   for (const none of [undefined, null]) assert.equal(priceStopped(row('XAU/USD', true), none), false, 'no fault list');
   assert.equal(priceStopped(row('XAU/USD', false), [fault('other', 'XAU/USD|M5')]), false);
 });
+
+test('a fault that names only other instruments stops a stale Alpaca row only during the trading hours of an unfinished sweep', () => {
+  const night = Date.UTC(2026, 11, 30, 1), session = Date.UTC(2026, 11, 29, 16);
+  const holiday = Date.UTC(2027, 0, 1, 16), afterEarlyClose = Date.UTC(2026, 11, 24, 19);
+  const failing = (symbols) => fault('feed_unreachable', `the candle keeper could not fetch or store ${symbols.map((s) => `${s}|M5`).join(', ')}`);
+  const sweep = fault('feed_unreachable', 'the candle keeper has not finished a sweep for over 5 minutes');
+  const stopped = (symbol, faults, now, stale = true) => priceStopped({ symbol, stale }, faults, now);
+  const others = [failing(['XAU/USD', 'ALP/QQQ'])];
+  for (const [now, when] of [[night, 'at night'], [holiday, 'on a holiday'], [afterEarlyClose, 'after an early close'], [session, 'during the session']]) {
+    assert.equal(stopped('ALP/SPY', others, now), false, when);
+  }
+  const unfinished = [fault('feed_unreachable', `${others[0].detail}; ${sweep.detail}`)];
+  assert.equal(stopped('ALP/SPY', unfinished, session), true, 'an unfinished sweep during the session');
+  assert.equal(stopped('ALP/SPY', unfinished, session, false), false, 'a row that is not stale');
+  assert.equal(stopped('ALP/SPY', unfinished, night), false, 'an unfinished sweep at night');
+  assert.equal(stopped('XAG/USD', others, night), true, 'an OANDA row');
+  for (const stale of [true, false]) assert.equal(stopped('ALP/QQQ', others, night, stale), true, 'the fault names the row');
+  assert.equal(stopped('ALP/SPY', [sweep], night), true, 'no fault names an instrument');
+  assert.equal(stopped('ALP/SPY', [sweep, fault('feed_age', 'behind for XAU/USD|M5')], night), false, 'another fault names an instrument');
+  assert.equal(stopped('ALP/SPY', [sweep, fault('filter_failing', 'XAU/USD|M5')], night), true, 'only a feed fault names instruments');
+});
