@@ -483,6 +483,26 @@ arrange its parts:
 - Only a big tile shows the values of the candle below the pointer.
 - In "Rows" below 700 px of page width, the time of an old price stands below the price and beside the chart.
 
+Each view stays calm while the operator uses it:
+
+- New values show at once. The order, the sections and the members of "Mine" rest while the pointer is over the list, while a
+  finger touches the page, and for 3 seconds after the last key, touch or scroll, or after the pointer leaves the list.
+- While a new order waits, "3 need you" already has the new number, and the head shows "Update the order". The new order comes
+  with this button, when the rest ends, or with a search or a choice of category, "Mine" or view. A pointer that stays over the
+  list holds the order without a limit. A changed star also waits. The button takes the room of the number of bars and, below
+  900 px of page width, of the words "Candles" and "View", so that the head gets no new row.
+- The order can rest only after the first answer of each read, so that a fault or a position is not missing after a load.
+- "Nothing needs you." goes away at once when it is no longer true, and its room stays, so that no row moves. A new text waits
+  for the end of the rest. Only a text such as "Positions could not be read" shows at once, and at the top of the page the rows
+  move once for it.
+- When the page changes around the list, or a row changes its height, the first visible instrument keeps its place on the
+  screen, except at the top of the page.
+- The way back from the page of an instrument leads to the same category, "Mine" and place. This is only in the memory of the
+  page, so a reload shows "All instruments". It also holds after a detour from the instrument over another page to the Desk.
+
+`keepOrder` in `web/lib/desk-order.ts` joins the resting order with the new values, and `Anchor` in `DeskSplit.tsx` keeps the
+place and the focus. `keep` keeps the place when a row changes its height without an update of the list.
+
 A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
 `config/candle-symbols.json`.
 
