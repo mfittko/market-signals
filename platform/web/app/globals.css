@@ -257,7 +257,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .split-row .fav { width: 44px; height: 44px; } :is(.split-row, .split-views) :focus-visible { outline-offset: -2px; }
 .split-row > a { align-content: center; align-items: center; min-height: 44px; padding: 4px 12px 4px 4px; color: inherit; overflow-wrap: anywhere; } .split-row > a:hover { text-decoration: none; }
 .split-row > :is(a, span):first-child { grid-column: 1 / -1; padding-left: 12px; } /* a line without a star */
-.split-name { grid-area: name; } .split-facts { grid-area: facts; display: flex; flex-wrap: wrap; align-items: center; gap: 1px 10px; } .split-facts:empty { display: none; }
+.split-name { grid-area: name; } .split-foot { display: contents; } .split-facts { grid-area: facts; display: flex; flex-wrap: wrap; align-items: center; gap: 1px 10px; } .split-facts:empty { display: none; }
 .split-price { grid-area: price; line-height: 18px; text-align: right; font-weight: 600; white-space: nowrap; } .split-price.muted { font-weight: 400; }
 .split-desk :is(.chip, .pill, .bot-on) { border-radius: min(var(--radius), 5px); } .split-row :is(.chip, .pill, .bot-on) { padding-block: 0; }
 .split-row .warnings { grid-column: 2; padding-left: 4px; } .split-row .warnings:empty { display: none; }
@@ -274,23 +274,41 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .slim::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--border); border-radius: inherit; pointer-events: none; }
 .slim .split-row { break-inside: avoid; border-top: 1px solid var(--border); } .slim .split-row > a { display: flex; gap: 0 12px; }
 /* During a search the lines fill from left to right, so that a late match at the end moves no line. A grid has no column rule, so each line draws it at its right edge, and in the last column it lies under the border of the list. */
-.slim.by-line { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(520px, 100%), 1fr)); } .slim.by-line .split-row { box-shadow: inset -1px 0 var(--border); }
+.slim.by-line { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(520px, 100%), 1fr)); } .slim.by-line .split-row { align-content: start; /* beside a higher late match the name stays at its place */ box-shadow: inset -1px 0 var(--border); }
 /* the first name is always whole, and a second name without room wraps to a line that is cut off */
-.slim .split-name { flex: 1 0 0; display: flex; flex-wrap: wrap; gap: 0 8px; min-width: min-content; height: 20px; line-height: 20px; overflow: hidden; } .slim strong { white-space: nowrap; } .slim .comma { display: none; }
+.slim .split-name { flex: 1 0 0; min-width: min-content; } :is(.slim, .wall) .split-name { display: flex; flex-wrap: wrap; gap: 0 8px; height: 20px; line-height: 20px; overflow: hidden; } :is(.slim, .wall .split-name) strong { white-space: nowrap; } :is(.slim, .wall) .comma { display: none; }
 .slim .signal { order: 1; min-width: 97px; } .slim .split-price { order: 1; display: flex; flex-direction: row-reverse; gap: 8px; min-width: 66px; }
 @container page (min-width: 900px) { /* a mouse needs no 44 px */
   .slim .split-row { grid-template-columns: 32px minmax(0, 1fr); } .slim .fav { width: 32px; height: 27px; min-height: 0; font-size: 17px; } .slim .split-row > a { min-height: 27px; padding-block: 0; } .split-list .notice { min-height: 26px; }
 }
-@container page (max-width: 1179px) { .split-title h2 { display: none; } }
-@container page (max-width: 1099px) { .split-title .seg, .bars-note { display: none; } } @container page (min-width: 1100px) { .view-select { display: none; } }
-@container page (min-width: 700px) and (max-width: 899px) { /* beside the counter the category and the search give way, so that the head stays in one row */
-  .split-title:has(> .ghost) > :is(.category, .find) { flex: 1 1 80px; } .split-title:has(> .ghost) > .category { flex-grow: 2; max-width: 180px; } .split-title > .ghost { padding-inline: 8px; }
+/* Tiles: the cards of the Desk. Each tile spans two lines of the grid, and the heading of a section stands in the first one, so that it moves no tile. */
+.wall { --tile: 200px; --chart: 48px; list-style: none; margin: 0; padding: 0; display: grid; column-gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(var(--tile), 100%), 1fr)); } .split-lines + .wall { margin-top: 10px; }
+.wall > li { grid-row: span 2; display: grid; grid-template: subgrid / minmax(0, 1fr); } .wall h3 { align-self: end; margin: 2px 0 4px; color: var(--text); }
+.wall .tile { grid-row: 2; position: relative; margin-bottom: 10px; } .wall .fav { position: absolute; top: 4px; right: 4px; z-index: 2; } /* also above the link that has the focus */
+.wall .inst { display: flex; flex-direction: column; gap: 6px; } .wall .split-name { padding-right: 24px; } .wall .split-name strong { font-size: 14px; }
+.wall .split-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 2px 8px; min-height: 20px; } .wall .split-price { display: flex; align-items: baseline; gap: 6px; }
+.wall .split-chart { flex: 1; display: grid; height: auto; min-height: var(--chart); } .wall .split-chart svg { position: absolute; inset: 0; height: 100%; } /* a tile with fewer facts than its neighbours gives the free height to its candles */
+.wall.by-line .tile { align-self: start; } /* during a search each tile keeps its own height, so that a higher late match in its line does not stretch it */
+.small-tiles .inst { padding: 8px 10px; } .small-tiles :is(.chip, .pill, .bot-on) { padding: 0 7px; } .small-tiles .split-foot { order: 1; } .desk-page .small-tiles .attention { padding: 5px 10px; }
+.big-tiles { --tile: 340px; --chart: 120px; column-gap: 12px; } .big-tiles .tile { margin-bottom: 12px; } .big-tiles .fav { top: 8px; right: 8px; } .big-tiles .split-name { height: 24px; line-height: 24px; } .big-tiles .split-name strong { font-size: 16px; } .big-tiles .split-price { font-size: 20px; line-height: 24px; }
+.big-tiles .split-chart { pointer-events: auto; } .big-tiles .split-chart:last-child svg + div { top: auto !important; bottom: 0; } /* without facts below it, the field with the values of a candle stands in the chart and covers no other tile */
+.split-details { display: grid; gap: 3px; } .split-details > div { display: flex; justify-content: space-between; gap: 2px 12px; } .split-details > div > :last-child { text-align: right; overflow-wrap: anywhere; }
+@container page (max-width: 899px) { /* a finger needs 44 px */
+  .wall .fav { top: 0; right: 0; width: 44px; height: 44px; } .wall .split-name { padding-right: 32px; } .desk-page .wall .attention { padding-block: 13px; }
 }
+@container page (max-width: 1179px) { .split-title h2 { display: none; } .split-title { column-gap: 10px; } /* beside the counter the search has a short hint and gives its room to the category */
+  .split-title:has(> .ghost) > .category { flex: 9 1 120px; max-width: 180px; } .split-title:has(> .ghost) > .find { flex: 1 1 56px; padding-inline: 8px; } .split-title > .ghost { padding-inline: 8px; }
+}
+/* WebKit on Linux draws wider selects, so the narrowest head in one row hides the word "View". The category has a fixed width there, because two widths that grow together leave a part of a pixel that moves the view control. */
+@container page (min-width: 700px) and (max-width: 799px) { .view-select span { display: none; } .split-title { flex-wrap: nowrap; column-gap: 6px; } .split-title:has(> .ghost) > .category { flex: 0 0 164px; } }
+@container page (max-width: 1099px) { .split-title .seg, .bars-note { display: none; } } @container page (min-width: 1100px) { .view-select { display: none; } }
+@container page (min-width: 700px) { .rows a:has(.split-facts:empty) .split-name { grid-row: 1 / -1; align-self: center; } }
 @container page (max-width: 699px) {
   /* the controls stand in a second row, and the view control at its right side */
-  .split-title { gap: 4px 10px; } .split-title > :is(.category, .find) { flex: 1 1 0; } .split-title:has(> .ghost) .category { flex-grow: 2; } .split-title > .ghost { padding-inline: 8px; } .split-title::after { content: ''; flex-basis: 100%; order: 1; } .split-title > label { order: 2; } .split-title .view-select { margin-left: auto; }
+  .split-title { gap: 4px 10px; } .split-title > :is(.category, .find) { flex: 1 1 0; } .wall { --tile: 156px; column-gap: 8px; } .big-tiles { --tile: 340px; } .small-tiles .fav { padding-left: 10px; /* moves the sign away from a long name, and the tap area stays */ } .split-title::after { content: ''; flex-basis: 100%; order: 1; } .split-title > label { order: 2; } .split-title .view-select { margin-left: auto; }
   .rows { --chart: 40px; } .rows .split-row > a { grid-template: 'name price' auto 'chart chart' auto 'facts facts' auto / minmax(0, 1fr) auto; gap: 3px 12px; } .rows .fav { height: 44px; margin-top: -6px; }
-  .rows .split-price { display: flex; flex-direction: row-reverse; gap: 8px; min-width: 146px; } /* room for an old price such as "98920.55 Wed 22:59" on one line, so that no line grows when it arrives; only a longer price takes room from the name */
+  /* the time of an old price stands below it and beside the chart, which gives it the width, so that no line grows and no name wraps when it arrives */
+  .rows .split-price { position: relative; align-self: start; min-width: 72px; } .rows .split-price .small { position: absolute; top: calc(100% + 4px); right: 0; } .rows a:has(.split-price .small) .split-chart { margin-right: 76px; }
   .slim .split-row > a { display: grid; grid-template: 'name price' auto 'facts facts' auto / minmax(0, 1fr) auto; gap: 0 10px; padding-block: 2px; } .slim .split-facts { font-size: 12px; line-height: 17px; } .slim .signal { min-width: 0; } .slim .bot-on { padding: 0; background: none; box-shadow: none !important; /* the outline of the design Ledger */ }
 }
 @container page (min-width: 1180px) {
@@ -300,7 +318,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 }
 @media (max-height: 500px) { /* on a phone that is held sideways the list comes first, its rows are low, and it ends before the bubble of the copilot */
   .split-list { padding-right: 52px; } @container page (max-width: 1179px) { .split-side { order: 1; margin-top: 8px; } }
-  @container page (min-width: 700px) { .rows { --chart: 40px; } .rows .split-row > a { grid-template-columns: 322px minmax(0, 1fr) minmax(96px, auto); min-height: 48px; padding-block: 3px; } }
+  @container page (min-width: 700px) { .rows { --chart: 40px; } .rows .split-row > a { grid-template-columns: 322px minmax(0, 1fr) minmax(96px, auto); min-height: 48px; padding-block: 3px; } .small-tiles { --tile: 170px; } .big-tiles { --chart: 76px; } }
 }
 .good-t { color: var(--good); } .bad-t { color: var(--bad); }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }

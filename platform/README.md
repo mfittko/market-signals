@@ -400,7 +400,8 @@ Each change of a console page meets this standard, phones that are held sideways
      the menu and the row "Paper bots" and "Strategies" are at least 44 px high, and the title lines of raw data (`.json`) at least 24 px. The smoke test measures
      them. Text areas, checkboxes, links in the text, buttons that look like a link and the row buttons in the table of
      versions have no smallest height. The star of a tile keeps its own smallest size of 28 by 28 px. In the view "Slim" of
-     the Desk "Split", the lines and stars are 28 and 27 px high from 900 px of page width on.
+     the Desk "Split", the lines and stars are 28 and 27 px high from 900 px of page width on. Below this width the star of
+     each of its tiles has 44 by 44 px.
    - Something that can be pressed is never a pill. In Standard, the bot link and the label "Signal alerts" on the
      instrument page have the corner `--radius`. The bot mark inside a Desk tile or a list row may be round, because the
      mark is only a part of the larger link.
@@ -421,9 +422,9 @@ The copilot repeats only the height: in `beside` in `web/components/Copilot.tsx`
 
 ## The Desk "Split"
 
-"Desk" in Settings, tab "Theme", chooses between the Desk with tiles, "Standard", and a Desk with categories and one list,
+"Desk" in Settings, tab "Theme", chooses between the present Desk, "Standard", and a Desk with categories and one list,
 "Split (in test)". The browser keeps the choice as `ms-desk` with the value `split`. Without this value, or with blocked
-storage, the Desk with tiles shows. `web/components/DeskSplit.tsx` draws the list from the reads of `web/app/page.tsx`, and
+storage, "Standard" shows. `web/components/DeskSplit.tsx` draws the list from the reads of `web/app/page.tsx`, and
 `web/lib/desk-order.ts` holds its order, groups, short names and search.
 
 "All instruments" shows each instrument once, in the first section that fits:
@@ -442,29 +443,44 @@ storage, the Desk with tiles shows. `web/components/DeskSplit.tsx` draws the lis
 - The box "Mine" limits each category to the favourites and to instruments with a bot, an active agent, an open paper
   position or an agent position that needs attention. For the copilot it is the filter "Only with a bot or agent".
 - A [search](#search-for-an-instrument) covers all instruments, also by category and group. Enter waits for the answer of the
-  api or its failure, at most 2 seconds, and then opens the first match. A click on a row ends this wait.
+  api or its failure, at most 2 seconds, and then opens the first match. Any click on the page ends this wait.
 - An OANDA price or an Alpaca trade that is more than 15 minutes old is grey and shows its weekday and time.
 - From 1180 px of page width, without the copilot, the categories stand beside the list. A narrower page has a select. Below
   700 px the facts of an instrument stand below its name.
 
-The head chooses between two views of the same list. `DISPLAYS` in `DeskSplit.tsx` holds them, one component draws an
-instrument in each of them, and the classes `.slim` and `.rows` in `web/app/globals.css` arrange its parts:
+The head chooses between four views of the same list. `DISPLAYS` in `DeskSplit.tsx` holds them, one component draws an
+instrument in each of them, and the classes `.slim`, `.rows`, `.small-tiles` and `.big-tiles` in `web/app/globals.css`
+arrange its parts:
 
-| View | Shows | Height of a line |
+| View | Shows | Height of a line or a tile |
 |---|---|---|
 | Slim | No candles. As many columns of at least 520 px as fit, two at 1440 px. During a search the columns fill line by line, so that a late match moves no instrument. | 28 px, and at least 44 px below 900 px of page width |
 | Rows | 72 candles between the facts and the price, or below the name under 700 px of page width | At least 66 px. From 700 px of page width on a screen of at most 500 px of height, at least 48 px. |
+| Small tiles | 48 candles, the price and the marks. Five tiles in a line at 1440 px, two on an upright phone. | From 118 px on in the design Standard, the chart at least 48 px |
+| Big tiles | 96 candles and each fact with its name, also closed trades and the agents that are off. Three tiles in a line at 1440 px, one on an upright phone. | The chart has at least 120 px, and 76 px from 700 px of page width on a screen of at most 500 px of height. |
 
 - "Rows" shows first. The browser keeps the view as `ms-desk-view`, apart from `ms-desk-size` of "Standard". An unknown value
   and blocked storage also give "Rows".
-- From 1100 px of page width the views are buttons, and below it a select with the label "View".
-- "Candles" holds for "Standard" and "Split" (`ms-desk-gran`). In "Rows", a row and Enter in the search open the instrument in
-  this timeframe. "Slim" has no "Candles", and its links name no timeframe. The timeframe of a paused bot comes first.
-- Only a row at most 200 px outside the screen asks for candles. `MiniCandles` keeps the newest 96 bars of an answer and
-  the last refusal for the page, so a change of the view within 29 seconds sends no request for an instrument with a stored
-  answer or refusal. A row of "Rows" asks with `tile=1` and follows the rules of a Desk tile, also for the 4 places and the
-  reuse of bars. A row without the chosen timeframe asks again only when it starts anew, for example after a change of the
-  view, and its refusal is more than 29 seconds old.
+- From 1100 px of page width the views are buttons, and below it a select with the label "View". From 700 to 799 px the
+  label is hidden and stays the name for screen readers.
+- "Candles" holds for "Standard" and "Split" (`ms-desk-gran`). In "Rows" and both tile views, a click and Enter in the search
+  open the instrument in this timeframe. "Slim" has no "Candles", and its links name no timeframe. The timeframe of a paused
+  bot comes first.
+- Only a row or a tile at most 200 px outside the screen asks for candles. `MiniCandles` keeps the newest 96 bars of an answer
+  and the last refusal for the page, so a change of the view within 29 seconds sends no request for an instrument with a
+  stored answer or refusal. In "Split", a chart also waits for a read that still runs and started less than 29 seconds ago. A
+  tile of "Standard" that returns to the screen during its read asks anew. A row of "Rows" and a tile ask with `tile=1` and follow the rules of a tile of "Standard", also for
+  the 4 places and the reuse of bars. A row or a tile without the chosen timeframe asks again only when it starts anew, for
+  example after a change of the view, and its refusal is more than 29 seconds old.
+- A small tile shows each state of "Needs you" that is true, in the order of that section. Without one it shows the first that
+  is true: a new signal, the bot, an older signal. Its title names each other fact. `marksOf` in `web/lib/desk-order.ts` decides.
+- The tiles of "Needs you" have their own lines. All other sections share one grid, and the heading of a section stands above
+  its first tile, also in the middle of a line. A position without its instrument and the line for more than three stopped
+  prices are lines above the tiles.
+- The tiles in one line have the same height. During a search each tile keeps its own height, so that a late match at the end
+  neither moves nor resizes a tile that already shows.
+- Only a big tile shows the values of the candle below the pointer.
+- In "Rows" below 700 px of page width, the time of an old price stands below the price and beside the chart.
 
 A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
 `config/candle-symbols.json`.
