@@ -1994,10 +1994,11 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
   reads the newest 500 stored bars up to the bar that closed in the last bar length before the cycle start, with
   supertrend period 10 and multiplier 3. A fresh last flip (at most `freshBars` bars back, default 1) is recorded in
   `signals` once, with the win rate; a flip of the same signal within 3 bars of one of the pair's newest 10 stored
-  flips gets the verdict `duplicate`. A pair without that bar or without 500 bars is skipped until a later cycle. The
-  hook sends each new tradeable flip to the LLM filter, unless the
-  [provider settings](../docs/job-owners.md#alerts) turn the filter off. For a pair that is not in
-  `mutedPairs`, it enqueues the flip alerts that the filter does not suppress, and the impulse alerts.
+  flips gets the verdict `duplicate`. A pair without 500 bars is skipped until a later cycle, and so is a pair of OANDA
+  without that bar. A [pair of Alpaca](#signal-alerts-of-alpaca) is skipped for a missing bar only when its last stored
+  bar is more than `freshBars` bars older than that bar. The hook sends each new tradeable flip to
+  the LLM filter, unless the [provider settings](../docs/job-owners.md#alerts) turn the filter off. For a pair that is
+  not in `mutedPairs`, it enqueues the flip alerts that the filter does not suppress, and the impulse alerts.
   [Alert delivery](#alert-delivery) describes the paid filter calls.
 - The `watch` hook feeds the [follow-through watches](#follow-through-watches). It works only in the M1 cycle.
   It reads the store only and makes no network call. It runs after `flips`, because a
