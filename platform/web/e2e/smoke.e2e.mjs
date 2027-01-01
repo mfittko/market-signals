@@ -2498,11 +2498,8 @@ Object.assign(PAGE_CHECKS, {
     const names = await tabs.allTextContents();
     expect(names.join() === 'Models,Providers,Filter,Alerts,Theme', `the tabs are ${names}`);
     for (const name of [...names, 'Bots']) {
-      if (name === 'Bots') await openSettings(page, '/bots');
-      else {
-        await page.getByRole('tab', { name, exact: true }).click();
-        await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-      }
+      await (name === 'Bots' ? openSettings(page, '/bots') : page.getByRole('tab', { name, exact: true }).click());
+      if (name !== 'Bots') await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       if (name === 'Alerts') await page.getByRole('checkbox', { name: 'EUR/USD H1 alerts', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       // at 721 px, the smallest width with one row for each bot, the row has the least space
       const faults = await measureLayout(page, name === 'Bots' ? [...LAYOUT_SIZES, ...[561, 720, 721].map((width) => ({ ...VIEWPORTS.desktop, width }))] : undefined);

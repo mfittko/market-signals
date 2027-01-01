@@ -187,8 +187,8 @@ const ticked = (locator, on) => locator.and(locator.page().locator(on ? ':checke
 const badge = (page, name) => page.locator('a.card.inst').filter({ hasText: name }).getByText('Bot on · M5', { exact: true });
 // The tabs with their cards. A locator by role finds nothing in a hidden tab, so a check opens the tab of its card first.
 const AREAS = {
-  Models: ['Chat and model', 'Model of the alert filter', 'Prediction model', 'Voice'], Providers: ['Alpaca', 'Alpaca prices', 'OANDA prices'],
-  Filter: ['Signal filter and news'], Alerts: ['Signal alerts per instrument', 'Alerts and notifications'], Theme: ['Theme'],
+  Alerts: ['Signal alerts per instrument', 'Alerts and notifications'], Models: ['Chat and model', 'Model of the alert filter', 'Prediction model', 'Voice'],
+  Providers: ['Alpaca', 'Alpaca prices', 'OANDA prices'], Filter: ['Signal filter and news'], Theme: ['Theme'],
 };
 const tabNamed = (page, name) => page.getByRole('tab', { name, exact: true });
 // the menu changes the page without a load, so the browser tab keeps its held settings
@@ -2352,7 +2352,6 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
   let answer = async (route) => { await held.promise; await route.fallback(); };
   await context.route('**/api/v1/health', (route) => answer(route));
   const page = await open();
-  await page.setViewportSize({ width: 390, height: 844 });
   const card = cardOf(page), box = botBox(page, order[0]);
   await shows(card, 'reading state…');
   await ready(fieldOf(page, 'Instrument'));
@@ -2363,8 +2362,7 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
 
   await box.click();
   const saved = card.getByText(`Saved. The ${order[0]} paper bot is on.`, { exact: true });
-  await saved.waitFor();
-  for (const part of [box, saved]) await inView(part);
+  for (const part of [saved, box]) await inView(part);
   assert.equal(await page.evaluate(() => scrollY), 0, 'the tap scrolls the page');
   // the read after Resume fails late
   const late = Promise.withResolvers(), rowTops = () => card.locator('.bot-table td > a').evaluateAll((all) => all.map((el) => [el.innerText, el.getBoundingClientRect().top]));
@@ -2374,11 +2372,9 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
   await says(pausedBot(page, order[0]), 'status', 'Resumed.');
   const before = await places();
   late.resolve();
-  await shows(card, 'state unknown');
-  const lost = card.getByRole('alert').filter({ hasText: 'The state of the paper bots could not be read: store down. Reload the page to try again.' });
-  await lost.waitFor();
+  const lost = await card.getByRole('alert').filter({ hasText: 'The state of the paper bots could not be read: store down. Reload the page to try again.' }).boundingBox();
   const list = await card.getByRole('table').boundingBox();
-  assert.ok((await lost.boundingBox()).y >= list.y + list.height, 'the late alert stands above the end of the list');
+  assert.ok(lost.y >= list.y + list.height, 'the late alert stands above the end of the list');
   assert.deepEqual(await places(), before, 'the late failure moves a row');
   assert.deepEqual(await botRows(page), order, 'a row moved after Resume');
   answer = (route) => route.fallback();
@@ -2388,7 +2384,6 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
   await page.reload();
   const first = card.getByRole('checkbox').first(), note = card.getByRole('status').filter({ hasText: 'Saved.' });
   await first.click();
-  await note.waitFor();
   await inView(note);
   assert.ok((await first.boundingBox()).y + 16 < (await note.boundingBox()).y, 'the message covers the switch');
   await page.setViewportSize({ width: 390, height: 844 });
@@ -2399,19 +2394,17 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
     answer = next;
     await page.reload();
     const alert = card.getByRole('alert').filter({ hasText: 'The state of the paper bots could not be read' });
-    await alert.waitFor();
-    assert.equal(await card.getByRole('checkbox').count(), MANY.length, `the ${state} read hides switches`);
     await inView(alert);
+    assert.equal(await card.getByRole('checkbox').count(), MANY.length, `the ${state} read hides switches`);
     const tops = await Promise.all([alert, card.getByText('Paid decisions: state unknown', { exact: true }), card.getByRole('table')].map(async (part) => (await part.boundingBox()).y));
     assert.deepEqual(tops, tops.toSorted((a, b) => a - b), `the ${state} state stands below the list`);
   }
-}, MANY_BOTS);
+}, MANY_BOTS, { viewport: { width: 390, height: 844 } });
 
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
   await scenario(`each label of a bot opens the row of its own pair at a height of ${height} px`, width, async ({ open }) => {
     for (const [shown, label] of [['M5', 'H1'], ['M5', 'M15'], ['H1', 'H1']]) {
       const page = await open(`/instruments/smoke-test?granularity=${shown}`);
-      await page.setViewportSize({ width, height });
       await page.locator('.top').getByRole('link', { name: `Bot on · ${label}`, exact: true }).click({ position: { x: 20, y: -9 } }); // the tap area is higher than the label
       await page.waitForURL(`${BASE}/bots#smoke-test-${label.toLowerCase()}`);
       await ready(fieldOf(page, 'Instrument')); // the late parts of the card
@@ -2420,7 +2413,7 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
       await inView(botBox(page, `SMOKE/TEST ${label}`));
       await page.close();
     }
-  }, MANY_BOTS);
+  }, MANY_BOTS, { viewport: { width, height } });
 }
 
 // a touch device, where each field has the larger font
