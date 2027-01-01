@@ -139,6 +139,8 @@ echo "$dir" && sqlite3 -bail "$dir/ms.db" <platform/deploy/rehearsal.sql
 Expected: the folder below `rehearsal`, then `delete` and `done`. Without `done`, the file can still hold keys. Then begin
 again at Rehearsal 4.
 
+The rehearsal does not test the prices of Alpaca, because this command deletes the key and the watched pairs of Alpaca.
+
 ### Rehearsal 6: Install an empty copy
 
 Check before the start: the volumes are new.
@@ -266,7 +268,7 @@ source can refuse the address of the cluster. Do not move. For another entry, re
 Open the address of the copy. Try the name and the password without a code first. Expected: the login is refused.
 
 Log in with the recovery code and [set up the authenticator](../README.md#set-up-the-authenticator). Then watch a live price
-for 10 minutes. Expected: it moves without a reload. Otherwise do not move, and tell the agent what you saw.
+of OANDA for 10 minutes. Expected: it moves without a reload. Otherwise do not move, and tell the agent what you saw.
 
 ### Rehearsal 15: Test the outside check
 
@@ -581,6 +583,12 @@ again.
 After the market opens, wait for the first candle, the first alert and the first bot decision. Press the link of the alert on
 the phone. Expected: it opens the instrument. Otherwise repeat the second command of Move 12. When candles, alerts or
 decisions are missing, read health as in Move 13. When you cannot correct it, follow [Way back](#way-back).
+
+Only when the Mac showed prices of Alpaca, check them after the exchange in New York opens. Open Settings, tab Providers, and
+press an instrument with many trades in the card "Alpaca prices", for example "S&P 500 fund". Expected: its page shows
+`live · updated` with the present time. Otherwise read the first sentence of the card. When it names a missing or refused key,
+follow [Alpaca test account](../README.md#alpaca-test-account). Otherwise wait 2 minutes and look again. When the page still
+shows another text, tell the agent.
 
 ## Back to the Mac before the start
 

@@ -8,6 +8,11 @@ ATTACH ':memory:' AS fallback;
 CREATE TABLE fallback.login_factors (user);
 BEGIN;
 DELETE FROM settings WHERE key NOT IN ('watchers', 'cycleMinutes');
+-- Without its key, a watched pair of another source than OANDA would be a fault in health. These are the prefixes of
+-- settings.NoSignals. The value is one JSON string with commas between the pairs, so "," makes a JSON list of it.
+UPDATE settings SET value = json_quote(coalesce((
+  SELECT group_concat(pair.value, ',' ORDER BY pair.key) FROM json_each('[' || replace(settings.value, ',', '","') || ']') AS pair
+  WHERE upper(substr(trim(pair.value), 1, 4)) NOT IN ('ALP/', 'ALA/', 'MAS/')), '')) WHERE key = 'watchers';
 UPDATE agents SET enabled = 0;
 DELETE FROM login_factors;
 COMMIT;
