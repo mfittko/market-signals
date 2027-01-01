@@ -109,7 +109,7 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 	const kept = " missing names the source when its last read failed or is late. The items are then from the earlier read at lastRead. Without lastRead, no read was good yet."
 	defs := []tools.Def{
 		def("fxempire_articles", "Recent FXEmpire news for tracked instruments."+kept,
-			map[string]any{"hours": limit(72, 12), "maxItems": limit(20, 6)}),
+			map[string]any{"hours": limit(72, 12), "maxItems": limit(20, 20)}),
 		def("sentinel_news", "The latest news of free sources and the stored news of the last hours, with escalation flags. Defaults to the instrument of the current chart. Without a chart, name one. "+
 			"missing names each source without a new answer. The answer does not wait for GDELT, so GDELT is in missing only when its last finished read failed. "+
 			"leftOut counts the other news of the period.",
@@ -355,7 +355,7 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 		if g.Articles == nil {
 			return "", errUnavailable
 		}
-		return g.Articles(ctx, articleLimit(a["hours"], 72, 12), articleLimit(a["maxItems"], 20, 6))
+		return g.Articles(ctx, articleLimit(a["hours"], 72, 12), articleLimit(a["maxItems"], 20, 20))
 	case "sentinel_news":
 		if g.Sentinel == nil {
 			return "", errUnavailable

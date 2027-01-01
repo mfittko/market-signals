@@ -17,9 +17,9 @@ func TestArticleLimits(t *testing.T) {
 		wantHours, wantItems int
 	}{
 		{1, 1, 1, 1}, {72.0, 20.0, 72, 20}, {48.0, 9, 48, 9},
-		{nil, nil, 12, 6}, {0, 0, 12, 6}, {-1, -1, 12, 6},
-		{73, 2, 12, 2}, {21, 21, 21, 6}, {1.5, 2.5, 12, 6},
-		{"4", "3", 12, 6}, {true, false, 12, 6},
+		{nil, nil, 12, 20}, {0, 0, 12, 20}, {-1, -1, 12, 20},
+		{73, 2, 12, 2}, {21, 21, 21, 20}, {1.5, 2.5, 12, 20},
+		{"4", "3", 12, 20}, {true, false, 12, 20},
 	} {
 		g := &ToolGateway{Articles: func(_ context.Context, hours, items int) (string, error) {
 			if hours != tc.wantHours || items != tc.wantItems {
@@ -85,8 +85,8 @@ func TestFourteenArticlesGiveTenWholeOnes(t *testing.T) {
 	if len(got) != 4 || got[0] != want {
 		t.Errorf("%d articles of 3 hours, first %+v", len(got), got[0])
 	}
-	if got := ask("{}"); len(got) != 6 {
-		t.Errorf("%d articles by default, want 6", len(got))
+	if got := ask("{}"); len(got) < 10 {
+		t.Errorf("%d articles by default, want at least 10", len(got))
 	}
 }
 
