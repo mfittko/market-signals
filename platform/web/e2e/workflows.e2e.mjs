@@ -1838,8 +1838,19 @@ scenario('an open page Bots shows a bot and an open Settings page the messages o
   await main.getByRole('button', { name: `Save ${object} allocation`, exact: true }).click();
   await see(main.getByText(`Saved. The allocation of the ${object} paper bot is 35%.`, { exact: true }), 'Saved. The allocation', 'console.log');
   expect(saves.splice(0)).toEqual([{ bot: { reviewTriggerPct: 2, bots: { [pair]: { enabled: false, allocationPct: 35 }, 'WTICO/USD|M5': { enabled: false } } } }]);
+  const conflict = main.getByText(/^Not saved\. Another tab or client changed the settings\./);
+  revision++;
+  await box.click();
+  await see(conflict, 'Not saved. Another tab', 'console.log');
   // the page also reads the settings again when the click did nothing and when its result is unknown
   await run(1, box, bot('on', refused, 'Not done. The state changed. Ask again.', ['The bot will be on, but it opens nothing: the paper account is halted.']));
+  // that read ended the conflict, so the next change of the paid decisions shows only its own result
+  await expect(conflict).toHaveCount(0);
+  await page.route(BASE + '/api/v1/operator/bot-model-calls', (route) => route.fulfill({ json: { botModelCalls: true } }));
+  await main.getByRole('button', { name: 'Switch on paid decisions', exact: true }).click();
+  await main.getByLabel('Operator token', { exact: true }).fill('e2e');
+  await main.getByRole('dialog').getByRole('button', { name: 'Switch on', exact: true }).click();
+  await see(main.getByText('Paid decisions are on.', { exact: true }), 'Paid decisions are on.', 'console.log');
   for (const [n, name, path, control, step] of [[2, 'Bots page', '/bots', box, bot('off', { status: 500, json: { error: 'internal error' } }, 'The result is unknown. Check the Bots page.', ['The bot has no open position.'])],
     [3, 'Settings page', '/settings#alerts', alerts, messages('off', { status: 502, body: 'Bad Gateway' }, 'The result is unknown. Check the Settings page.')]]) {
     if (path !== '/bots') await goTo(page, path);

@@ -74,7 +74,7 @@ export function CardFrame({ id, threadId, name, title, button, expiresAt, reread
   );
 }
 
-const inSettings = (href: string, page: string) => ({ unknown: <>Check the {inNewTab(href, page)}.</>,reread: () => void loadSettings() });
+const inSettings = (href: string, page: string) => ({ unknown: <>Check the {inNewTab(href, page)}.</>, reread: () => void loadSettings() });
 const strategyPage = (name: string) => pageAddress('strategies', name) ?? '/strategies'; // an imported name can have another form
 
 // next is the new value of the card, "on" or "off" for a switch

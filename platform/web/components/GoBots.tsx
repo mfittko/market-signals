@@ -68,7 +68,8 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
   return (
     <div ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
       <BotTable bots={pauses || unread ? [...order.current].filter((combo) => combo in rows).map((combo) => [combo, rows[combo]]) : undefined} count={count} above={<>
-        {unread && <p className="msg err" role="alert" style={{ marginTop: 0 }}>The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>}
+        {/* only after a failed first read, because a late alert would move the rows; then each row says that its state is unknown */}
+        {unread && !pauses && <p className="msg err" role="alert" style={{ marginTop: 0 }}>The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>}
         <PaidDecisions health={health} opened={paidOpened} changed={paidChanged} />
       </>} fields={(combo, name, bot) => bot && <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
         save={(field, done) => save(combo, field, done)} />} control={(combo, name, bot) => {
@@ -224,9 +225,10 @@ function PausedBot({ name, off, pause, unread, readAgain, ended }: { name: strin
   };
   return (
     <div ref={place} tabIndex={-1} role="group" aria-label={`${name} pause`} className="small" style={{ flex: '1 1 140px' }}>
-      {(unread || pause) && <strong>{unread ? 'State unknown' : off ? 'Off, loss limit reached' : 'Paused'}</strong>}
+      {/* this line stands in each state, so a late failure of the read does not push the rows below down */}
+      <strong>{unread ? 'State unknown' : !pause ? '\u00a0' : off ? 'Off, loss limit reached' : 'Paused'}</strong>
       {pause && <>
-        <div>{unread && 'Last known state: paused, '}{pause.reason}</div>
+        <div>{pause.reason}</div>
         <button type="button" className={off ? 'ghost' : undefined} style={{ marginTop: 4 }} onClick={() => void resume(pause.id)}
           aria-label={off ? `Clear pause of ${name} paper bot` : `Resume ${name} paper bot`}>{off ? 'Clear pause' : 'Resume'}</button>
       </>}
