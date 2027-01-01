@@ -12,7 +12,7 @@ test('a fund or stock of Alpaca offers M5, M15 and M30 for a bot, and an instrum
 });
 
 test('a change of the instrument keeps an offered timeframe and replaces each other one with M5', () => {
-  for (const [symbol, gran, want] of [['ALP/SPY', 'M15', 'M15'], ['ALP/SPY', 'H1', 'M5'], ['ALP/SPY', 'M1', 'M5'], ['XAU/USD', 'M30', 'M5'], ['XAU/USD', 'H1', 'H1']]) assert.equal(keptGran(symbol, gran), want, `${symbol} ${gran}`);
+  for (const [symbol, gran, want] of [['ALP/SPY', 'M15', 'M15'], ['ALP/SPY', 'H1', 'M5'], ['ALP/SPY', 'M1', 'M5'], ['XAU/USD', 'M30', 'M5'], ['XAU/USD', 'H1', 'H1'], ['', 'M30', 'M30']]) assert.equal(keptGran(symbol, gran), want, `${symbol} ${gran}`);
 });
 
 test('hiddenOf keeps a list that the api accepts and counts each other value as not stored', () => {

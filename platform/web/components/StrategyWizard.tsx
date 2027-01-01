@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'rea
 import { api, botGrans, isModelAgent, keptGran, noSignals, type DeskRow } from '@/lib/api';
 import { STYLES, buildPrompt, withStyle, type Answers } from '@/lib/strategy-prompt';
 import { Sharpen } from '@/components/AutoGrill';
+import { InstrumentSearch } from '@/components/InstrumentSearch';
 
 const STEPS = ['Basics', 'Style', 'Entry', 'Risk', 'Review'] as const;
 const NAME_OK = /^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,63}$/;
@@ -12,7 +13,7 @@ const withInstrument = (f: Answers, instrument: string): Answers => ({ ...f, ins
 // with its old text before onChange runs, and the typed text is lost.
 export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existing: string[]; nameRef: RefObject<string>; onDone: (name: string, discarded: boolean) => void; onCancel: () => void }) {
   const [step, setStep] = useState(0);
-  const [desk, setDesk] = useState<DeskRow[]>([]);
+  const [desk, setDesk] = useState<DeskRow[]>();
   const [f, setF] = useState<Answers>({ name: '', instrument: '', granularity: 'M5', direction: 'both', style: 'trend',
     entry: STYLES[0].entry, adx: STYLES[0].adx, vol: STYLES[0].vol, exhaustion: STYLES[0].exhaustion, htf: STYLES[0].htf, stop: STYLES[0].stop, rr: STYLES[0].rr, maxBars: 0 });
   const promptId = useId();
@@ -50,7 +51,7 @@ export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existi
     : step === 2 ? (!f.entry.trim() ? 'Describe when to enter.' : null)
     : step === 3 ? (f.stop <= 0 ? 'The stop distance must be above zero.' : null) : null;
 
-  const candidates = (desk.find((d) => d.symbol === f.instrument)?.agents ?? []).filter((a) => isModelAgent(a) && a.granularity === f.granularity);
+  const candidates = (desk?.find((d) => d.symbol === f.instrument)?.agents ?? []).filter((a) => isModelAgent(a) && a.granularity === f.granularity);
   const brief = `Instrument ${f.instrument}, ${f.granularity}, direction ${f.direction}, style ${f.style}.`;
 
   async function create() {
@@ -76,14 +77,10 @@ export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existi
           <label className="field"><span>Name</span>
             <input defaultValue={f.name} onChange={(e) => set('name', e.target.value)} placeholder="For example: Oil breakout M5" autoFocus />
           </label>
-          <label className="field"><span>Instrument</span>
-            <select value={f.instrument} onChange={(e) => { const { value } = e.target; setF((x) => withInstrument(x, value)); }}>
-              {desk.map((d) => <option key={d.symbol} value={d.symbol}>{d.symbol} · {d.name}</option>)}
-            </select>
-          </label>
+          <InstrumentSearch className="field" rows={desk} value={f.instrument} choose={(s) => setF((x) => withInstrument(x, s))} />
           <div className="field"><span>Timeframe</span>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {botGrans(f.instrument).map((t) => <button key={t} type="button" className={f.granularity === t ? '' : 'ghost'} aria-pressed={f.granularity === t} onClick={() => set('granularity', t)}>{t}</button>)}
+              {[...new Set([...botGrans(f.instrument), f.granularity])].map((t) => <button key={t} type="button" className={f.granularity === t ? '' : 'ghost'} aria-pressed={f.granularity === t} onClick={() => set('granularity', t)}>{t}</button>)}
             </div>
           </div>
           <div className="field"><span>Direction</span>

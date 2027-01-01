@@ -78,7 +78,8 @@ const wizardStep = async (page, name, last, query = '', listed = true) => {
   if (listed) await see(card.locator('li, p'), 'the list of strategies', 'api.log');
   await press(page.getByRole('button', { name: 'New strategy', exact: true }), 'New strategy', 'console.log');
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
-  await page.getByRole('combobox', { name: 'Instrument', exact: true }).selectOption('SMOKE/TEST');
+  await page.getByRole('combobox', { name: 'Instrument', exact: true }).fill('SMOKE/TEST');
+  await press(page.getByRole('option', { name: 'Smoke test, SMOKE/TEST', exact: true }), 'Smoke test, SMOKE/TEST', 'console.log');
   const steps = ['Style', 'Entry', 'Risk', 'Review'];
   for (const step of steps.slice(0, steps.indexOf(last) + 1)) await wizardMove(page, 'Next', step);
 };

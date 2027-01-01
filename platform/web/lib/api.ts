@@ -121,8 +121,8 @@ export const slugOf = (instrument: string) => instrument.toLowerCase().replace('
 export const noSignals = (market: string) => /^(ALP|ALA|MAS)[/-]/i.test(market);
 // The timeframes that "Add bot" and the strategy wizard offer for an instrument. An instrument without any cannot have a bot.
 export const botGrans = (symbol: string) => (symbol.startsWith('ALP/') ? ['M5', 'M15', 'M30'] : noSignals(symbol) ? [] : ['M1', 'M5', 'M15', 'H1']);
-// The chosen timeframe after a change of the instrument.
-export const keptGran = (symbol: string, gran: string) => (botGrans(symbol).includes(gran) ? gran : 'M5');
+// The chosen timeframe after a change of the instrument. It stays while the operator searches for another one, without a symbol.
+export const keptGran = (symbol: string, gran: string) => (!symbol || botGrans(symbol).includes(gran) ? gran : 'M5');
 // The hidden instruments of the setting oandaHidden. A value that the api refuses counts as not stored. Mirrors symbols in settings/schema.go.
 export const hiddenOf = (stored: unknown): string[] =>
   (Array.isArray(stored) && stored.length <= 200 && stored.every((s) => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9/_]{0,31}$/.test(s) && !noSignals(s)) ? stored : []);

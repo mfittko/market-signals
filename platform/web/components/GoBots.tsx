@@ -6,6 +6,7 @@ import { api, botGrans, keptGran, noSignals, slugOf, type ApiError, type BotPaus
 import { decisionsLink, pairOf, pausesOf, rowId } from '@/lib/bots';
 import { operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
+import { InstrumentSearch, type Found } from '@/components/InstrumentSearch';
 import { SaveNote } from '@/components/MoreSettings';
 
 type StrategySummary = { name: string; activeVersion: number | null; archived: boolean };
@@ -153,22 +154,17 @@ function PaidDecisions({ health, opened, changed }: { health?: Health; opened: (
 }
 
 function AddBot({ loading, add }: { loading: boolean; add: (pair: string) => void }) {
-  const [symbols, setSymbols] = useState<string[] | null>(); // undefined before the answer and null after a failed read
+  const [rows, setRows] = useState<Found[] | null>(); // undefined before the answer and null after a failed read
   const [symbol, setSymbol] = useState('');
   const [gran, setGran] = useState('M5');
-  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol).filter((s) => botGrans(s).length).sort())).catch(() => setSymbols(null)); }, []);
-  if (symbols === null) return <p className="msg err" role="alert">The instruments could not be read. Reload the page to try again.</p>;
+  useEffect(() => { api<{ instruments: Found[] }>('/desk').then((d) => setRows(d.instruments.filter((i) => botGrans(i.symbol).length))).catch(() => setRows(null)); }, []);
+  if (rows === null) return <p className="msg err" role="alert">The instruments could not be read. Reload the page to try again.</p>;
   const submit = (e: React.FormEvent) => { e.preventDefault(); add(`${symbol}|${gran}`); };
   return <>
-    <form className="form" style={{ gridTemplateColumns: 'minmax(0, 1fr) auto auto', alignItems: 'end', marginTop: 12 }} onSubmit={submit}>
-      <label>Instrument
-        <select required value={symbol} disabled={!symbols} onChange={(e) => { setSymbol(e.target.value); setGran(keptGran(e.target.value, gran)); }}>
-          <option value="" disabled>Choose an instrument</option>
-          {symbols?.map((s) => <option key={s}>{s}</option>)}
-        </select>
-      </label>
-      <label>Timeframe<select value={gran} onChange={(e) => setGran(e.target.value)}>{botGrans(symbol).map((g) => <option key={g}>{g}</option>)}</select></label>
-      <button type="submit" disabled={loading || !symbols}>Add bot</button>
+    <form className="form add-bot" onSubmit={submit}>
+      <InstrumentSearch rows={rows} value={symbol} choose={(s) => { setSymbol(s); setGran(keptGran(s, gran)); }} />
+      <label>Timeframe<select value={gran} onChange={(e) => setGran(e.target.value)}>{[...new Set([...botGrans(symbol), gran])].map((g) => <option key={g}>{g}</option>)}</select></label>
+      <button type="submit" disabled={loading || !rows}>Add bot</button>
     </form>
     <p className="small muted">A new bot starts switched off. Before you switch it on, choose its <Link href="/strategies">strategy</Link> and tick "Signal alerts" in its row.</p>
   </>;

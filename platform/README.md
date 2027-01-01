@@ -526,6 +526,8 @@ The answer also holds hidden instruments, and the Desk leaves them out (see [Hid
 4. After a failure or 2 seconds without an answer, the matches of the Desk stay, and the line above them also says "Other words
    could not be searched."
 
+`web/components/InstrumentSearch.tsx` uses the same search for the field "Instrument" of "Add bot" and of the strategy wizard.
+
 "No instrument matches." shows only after the answer or the failure. A text above 60 characters causes no request.
 
 ## Import the legacy history
@@ -586,8 +588,10 @@ has no effect. The command that copied `data/settings.json` into the store exist
   [Balance reset](../docs/job-owners.md#balance-reset).
 - `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the page Bots always switches
   each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
-  button "Add bot" stores a new bot that is off. It offers M5, M15 and M30 for an Alpaca instrument, as the strategy wizard
-  does, and neither offers an instrument of `alpaca_all` or `massive`. The row of an Alpaca bot names the assumed
+  button "Add bot" stores a new bot that is off. Its field "Instrument" and the one of the strategy wizard are the
+  [search](#search-for-an-instrument) of the Desk: type a text, then choose an entry of the list. After a failure of the
+  search, the matches by symbol and name stay. Both offer M5, M15 and M30 for an Alpaca instrument, and neither
+  offers an instrument of `alpaca_all` or `massive`. The row of an Alpaca bot names the assumed
   [cost of a trade](#paper-bots-of-alpaca). Each
   bot links to its decisions on the Evaluation page and to its strategy. Each bot also has the box "Signal alerts" for
   its own pair. An entry of an older store on an M1 pair of Alpaca has it only while the pair is watched.

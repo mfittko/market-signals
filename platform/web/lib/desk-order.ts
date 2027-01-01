@@ -72,8 +72,8 @@ export function sectionsOf(list: Ranked[], lone = 0) {
 }
 
 // The items that hold each word of the lower-case text. A ticker that starts with it comes first, then such a name.
-export function findItems(list: Ranked[], text: string) {
-  const score = ({ row }: Item) => { const { lead, ticker } = shortName(row); return [lead, ticker].findLastIndex((s) => s.toLowerCase().startsWith(text)); };
+export function findItems<T extends { row: Named & Placed }>(list: T[], text: string) {
+  const score = ({ row }: T) => { const { lead, ticker } = shortName(row); return [lead, ticker].findLastIndex((s) => s.toLowerCase().startsWith(text)); };
   return list.filter(({ row: r }) => text.split(/\s+/).every((word) => `${r.name} ${r.symbol} ${labelOf(r.market)} ${groupOf(r) ?? ''}`.toLowerCase().includes(word)))
     .sort((a, b) => score(b) - score(a));
 }
