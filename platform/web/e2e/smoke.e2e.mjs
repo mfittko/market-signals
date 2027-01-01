@@ -4658,16 +4658,18 @@ Object.assign(PAGE_CHECKS, {
       await leave();
       await seesText(page, CALM);
 
-      // a longer text, which has two lines on a phone
+      // the text about a failed read, which has two lines on a phone, shows at once and may move the rows once
       const settings = state['/settings'];
       before = await over();
       delete state['/settings'];
       await page.clock.runFor(60_000);
-      await rests(before, '', 'the bots cannot be read');
-      await leave();
       await seesText(page, 'Bots could not be read. This list can be incomplete.');
+      const failed = await placesOf(page);
+      expect(failed.heads === before.heads && failed.names.join() === before.names.join(), `${at}: after the failed read the order changes from ${before.heads} to ${failed.heads}`);
       state['/settings'] = settings;
       await page.clock.runFor(60_000);
+      await rests(failed, '', 'the bots can be read again');
+      await leave();
       await seesText(page, CALM);
     }
     state['/health'].degraded = [DESK_FAULT('feed_age', `stored candles are more than 3 bars behind for ${[20, 21, 22, 23].map((n) => `ALP/S${n}|M5`).join(', ')}`)];
@@ -4713,6 +4715,7 @@ Object.assign(PAGE_CHECKS, {
     const { button, waits } = await openCalm(page), star = splitRow(page, 'S30').locator('.fav');
     await star.press('Enter');
     expect(await waits() && await star.getAttribute('aria-pressed') === 'true', 'a favourite moves at once');
+    expect(await page.getByText(CALM, { exact: true }).isVisible(), `"${CALM}" goes away while it is still true`);
     await page.clock.runFor(3300);
     expect(!await waits() && (await splitHeads(page))[0] === 'Your instruments 1' && await focused(star), 'the favourite does not move, or it loses the focus');
     await star.press('Enter');

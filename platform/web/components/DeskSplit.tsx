@@ -38,8 +38,9 @@ const placeOf = (): Place | undefined => {
 };
 const itemOf = (symbol: string) => document.querySelector(`.split-list [data-fav="${CSS.escape(symbol)}"]`)?.parentElement;
 const putBack = (place?: Place | null) => {
-  const item = place && itemOf(place.symbol), by = item ? Math.round(item.getBoundingClientRect().top - place.top) : 0; // WebKit moves a part of a pixel too far
-  if (by) scrollBy(0, by); // a call without a distance could end a scroll of the operator
+  const item = place && itemOf(place.symbol), by = item ? item.getBoundingClientRect().top - place.top : 0;
+  const whole = Math.sign(by) * Math.round(Math.abs(by)); // WebKit moves a part of a pixel too far; both directions round alike, so a line that comes and goes leaves no error
+  if (whole) scrollBy(0, whole); // a call without a distance could end a scroll of the operator
 };
 const mineBox = () => document.querySelector<HTMLInputElement>('.split-title [type=checkbox]');
 const controlsOf = (item?: Element | null) => [...item?.querySelectorAll<HTMLElement>('a, button') ?? []];
@@ -139,10 +140,13 @@ export function DeskSplit(d: Props) {
   const only = (on: boolean) => { setMine(on); clear(); };
   // the button that calls this goes away, so the focus moves to a control that stays
   const showAll = () => { pick('all'); setMine(false); mineBox()?.focus(); };
-  // The text above the list rests too: an old one keeps its room but is not seen, and a new one waits. "Nothing needs you." never stands above an order that waits.
-  const noticeOf = (calm: boolean) => (d.lost ? '' : readText(d.reads, calm && !query && !need && d.healthy));
-  const notice = noticeOf(!waits), fresh = { ...now, choice, notice: noticeOf(true) }, stale = waits || fresh.notice !== kept.notice;
+  // The text above the list rests too: an old one keeps its room but is not seen, and a new one waits. Only the text about a failed read shows at once.
+  // "Nothing needs you." never stands above a resting section "Needs you".
+  const needy = sections.find((s) => s.name === 'Needs you'), others = sections.filter((s) => s !== needy);
+  const noticeOf = (calm: boolean) => (d.lost ? '' : readText(d.reads, calm && !query && !need && d.healthy)), failed = !d.lost && d.reads.some(([, ok]) => ok === false);
+  const notice = noticeOf(!needy), fresh = { ...now, choice, notice: noticeOf(true) }, stale = waits || fresh.notice !== kept.notice;
   if (kept.choice !== choice) setKept(fresh);
+  else if (failed && kept.notice !== notice) setKept({ ...kept, notice });
 
   const box = useRef<HTMLDivElement>(null);
   const [, look] = useReducer((n: number) => n + 1, 0);
@@ -223,7 +227,6 @@ export function DeskSplit(d: Props) {
     if (display.tiles) return <>{(loneCount > 0 || folded) && lines(<>{paper}{agents}{stopped}</>, 'slim')}{list.length > 0 && wall(items(list))}</>;
     return lines(<>{items(list.filter((i) => i.rank === PAPER))}{paper}{items(list.filter((i) => i.rank === ATTENTION))}{agents}{stopped}{items(list.filter((i) => i.rank > ATTENTION))}</>);
   };
-  const needy = sections.find((s) => s.name === 'Needs you'), others = sections.filter((s) => s !== needy);
   const head = (s: (typeof sections)[number]) => <h3 className={s === needy ? 'needy' : undefined}>{s.name} {s.count}{s.above > 0 && `, ${s.above} above`}</h3>;
   const section = (s: (typeof sections)[number], content: ReactNode) => <section key={s.name} aria-label={s.name}>{head(s)}{content}</section>;
   const swings = swing.length > 0 && !query && view.id === 'all' && <section aria-label="Swing trades" className="small"><h3>Swing trades</h3><div className="split-swing">{swing}</div></section>;
