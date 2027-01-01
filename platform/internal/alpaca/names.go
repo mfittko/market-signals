@@ -27,7 +27,7 @@ const namesPath = "/v2/assets?status=active&asset_class=us_equity&exchange=AMEX,
 type Names struct {
 	mu      sync.Mutex
 	loading bool
-	next    time.Time // no load starts before
+	next    time.Time // no load starts before. In UTC, which drops the monotonic clock: that one stops while a Mac sleeps.
 	list    *nameList // the last good one, which never changes; nil before it
 }
 
@@ -84,13 +84,14 @@ func (n *Names) load(key Key, network http.RoundTripper) {
 	defer n.mu.Unlock()
 	n.loading = false
 	if err != nil {
-		n.next = time.Now().Add(namesRetry)
+		n.next = time.Now().UTC().Add(namesRetry)
 		return
 	}
 	n.list, n.next = list, list.loadedAt.Add(namesAge)
 }
 
-// readNames leaves out each asset that ReadAsset would refuse. A list without any usable asset is no usable answer.
+// readNames leaves out each asset that ReadAsset would refuse, and each one after the first with the same ticker. A list
+// without any usable asset is no usable answer.
 func readNames(key Key, network http.RoundTripper) (*nameList, error) {
 	client := newClient(network)
 	client.Timeout = namesWait
@@ -102,7 +103,7 @@ func readNames(key Key, network http.RoundTripper) (*nameList, error) {
 	exchanges, items := map[string]string{}, []search.Item{}
 	for _, a := range assets {
 		a, err := a.checked()
-		if err != nil {
+		if err != nil || exchanges[a.Ticker] != "" {
 			continue
 		}
 		exchanges[a.Ticker] = a.Exchange

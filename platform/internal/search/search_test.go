@@ -197,6 +197,8 @@ func TestTheKindOfTheShareIsNotSearched(t *testing.T) {
 	for name, want := range map[string]string{
 		"Apple Inc. Common Stock (AAPL, Alpaca, one exchange)": "Apple Inc.", "Alphabet Inc. Class C Capital Stock": "Alphabet Inc.",
 		"Coca-Cola Company (The) Common Stock": "Coca-Cola Company (The)", "Common Stock": "Common Stock", "Class A Cars": "Class A Cars", "Bank Series Trust": "Bank Series Trust",
+		"Park Trust Common Shares of Beneficial Interest": "Park Trust", "Tea Ltd. American Depositary Shares, each representing one Class A Ordinary Share": "Tea Ltd.",
+		"Park Trust Common Shares of Beneficial Interest Units": "Park Trust Common Shares of Beneficial Interest Units",
 	} {
 		if got := (Item{Ticker: "AAPL", Name: name}).plainName(); got != want {
 			t.Errorf("%q becomes %q, want %q", name, got, want)

@@ -3674,6 +3674,8 @@ await scenario('leaving the tab Providers during a ticker search opens no hidden
   fake.answers = [async (route) => { await answer.promise; await route.fulfill({ json: { asset: { ticker: 'AAPL', name: 'Apple Inc. Common Stock', exchange: 'NASDAQ' } } }); }];
   await findTicker(page, 'AAPL');
   await card.getByRole('button', { name: 'Searching…', exact: true }).waitFor();
+  await tickerField(page).press('X');
+  assert.equal(await tickerField(page).inputValue(), 'AAPL', 'the field takes text that the end of the search deletes');
   await tabNamed(page, 'Theme').click();
   answer.resolve();
   const left = 'Not added, because you left this tab during the search. Press "Find" again.';
@@ -3937,7 +3939,7 @@ await scenario('the search for names shows each of its states, and asks again on
   const old = named(COLA, '2026-12-30T12:00:00.123456789Z');
   for (const [text, answer, line, matches] of [['zzzz', named([]), NAMES_NONE, 0], ['coca', noList('failed'), NAMES_FAIL, 0], ['coca c', { status: 500, json: { error: 'internal error' } }, NAMES_FAIL, 0],
     ['coca co', { status: 409, json: { error: 'No test account is connected. Connect a test account first.', code: 'alpaca_not_connected' } }, 'No test account is connected. Connect a test account first.', 0],
-    ['coca col', old, 'Names from 30 Dec 2026.', 2], ['coca cola x', named([], '2026-12-30T12:00:00Z'), `${NAMES_NONE} Names from 30 Dec 2026.`, 0]]) {
+    ['coca col', old, 'Names from 30 Dec 2026.', 2], ['coca cola', { json: {} }, NAMES_FAIL, 0], ['coca cola x', named([], '2026-12-30T12:00:00Z'), `${NAMES_NONE} Names from 30 Dec 2026.`, 0]]) {
     fake.names = () => answer;
     await tickerField(page).fill(text);
     await shows(card, line);

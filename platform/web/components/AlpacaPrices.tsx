@@ -45,6 +45,7 @@ function useNames(query: string, field: RefObject<HTMLInputElement | null>) {
     const ask = async () => {
       if (field.current?.checkVisibility()) {
         const answer = await api<Names>(`/sources/alpaca/names?q=${encodeURIComponent(query)}`, { signal: AbortSignal.timeout(LIMIT_MS) })
+          .then((a) => { if (!Array.isArray(a.matches)) throw new Error('the answer holds no list'); return a; })
           .catch((e): Names => ({ state: 'failed', matches: [], refusal: refusalOf(e) }));
         if (over) return;
         setNames(answer);
@@ -215,7 +216,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
         {works && FIRST_FUNDS.some((ticker) => !markets.some((m) => m.ticker === ticker)) && <p><button type="button" onClick={() => void addFunds()}>{busy === 'funds' ? 'Adding…' : 'Add first funds'}</button></p>}
         {works && (
           <form className="form source-find" onSubmit={(e) => { e.preventDefault(); void find(text); }}>
-            <label>Ticker or company name<input ref={field} required maxLength={60} placeholder="AAPL" autoComplete="off" autoCapitalize="none" spellCheck={false} value={text}
+            <label>Ticker or company name<input ref={field} required readOnly={!!busy} maxLength={60} placeholder="AAPL" autoComplete="off" autoCapitalize="none" spellCheck={false} value={text}
               onChange={(e) => { setText(e.target.value); setQuery(e.target.value.trim()); }} /></label>
             <button type="submit">{busy === 'find' ? 'Searching…' : 'Find'}</button>
           </form>

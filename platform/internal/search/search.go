@@ -134,8 +134,8 @@ func (x Index) Find(text string) []Item {
 }
 
 // shareKind is the kind of the share at the end of a name, for example " Class A Common Stock". In the middle of a name these
-// words can belong to the company.
-var shareKind = regexp.MustCompile(`(?i)([ ,-]+((common|preferred|capital) stock|(common|ordinary|american depositary) shares?|(class|series) [a-z]))+$`)
+// words can belong to the company. The Desk has the same pattern in web/lib/instrument-search.ts.
+var shareKind = regexp.MustCompile(`(?i)([ ,-]+((common|preferred|capital) stock|(common|ordinary|american depositary) shares?( of beneficial interest|, each representing .*)?|(class|series) [a-z]))+$`)
 
 // plainName leaves out the addition of a stored name, for example " (AAPL, Alpaca, one exchange)", and the kind of the share.
 func (it Item) plainName() string {

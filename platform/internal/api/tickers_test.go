@@ -54,6 +54,9 @@ func (n *stockNetwork) RoundTrip(r *http.Request) (*http.Response, error) {
 		if n.during != nil {
 			n.during()
 		}
+		if err := r.Context().Err(); err != nil { // as the network of Go does
+			return nil, err
+		}
 		ticker = strings.TrimPrefix(r.URL.Path, "/v2/assets/")
 		if own, ok := n.assets[ticker]; ok {
 			var status int
@@ -570,14 +573,18 @@ func TestTheNamesRouteAnswersAtOnceAndKeepsItsListInMemory(t *testing.T) {
 		held := make(chan struct{})
 		n.assets, n.during = map[string]string{"/v2/assets": "200 [" + appleAsset + "]"}, func() { <-held }
 		const loading, ready = `{"state":"loading","matches":[]}`, `{"state":"ready","matches":[{"ticker":"AAPL","name":"Apple Inc. Common Stock","exchange":"NASDAQ"}],"loadedAt":`
+		// the browser that starts the load is gone before the list is there
+		ctx, leave := context.WithCancel(t.Context())
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequestWithContext(ctx, "GET", "http://localhost"+names+"apple", nil))
+		synctest.Wait()
+		if got := strings.TrimSpace(w.Body.String()); w.Code != 200 || got != loading || len(n.requests()) != 1 {
+			t.Errorf("the first search: %d %s, asked %v", w.Code, got, n.requests())
+		}
+		leave()
 		if got := want(t, s, "GET", names+strings.Repeat("a", 60), "", "200"); got != loading {
 			t.Errorf("during the load: %s", got)
 		}
-		// this browser is gone before the list is there
-		ctx, leave := context.WithCancel(t.Context())
-		r := httptest.NewRequestWithContext(ctx, "GET", "http://localhost"+names+"apple", nil)
-		s.Handler().ServeHTTP(httptest.NewRecorder(), r)
-		leave()
 		synctest.Wait()
 		close(held)
 		synctest.Wait()

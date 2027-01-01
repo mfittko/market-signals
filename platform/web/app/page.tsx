@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, money, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
 import { priceStopped, systemStatus } from '@/lib/health-text';
-import { mergeMatches, useInstrumentSearch } from '@/lib/instrument-search';
+import { mergeMatches, useInstrumentSearch, withoutShareKind } from '@/lib/instrument-search';
 import { useLive, useNow } from '@/lib/live';
 import { liveTitle, useLivePrice, type Tick } from '@/lib/live-price';
 import { oldTrade } from '@/lib/time';
@@ -183,7 +183,7 @@ export default function Desk() {
     || agentPositions.some((p) => p.instrument === r.symbol && p.needsAttention) || paperPositions.some((p) => p.instrument === r.symbol);
   // Favourites ignore the filters and keep the order they were starred in; the filtered grid below leaves them out.
   // A favourite missing from /desk is skipped, not deleted: a partial response must not wipe stored favourites.
-  const found = (r: DeskRow) => query.split(/\s+/).every((word) => `${r.name} ${r.symbol}`.toLowerCase().includes(word));
+  const found = (r: DeskRow) => query.split(/\s+/).every((word) => `${withoutShareKind(r.name)} ${r.symbol}`.toLowerCase().includes(word));
   const rowsOf = (symbols: string[]) => symbols.map((s) => (rows ?? []).find((r) => r.symbol === s)).filter((r) => !!r);
   const others = (rows ?? []).filter((r) => !favs.includes(r.symbol) && (query ? found(r) : (market === 'all' || r.market === market) && (!active || isActive(r))));
   others.sort((a, b) => Number(!!pausedGran(b.symbol)) - Number(!!pausedGran(a.symbol)));

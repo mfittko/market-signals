@@ -102,6 +102,17 @@ func TestTenSearchesAtOnceCauseOneLoad(t *testing.T) {
 	})
 }
 
+// The clock of synctest has no monotonic reading, so this test uses the real one.
+func TestTheNextLoadCountsTheSleepOfTheMac(t *testing.T) {
+	for status, wait := range map[int]time.Duration{200: 24 * time.Hour, 500: time.Minute} {
+		var n Names
+		n.load(key, answers(status, listOf(cola...)))
+		if n.next != n.next.Round(0) || time.Until(n.next) > wait || time.Until(n.next) < wait-10*time.Second {
+			t.Errorf("after the status %d the next load is at %s", status, n.next)
+		}
+	}
+}
+
 func TestTheMatchesHaveTheOrderOfTheSearch(t *testing.T) {
 	many := append([]string{}, cola...)
 	for i := range 9 {
@@ -131,12 +142,13 @@ func TestAnAssetThatCannotBeAddedNeverShows(t *testing.T) {
 		"over the counter": with("NYSE", "OTC"), "no exchange": with("NYSE", ""), "an exchange with a sign": with("NYSE", "NY-SE"),
 		"an empty name": with("Zeta Bad", ""), "a name of spaces": with("Zeta Bad", "  "), "a name with a control sign": with("Zeta Bad", `Zeta\u0007`), "a name that turns the text": with("Zeta Bad", `Zeta \u202e`),
 		"a long ticker": with("BAD", "ZETABAD"), "a small ticker": with("BAD", "bad"), "a ticker with a slash": with("BAD", "ZETA/USD"), "no ticker": with("BAD", ""), "null": `null`,
+		"a ticker that is in the list already": listed("GOOD", "Zeta Bad", "NASDAQ"),
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			var n Names
-			n.Find(key, answers(200, listOf(bad, good)), "zeta")
+			n.Find(key, answers(200, listOf(good, bad)), "zeta")
 			synctest.Wait()
-			if got := n.Find(key, nil, "zeta"); got.State != "ready" || tickers(got) != "GOOD" {
+			if got := n.Find(key, nil, "zeta"); got.State != "ready" || tickers(got) != "GOOD" || got.Matches[0].Exchange != "NYSE" {
 				t.Errorf("%s: %+v", name, got)
 			}
 			if got := n.Find(key, nil, "bad"); tickers(got) != "" {
