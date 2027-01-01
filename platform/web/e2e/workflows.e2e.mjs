@@ -211,6 +211,91 @@ scenario('each running tool call has its own mark, and it ends when this call en
   await expect(conversation(page).getByText(/^Reading the results… \d+s$/)).toBeVisible();
 });
 
+scenario('the text of an answer shows while it is written, disappears with a call and with an error, and a screen reader gets the complete answer once', async (page) => {
+  const chats = await holdChats(page), log = conversation(page), part = (text) => ({ type: 'delta', text });
+  const text = (words) => log.getByText(words, { exact: true }), last = log.locator('.bubble').last();
+  await openCopilotOn(page, '/portfolio');
+  // what a screen reader can announce: the text that arrives while the log is not busy
+  await log.evaluate((el) => {
+    window.announced = [];
+    new MutationObserver((changes) => {
+      if (el.ariaBusy !== 'true') window.announced.push(...changes.flatMap((c) => c.type === 'childList' ? [...c.addedNodes] : [c.target]).map((n) => n.textContent));
+    }).observe(el, { childList: true, characterData: true, subtree: true });
+  });
+  const announced = (words) => page.evaluate((w) => window.announced.filter((t) => t.includes(w)).length, words);
+  await ask(page, 'What is new?');
+  await chats.send(0, { type: 'turn', id: 'go:message:1' }, part('Let me '), part('look.'));
+  await expect(text('Let me look.')).toBeVisible({ timeout: WAIT_MS });
+  await expect(log).toHaveAttribute('aria-busy', 'true');
+  await chats.send(0, { type: 'tool', name: 'sentinel_news', state: 'running' });
+  await expect(text('Let me look.')).toHaveCount(0);
+  await expect(log).toHaveAttribute('aria-busy', 'false');
+  await expect(last.getByText(/^Fetching data… \d+s$/)).toBeVisible();
+  await chats.send(0, { type: 'tool', name: 'sentinel_news', state: 'done' }, part('Oil is '));
+  await expect(text('Oil is')).toBeVisible();
+  await chats.send(0, part('higher.'));
+  await expect(text('Oil is higher.')).toBeVisible();
+  expect(await announced('Oil is'), 'announcements of a part').toBe(0);
+  await chats.send(0, { type: 'done', reply: 'Oil is higher.' });
+  await expect(log).toHaveAttribute('aria-busy', 'false');
+  await expect(text('Oil is higher.')).toBeVisible();
+  expect(await announced('Oil is higher.'), 'announcements of the complete answer').toBe(1);
+  expect(await announced('Let me'), 'announcements of the text before the call').toBe(0);
+
+  // a late error removes the text, and the line of an opened page stays
+  await ask(page, 'And gold?');
+  await chats.send(1, { type: 'turn', id: 'go:message:3' }, opening('runs', '', 'Runs'), part('Gold is'));
+  await expect(text('Gold is')).toBeVisible({ timeout: WAIT_MS });
+  await chats.send(1, { type: 'error', error: 'chat failed' });
+  await see(copilot(page).getByRole('alert').filter({ hasText: 'chat failed' }), 'chat failed', 'console.log');
+  await expect(text('Gold is')).toHaveCount(0);
+  await expect(last).toContainText('Opened Runs');
+  await expect(log).toHaveAttribute('aria-busy', 'false');
+});
+
+scenario('the conversation follows the text of an answer only while the operator is at its end', async (page) => {
+  const chats = await holdChats(page), log = conversation(page), lines = (n) => ({ type: 'delta', text: 'A line of the answer.\n\n'.repeat(n) });
+  for (const [width, height, scroller] of [[1440, 900, '.chat-log'], [844, 340, '.copilot-body']]) {
+    const what = (when) => `${width} by ${height} px, ${when}`, box = page.locator('.copilot ' + scroller);
+    const top = () => box.evaluate((el) => el.scrollTop), shown = (n) => expect(log.locator('.bubble').last().getByText('A line of the answer.', { exact: true })).toHaveCount(n, { timeout: WAIT_MS });
+    // the distance from the end of the last answer to the lower edge of the part that shows
+    const below = () => box.evaluate((el) => Math.round(document.querySelector('.chat-log').lastElementChild.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom));
+    await page.setViewportSize({ width, height });
+    await openCopilotOn(page, '/portfolio');
+    await ask(page, 'First');
+    await chats.send(0, { type: 'turn', id: 'go:message:1' }, lines(40));
+    await shown(40);
+    expect(await below(), what('at the end')).toBeLessThanOrEqual(1);
+    await chats.send(0, lines(10));
+    await shown(50);
+    expect(await below(), what('after more text')).toBeLessThanOrEqual(1);
+    await box.hover();
+    await page.mouse.wheel(0, -200);
+    await expect.poll(below, { message: what('scrolled up') }).toBeGreaterThan(100);
+    await page.waitForTimeout(300); // the wheel can move on for some frames
+    const before = await top();
+    await chats.send(0, lines(10));
+    await shown(60);
+    await page.waitForTimeout(100);
+    expect(await top(), what('while the operator reads above')).toBe(before);
+    await chats.send(0, { type: 'done', reply: 'A line of the answer.\n\n'.repeat(61) });
+    await shown(61);
+    expect(await top(), what('after the end of the answer')).toBe(before);
+    await box.evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+    await ask(page, 'Second');
+    await chats.send(1, { type: 'turn', id: 'go:message:3' }, lines(40));
+    await shown(40);
+    expect(await below(), what('at the end again')).toBeLessThanOrEqual(1);
+    await box.evaluate((el) => el.scrollTo({ top: 0 }));
+    await page.waitForTimeout(100);
+    await chats.send(1, { type: 'done', reply: 'Done.' });
+    await expect(log.getByText('Done.', { exact: true })).toBeAttached();
+    expect(await top(), what('at the start')).toBe(0);
+    await ask(page, 'Third');
+    await expect(log.getByText('Third', { exact: true })).toBeInViewport({ ratio: 1 });
+  }
+});
+
 const suggestions = (page) => copilot(page).getByRole('group', { name: 'Questions about this page', exact: true }).getByRole('button');
 
 scenario('the copilot names the data of each page, and a tap or a double click on a suggestion sends it once and keeps the typed text', async (page) => {

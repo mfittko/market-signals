@@ -1,13 +1,16 @@
 package runtime
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -34,8 +37,8 @@ type ConfigSource func(ctx context.Context) (ProviderConfig, error)
 // SpendCall is one model call that got an HTTP 200 answer, or that timed out or was cancelled by its caller after
 // its request was sent, before any status arrived. It is also the body of POST /api/v1/runtime/spend, which
 // carries no cost: the control plane prices the call. A call without usage, with empty or all-zero usage, with a
-// 200 reply that does not parse or has no choices, or one that timed out or was cancelled after its request was
-// sent, has zero prompt tokens and the request's completion limit as completion tokens, and is estimated.
+// 200 reply that does not parse, has no choices or is a broken stream, or one that timed out or was cancelled after
+// its request was sent, has zero prompt tokens and the request's completion limit as completion tokens, and is estimated.
 // A voice response has two rows, one for the model and one with its spoken characters as prompt tokens; the record
 // method of VoiceAnswer names their estimates.
 type SpendCall struct {
@@ -288,7 +291,14 @@ func (g *Gateway) CopilotCall() (string, int) {
 
 // Chat sends one chat completion request. A request without a model gets the configured model.
 // Every return after config resolution names the resolved model and the provider key in the usage.
-func (g *Gateway) Chat(ctx context.Context, req map[string]any) (msg map[string]any, u usage, err error) {
+func (g *Gateway) Chat(ctx context.Context, req map[string]any) (map[string]any, usage, error) {
+	return g.Stream(ctx, req, nil)
+}
+
+// Stream is Chat that also gives each part of the text to part while the model writes it, before the checks of the
+// complete message. It calls part in its own goroutine, and a false result ends the request. A provider that answers
+// with plain JSON gives no part. One that refuses the stream with HTTP 400 gets the request once more without it.
+func (g *Gateway) Stream(ctx context.Context, req map[string]any, part func(string) bool) (msg map[string]any, u usage, err error) {
 	callCtx, cancel := context.WithTimeout(ctx, g.Deadline)
 	defer cancel()
 	// Error() drops the cause, so a failed config read or a bad base URL is logged here or it would look like an
@@ -330,7 +340,11 @@ func (g *Gateway) Chat(ctx context.Context, req map[string]any) (msg map[string]
 			sent.Store(true)
 		}
 	}})
-	msg, u, status, counted, hasUsage, err := g.send(traced, full, key, cfg.APIKey, req)
+	msg, u, status, counted, hasUsage, err := g.send(traced, full, key, cfg.APIKey, req, part)
+	if part != nil && status == http.StatusBadRequest {
+		sent.Store(false) // the refused request is not billed
+		msg, u, status, counted, hasUsage, err = g.send(traced, full, key, cfg.APIKey, req, nil)
+	}
 	// a caller deadline expiry counts like the gateway's own; only the caller's cancellation does not
 	b.record(a, err == nil, counted && !errors.Is(ctx.Err(), context.Canceled), g.Now())
 	timedOut := err != nil && errors.Is(callCtx.Err(), context.DeadlineExceeded)
@@ -396,11 +410,156 @@ func maxTokensOf(req map[string]any) int64 {
 	return 0
 }
 
+// maxReply limits the bytes of a plain reply, of one line of a stream and of the message that a stream makes. The
+// complete stream has only the deadline, because the envelopes of its chunks are many times longer than the message.
+const maxReply = 4 << 20
+
+type chatUsage struct {
+	Prompt     float64 `json:"prompt_tokens"`
+	Completion float64 `json:"completion_tokens"`
+}
+
+type chatChoice struct {
+	Message      map[string]any  `json:"message"`
+	FinishReason json.RawMessage `json:"finish_reason"`
+}
+
+type chatBody struct {
+	Choices []chatChoice `json:"choices"`
+	Usage   *chatUsage   `json:"usage"`
+}
+
+// startsObject reports a plain JSON reply. The content type does not tell, because some providers name the wrong one.
+func startsObject(in *bufio.Reader) bool {
+	for {
+		next, err := in.Peek(1)
+		if err != nil || !bytes.Contains([]byte(" \t\r\n"), next) {
+			return err == nil && next[0] == '{'
+		}
+		_, _ = in.Discard(1)
+	}
+}
+
+// readStream collects a stream of chunks to the body of a plain reply and gives each part of the text to part. The
+// stream is complete with [DONE] or with a finish reason. counted is that of send, and warn logs an error of the provider.
+func readStream(ctx context.Context, in io.Reader, part func(string) bool, warn func([]byte)) (body chatBody, counted bool, err error) {
+	type callPart struct {
+		Index    int
+		ID, Type string
+		Function struct{ Name, Arguments string }
+	}
+	type call struct {
+		callPart
+		arguments strings.Builder
+	}
+	var content, refusal strings.Builder
+	var calls []*call
+	var finish json.RawMessage
+	role, size, done := "assistant", 0, false
+	message := map[string]any{}
+	lines := bufio.NewScanner(in)
+	lines.Buffer(nil, maxReply)
+	for !done && lines.Scan() {
+		data, ok := bytes.CutPrefix(lines.Bytes(), []byte("data:"))
+		if data = bytes.TrimSpace(data); !ok || len(data) == 0 {
+			continue // a comment, another field or the end of an event
+		}
+		if done = string(data) == "[DONE]"; done {
+			break
+		}
+		var chunk struct {
+			Error   any
+			Choices []struct {
+				Delta struct {
+					Role, Content, Refusal string
+					FunctionCall           any        `json:"function_call"`
+					ToolCalls              []callPart `json:"tool_calls"`
+				}
+				FinishReason json.RawMessage `json:"finish_reason"`
+			}
+			Usage *chatUsage
+		}
+		if json.Unmarshal(data, &chunk) != nil {
+			break // for example a line that the end of the connection cut
+		}
+		if chunk.Error != nil {
+			warn(data)
+			return body, false, errors.New("the provider ended the chat reply with an error")
+		}
+		if chunk.Usage != nil {
+			body.Usage = chunk.Usage
+		}
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+		if reason := chunk.Choices[0].FinishReason; reason != nil && string(reason) != "null" {
+			finish = reason
+		}
+		delta := chunk.Choices[0].Delta
+		if delta.Role != "" {
+			role = delta.Role
+		}
+		if delta.FunctionCall != nil {
+			message["function_call"] = delta.FunctionCall
+		}
+		size += len(delta.Content) + len(delta.Refusal)
+		refusal.WriteString(delta.Refusal)
+		content.WriteString(delta.Content)
+		for _, p := range delta.ToolCalls {
+			// another id is another call, also from a provider that gives each call the same index or none
+			at := len(calls) - 1
+			for at >= 0 && (calls[at].Index != p.Index || (p.ID != "" && p.ID != calls[at].ID)) {
+				at--
+			}
+			if at < 0 {
+				at, calls = len(calls), append(calls, &call{callPart: p})
+				size += 1 << 10 // so that calls without arguments have a limit too
+			}
+			size += len(p.ID) + len(p.Function.Name) + len(p.Function.Arguments)
+			calls[at].arguments.WriteString(p.Function.Arguments)
+		}
+		if size > maxReply {
+			return body, false, errors.New("the chat reply is too long")
+		}
+		if delta.Content != "" && !part(delta.Content) {
+			return body, false, context.Canceled
+		}
+	}
+	if err := lines.Err(); err != nil && !done && (finish == nil || errors.Is(ctx.Err(), context.Canceled)) {
+		return body, !errors.Is(err, bufio.ErrTooLong), err
+	}
+	if !done && finish == nil {
+		return body, false, errors.New("the chat reply is broken or ended early")
+	}
+	message["role"] = role
+	if content.Len() > 0 {
+		message["content"] = content.String()
+	}
+	if refusal.Len() > 0 {
+		message["refusal"] = refusal.String()
+	}
+	slices.SortStableFunc(calls, func(a, b *call) int { return a.Index - b.Index })
+	var list []any
+	for _, c := range calls {
+		list = append(list, map[string]any{"id": c.ID, "type": cmp.Or(c.Type, "function"),
+			"function": map[string]any{"name": c.Function.Name, "arguments": c.arguments.String()}})
+	}
+	if list != nil {
+		message["tool_calls"] = list
+	}
+	body.Choices = []chatChoice{{Message: message, FinishReason: finish}}
+	return body, false, nil
+}
+
 // send makes the HTTP request. counted reports a failure the breaker counts: a transport error, a deadline
 // expiry, HTTP 429 or 5xx. hasUsage reports a 200 reply that carried usage. The clipped reply body goes only
-// to the log, with the key redacted.
-func (g *Gateway) send(ctx context.Context, full, key, apiKey string, req map[string]any) (map[string]any, usage, int, bool, bool, error) {
+// to the log, with the key redacted. With part, it asks for a stream.
+func (g *Gateway) send(ctx context.Context, full, key, apiKey string, req map[string]any, part func(string) bool) (map[string]any, usage, int, bool, bool, error) {
 	var u usage
+	if part != nil {
+		req = maps.Clone(req)
+		req["stream"], req["stream_options"] = true, map[string]any{"include_usage": true}
+	}
 	b, _ := json.Marshal(req)
 	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, full, bytes.NewReader(b))
 	if err != nil {
@@ -413,26 +572,28 @@ func (g *Gateway) send(ctx context.Context, full, key, apiKey string, req map[st
 		return nil, u, 0, true, false, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, u, resp.StatusCode, true, false, err
-	}
-	if resp.StatusCode != http.StatusOK {
+	warn := func(raw []byte) {
 		g.Log.Warn("model provider error", "provider", key, "status", resp.StatusCode, "body", clip(redact(string(raw), full, apiKey), 200))
-		return nil, u, resp.StatusCode, resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500, false, fmt.Errorf("http %d", resp.StatusCode)
 	}
-	var body struct {
-		Choices []struct {
-			Message      map[string]any  `json:"message"`
-			FinishReason json.RawMessage `json:"finish_reason"`
-		} `json:"choices"`
-		Usage *struct {
-			Prompt     float64 `json:"prompt_tokens"`
-			Completion float64 `json:"completion_tokens"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(raw, &body); err != nil || len(body.Choices) == 0 {
-		return nil, u, resp.StatusCode, false, false, errors.New("the provider returned no choices")
+	var body chatBody
+	in := bufio.NewReader(resp.Body)
+	if part != nil && resp.StatusCode == http.StatusOK && !startsObject(in) {
+		var counted bool
+		if body, counted, err = readStream(ctx, in, part, warn); err != nil {
+			return nil, u, resp.StatusCode, counted, false, err
+		}
+	} else {
+		raw, err := io.ReadAll(io.LimitReader(in, maxReply))
+		if err != nil {
+			return nil, u, resp.StatusCode, true, false, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			warn(raw)
+			return nil, u, resp.StatusCode, resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500, false, fmt.Errorf("http %d", resp.StatusCode)
+		}
+		if err := json.Unmarshal(raw, &body); err != nil || len(body.Choices) == 0 {
+			return nil, u, resp.StatusCode, false, false, errors.New("the provider returned no choices")
+		}
 	}
 	// empty or all-zero usage tells nothing about the bill, so it is estimated like missing usage
 	hasUsage := body.Usage != nil && (body.Usage.Prompt != 0 || body.Usage.Completion != 0)
