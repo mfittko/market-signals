@@ -491,7 +491,9 @@ The groups, the 11 sectors, the countries and the markets are fixed values with 
   example "eurusd" or "sp500". A match inside a word does not count.
 - Upper and lower case are the same, and accents are ignored. "Öl", "oel" and "ol" find the same. `&`, `.` and an apostrophe
   are left out, and each other sign separates words.
-- The prefix `ALP` and the addition "(AAPL, Alpaca, one exchange)" of a stored name are not searched.
+- The prefix `ALP` and the addition "(AAPL, Alpaca, one exchange)" of a stored name are not searched. The kind of the share at
+  the end of a name, for example "Class A Common Stock" or "Ordinary Shares", is also not searched and does not count for the
+  length of the name. "comm" then finds the commodities and not each company.
 
 Each typed word counts with the best weight that it reaches, and the sum decides the order:
 
@@ -1796,8 +1798,9 @@ newest trade count. Signals, alerts, agents, predictions and bots never get this
 
 #### Add a stock or fund by its ticker
 
-While the source works, the card "Alpaca prices" has the field "Ticker". Enter for example AAPL and press "Find". A dialog
-shows the ticker, the name and the exchange. "Add" stores the instrument, and nothing is stored before. The new instrument
+While the source works, the card "Alpaca prices" has the field "Ticker or company name". Enter for example AAPL and press
+"Find", or type a name and [choose a match](#find-a-stock-or-fund-by-its-name). A dialog shows the ticker, the name and the
+exchange. "Add" stores the instrument, and nothing is stored before. The new instrument
 has the same charts, the same price and the same [signal alerts](#signal-alerts-of-alpaca) as the first funds, and it has no
 bots, agents, predictions or alert rules.
 The card also writes it into the favourites of the Desk in this browser, so the Desk "Standard" shows it with each filter.
@@ -1861,6 +1864,36 @@ adds at most one window in M1 per minute, beside the window of its own timeframe
 A name with the word ETF, ETN or Fund puts the instrument into the market "funds" of the Desk, and each other one stands
 under "stocks", or "US stocks" with "Split". When a company changes its ticker, its instrument shows no price any more, or later the prices of another
 company that gets the old ticker. Remove the instrument and add it again with the new ticker.
+
+#### Find a stock or fund by its name
+
+From 2 characters on, the field "Ticker or company name" shows at most 8 matches with ticker, name and exchange below it. A
+click on a match does the same as "Find" with its ticker: Alpaca is asked again, and nothing is stored before "Add". The
+button "Find" still takes only an exact ticker. The [rules of the instrument search](#search-for-an-instrument) also decide the
+matches and their order here, so "iphone" shows AAPL.
+
+`GET /api/v1/sources/alpaca/names?q=` answers at once with `state` and `matches`, a list with `ticker`, `name` and `exchange`.
+`loadedAt` is the time of the list and is missing while there is none.
+
+| `state` | Meaning | The card shows |
+|---|---|---|
+| `loading` | The first list loads. The card asks again every second while the field has text. | "Loading the list of names…" |
+| `ready` | The matches come from the list, also from an old one after a failed load. | The matches, or "No name matches. An exact ticker still works." From an age of 2 days on, also the date of the list |
+| `failed` | There is no list. | "Names cannot be searched right now. An exact ticker still works." |
+
+| Refusal | Status and code | Recovery |
+|---|---|---|
+| The text is empty or too long | 400 `invalid_query` | Type 1 to 60 characters. |
+| No connected account | 409 `alpaca_not_connected` | Connect a test account. |
+
+- The list holds the active US stocks and funds of each exchange except `OTC` that have a readable name and a ticker of the
+  form above. The api keeps it only in memory. After a restart, the next search loads it again.
+- The first search starts the load, and all searches share it. A browser that goes away does not end it. The load ends after
+  30 seconds or above 16 MB, and each other request to Alpaca still ends after 10 seconds.
+- A search more than 24 hours after the last load starts a new one and answers from the old list. After a failure, a search
+  starts the next load at the earliest after one minute.
+- A search in 13,000 names must take less than 50 ms. To measure it, run
+  `go test ./internal/search -run '^$' -bench Names` in `platform`.
 
 #### Signal alerts of Alpaca
 

@@ -1,0 +1,3 @@
+- Console: in Settings, tab Providers, the field "Ticker or company name" now also finds a US stock or fund by its name. Type for example "coca" and choose Coca-Cola from at most 8 matches. The dialog and the check at Alpaca stay as they are, and nothing is stored before "Add". While names cannot be searched, an exact ticker still works (#887)
+- Console: the search for an instrument ignores the kind of the share at the end of a name, for example "Class A Common Stock" (#887)
+- API: `GET /api/v1/sources/alpaca/names?q=` answers the matching stocks and funds of Alpaca. The list stays in memory and loads with the first search, at most once in 24 hours, or one minute after a failure (#887)

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -550,6 +551,52 @@ func TestAnExistingMarketOfAnotherKindStaysAsItIs(t *testing.T) {
 	if err := db.Write(t.Context(), d, func(tx *sql.Tx) error { return marketdata.AddAlpacaMarket(t.Context(), tx, "AAPL", "Apple") }); err != nil {
 		t.Error(err)
 	}
+}
+
+func TestTheNamesRouteAnswersAtOnceAndKeepsItsListInMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const names = "/api/v1/sources/alpaca/names?q="
+		d, n := testutil.DB(t), newStocks()
+		s := stockServer(d, n, io.Discard)
+		if got := want(t, s, "GET", names+"apple", "", "409 alpaca_not_connected"); !strings.Contains(got, "Connect a test account first.") || n.requests() != nil {
+			t.Errorf("without an account: %s, asked %v", got, n.requests())
+		}
+		connectStocks(t, d)
+		for _, text := range []string{"", "%20", strings.Repeat("a", 61)} {
+			if got := want(t, s, "GET", names+text, "", "400 invalid_query"); !strings.Contains(got, "Type 1 to 60 characters.") || n.requests() != nil {
+				t.Errorf("%q: %s, asked %v", text, got, n.requests())
+			}
+		}
+		held := make(chan struct{})
+		n.assets, n.during = map[string]string{"/v2/assets": "200 [" + appleAsset + "]"}, func() { <-held }
+		const loading, ready = `{"state":"loading","matches":[]}`, `{"state":"ready","matches":[{"ticker":"AAPL","name":"Apple Inc. Common Stock","exchange":"NASDAQ"}],"loadedAt":`
+		if got := want(t, s, "GET", names+strings.Repeat("a", 60), "", "200"); got != loading {
+			t.Errorf("during the load: %s", got)
+		}
+		// this browser is gone before the list is there
+		ctx, leave := context.WithCancel(t.Context())
+		r := httptest.NewRequestWithContext(ctx, "GET", "http://localhost"+names+"apple", nil)
+		s.Handler().ServeHTTP(httptest.NewRecorder(), r)
+		leave()
+		synctest.Wait()
+		close(held)
+		synctest.Wait()
+		if got := want(t, s, "GET", names+"apple", "", "200"); !strings.HasPrefix(got, ready) || len(n.requests()) != 1 {
+			t.Errorf("after the load: %s, asked %v", got, n.requests())
+		}
+		if storedFunds(t, d) != "" {
+			t.Errorf("a search stored %s", storedFunds(t, d))
+		}
+		// the program starts again on the same data
+		again := stockServer(d, n, io.Discard)
+		if got := want(t, again, "GET", names+"apple", "", "200"); got != loading {
+			t.Errorf("after a new start: %s", got)
+		}
+		synctest.Wait()
+		if got := want(t, again, "GET", names+"apple", "", "200"); !strings.HasPrefix(got, ready) || len(n.requests()) != 2 {
+			t.Errorf("after the second load: %s, asked %v", got, n.requests())
+		}
+	})
 }
 
 func TestACrashLeavesTheWholeMarketOrNone(t *testing.T) {

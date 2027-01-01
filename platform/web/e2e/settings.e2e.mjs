@@ -3070,10 +3070,16 @@ const SILENT = ['fault', 'timeout', 'Alpaca gives no usable answer right now. Th
 const ADDED = 'Charts and prices work now. For signal alerts, tick "Signal alerts" on the page of an instrument.';
 const NO_SIGNALS = 'This is not available yet for Alpaca instruments. Signal alerts, the chart and the price work.';
 const stockOf = (ticker, name = 'Apple Inc. Common Stock') => ({ symbol: `ALP/${ticker.replace('.', '')}`, name: `${name} (${ticker}, Alpaca, one exchange)`, ticker });
-// The prepared answers of the card "Alpaca prices". add answers a click, and without it the click stores the funds. sent
+// The answers of the search for names.
+const named = (matches, loadedAt = new Date().toISOString()) => ({ json: { state: 'ready', matches, loadedAt } });
+const noList = (state) => ({ json: { state, matches: [] } });
+const COLA = [{ ticker: 'KO', name: 'Coca-Cola Company (The) Common Stock', exchange: 'NYSE' }, { ticker: 'COKE', name: 'Coca-Cola Consolidated, Inc. Common Stock', exchange: 'NASDAQ' }];
+const [NAMES_LOAD, NAMES_NONE, NAMES_FAIL] = ['Loading the list of names…', 'No name matches. An exact ticker still works.', 'Names cannot be searched right now. An exact ticker still works.'];
+
+// The prepared answers of the card "Alpaca prices". names answers a search for names, and asked holds its texts. add answers a click, and without it the click stores the funds. sent
 // holds the requests for one ticker, and each one takes the next entry of answers, or else the change is stored.
 const prepareSources = async (context, [state, reason]) => {
-  const fake = { state, reason, instruments: [], clicks: 0, add: undefined, sent: [], answers: [] };
+  const fake = { state, reason, instruments: [], clicks: 0, add: undefined, sent: [], answers: [], names: () => named([]), asked: [] };
   const change = (route, asset) => {
     if (!asset) return route.fulfill({ json: { ok: true, instruments: fake.instruments } });
     return route.fulfill({ json: { asset } });
@@ -3096,6 +3102,11 @@ const prepareSources = async (context, [state, reason]) => {
   });
   await context.route('**/api/v1/sources', (route) => route.fulfill(fake.down ? { status: 500, json: { error: 'store down' } }
     : { json: { sources: [{ id: 'alpaca', name: 'Alpaca, one exchange', state: fake.state, reason: fake.reason, since: null, delay: 0, instruments: fake.instruments }] } }));
+  await context.route('**/api/v1/sources/alpaca/names?*', async (route) => {
+    const text = new URL(route.request().url()).searchParams.get('q');
+    fake.asked.push({ text, at: Date.now() });
+    return route.fulfill(await fake.names(text));
+  });
   await context.route('**/api/v1/sources/alpaca/first-instruments', (route) => {
     fake.clicks++;
     if (fake.add) return fake.add(route);
@@ -3571,7 +3582,8 @@ await scenario('a tile that was hidden during its first read asks again soon aft
   await page.getByRole('img', { name: /^M5 candles, last / }).waitFor(); // within 10 s, and the normal pace is 30 s
 });
 
-const tickerField = (page) => pricesOf(page).getByRole('textbox', { name: 'Ticker', exact: true });
+const tickerField = (page) => pricesOf(page).getByRole('textbox', { name: 'Ticker or company name', exact: true });
+const matchesOf = (page) => pricesOf(page).getByRole('list', { name: 'Matches', exact: true }).getByRole('button');
 const addDialog = (page) => page.getByRole('dialog', { name: 'Add this instrument?', exact: true });
 const leaveDialog = (page) => page.getByRole('dialog', { name: 'Remove this instrument?', exact: true });
 const removeOf = (page, ticker) => pricesOf(page).getByRole('button', { name: `Remove ${ticker}`, exact: true });
@@ -3848,6 +3860,147 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]
     await resultShows('F is added.');
     await seen('added');
   });
+}
+
+await scenario('a stock is found by its company name, by mouse and by keyboard', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  fake.names = (text) => named(text === 'coca' ? COLA : []);
+  const page = await open('/settings#providers');
+  const findButton = pricesOf(page).getByRole('button', { name: 'Find', exact: true });
+  const before = await findButton.boundingBox();
+  await tickerField(page).fill('coca');
+  await matchesOf(page).first().waitFor();
+  assert.deepEqual(await matchesOf(page).allTextContents(), COLA.map((m) => `${m.ticker} ${m.name} ${m.exchange}`));
+  assert.deepEqual(await findButton.boundingBox(), before, 'the matches move the button "Find"');
+  await matchesOf(page).first().click();
+  await addDialog(page).waitFor();
+  assert.deepEqual(await addDialog(page).locator('dd').first().textContent(), 'KO');
+  await page.keyboard.press('Escape');
+  await focusShows(tickerField(page));
+  assert.equal(await tickerField(page).inputValue(), 'KO');
+  assert.deepEqual([fake.sent, fake.instruments, await matchesOf(page).count()], [[['POST', 'KO', false]], [], 0], 'something is stored before "Add"');
+
+  await tickerField(page).fill('coca');
+  await matchesOf(page).first().waitFor();
+  for (const control of [findButton, matchesOf(page).first(), matchesOf(page).nth(1)]) {
+    await page.keyboard.press(TAB);
+    await focusShows(control);
+  }
+  await page.keyboard.press('Enter');
+  await addDialog(page).getByRole('button', { name: 'Add', exact: true }).press('Enter');
+  await says(pricesOf(page), 'status', 'COKE is added.');
+  assert.deepEqual(fake.sent.slice(1), [['POST', 'COKE', false], ['POST', 'COKE', true]]);
+  assert.equal(await tickerField(page).inputValue(), '');
+  assert.equal(await matchesOf(page).count(), 0);
+
+  // a refusal keeps the ticker in the field, so "Find" repeats the step
+  await tickerField(page).fill('coca');
+  fake.answers = [refuses(502, 'alpaca_unreachable', 'Alpaca gave no usable answer. Try again later.')];
+  await matchesOf(page).first().click();
+  await says(pricesOf(page), 'alert', 'Not added. Alpaca gave no usable answer. Try again later.');
+  await focusShows(tickerField(page));
+  await findButton.click();
+  await addDialog(page).waitFor();
+  assert.deepEqual(fake.sent.at(-1), ['POST', 'KO', false]);
+}, BOTS_OFF);
+
+await scenario('the search for names shows each of its states, and asks again only while the list loads', 390, async ({ open, context }) => {
+  await prepareAlpaca(context, CONNECTED);
+  const fake = await prepareSources(context, WORKS);
+  const page = await open('/settings#providers');
+  const card = pricesOf(page);
+  const quiet = async (why) => { const n = fake.asked.length; await delay(1300); assert.equal(fake.asked.length, n, why); };
+  const asks = async (n) => { for (let i = 0; fake.asked.length < n; i++) { assert.ok(i < 100, `only ${fake.asked.length} of ${n} requests`); await delay(100); } };
+  await tickerField(page).fill('c');
+  await quiet('one character asks');
+
+  fake.names = () => noList('loading');
+  await tickerField(page).fill('coca');
+  await shows(card, NAMES_LOAD);
+  await asks(3);
+  for (const [i, { text, at }] of fake.asked.entries()) assert.ok(text === 'coca' && (!i || at - fake.asked[i - 1].at >= 950), `the requests ${JSON.stringify(fake.asked)}`);
+  await tickerField(page).fill('');
+  await card.getByText(NAMES_LOAD).waitFor({ state: 'detached' });
+  await quiet('an empty field asks');
+  await tickerField(page).fill('coca');
+  await shows(card, NAMES_LOAD);
+  await tabNamed(page, 'Theme').click();
+  await delay(300); // for a request that is under way
+  await quiet('a hidden tab asks');
+  fake.names = () => named(COLA);
+  await tabNamed(page, 'Providers').click();
+  await matchesOf(page).nth(1).waitFor();
+  await quiet('a loaded list asks again');
+  await lacks(card, 'Names from');
+
+  const old = named(COLA, '2026-12-30T12:00:00.123456789Z');
+  for (const [text, answer, line, matches] of [['zzzz', named([]), NAMES_NONE, 0], ['coca', noList('failed'), NAMES_FAIL, 0], ['coca c', { status: 500, json: { error: 'internal error' } }, NAMES_FAIL, 0],
+    ['coca co', { status: 409, json: { error: 'No test account is connected. Connect a test account first.', code: 'alpaca_not_connected' } }, 'No test account is connected. Connect a test account first.', 0],
+    ['coca col', old, 'Names from 30 Dec 2026.', 2], ['coca cola x', named([], '2026-12-30T12:00:00Z'), `${NAMES_NONE} Names from 30 Dec 2026.`, 0]]) {
+    fake.names = () => answer;
+    await tickerField(page).fill(text);
+    await shows(card, line);
+    assert.equal(await matchesOf(page).count(), matches, line);
+  }
+  await quiet('a state without a load asks again');
+
+  // the exact ticker works while names cannot be searched
+  fake.names = () => noList('failed');
+  await tickerField(page).fill('KO');
+  await shows(card, NAMES_FAIL);
+  await tickerField(page).press('Enter');
+  await addDialog(page).waitFor();
+  await page.keyboard.press('Escape');
+
+  // the answer for an older text comes last
+  const late = Promise.withResolvers();
+  fake.names = async (text) => { if (text !== 'coca') return named([{ ticker: 'AAPL', name: 'Apple Inc. Common Stock', exchange: 'NASDAQ' }]); await late.promise; return named(COLA); };
+  const n = fake.asked.length;
+  await tickerField(page).fill('coca');
+  await asks(n + 1);
+  await tickerField(page).fill('apple');
+  await matchesOf(page).filter({ hasText: 'AAPL' }).waitFor();
+  const answered = page.waitForResponse((r) => r.url().endsWith('/names?q=coca'));
+  late.resolve();
+  await answered;
+  await delay(200);
+  assert.deepEqual(await matchesOf(page).allTextContents(), ['AAPL Apple Inc. Common Stock NASDAQ']);
+}, BOTS_OFF);
+
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
+  await scenario(`the matches of a name are readable at a height of ${height} px`, width, async ({ open, context }) => {
+    await prepareAlpaca(context, CONNECTED);
+    const fake = await prepareSources(context, WORKS);
+    fake.instruments = [...FUNDS, stockOf('AAPL')];
+    const long = 'A company name that is as long as the api stores it and that needs more than one line on each phone, with a last word: end';
+    const eight = [...COLA, { ticker: 'ABCDE.ABC', name: long, exchange: 'NYSEARCA' }, ...['CCEP', 'KOF', 'CCA', 'CCB', 'CCC'].map((ticker) => ({ ticker, name: `Coca-Cola Bottling ${ticker} Common Stock`, exchange: 'NASDAQ' }))];
+    const page = await open('/settings#providers');
+    await page.setViewportSize({ width, height });
+    await tickerField(page).waitFor();
+    for (const [state, text, answer, line] of [['empty', ''], ['loading', 'coca', noList('loading'), NAMES_LOAD], ['matches', 'coca-cola', named(eight)], ['none', 'zzzz', named([]), NAMES_NONE],
+      ['failed', 'coca', noList('failed'), NAMES_FAIL], ['old', 'coca-cola', named(COLA, '2026-12-30T12:00:00Z'), 'Names from 30 Dec 2026.']]) {
+      fake.names = () => answer;
+      await tickerField(page).fill(text);
+      if (line) await shows(pricesOf(page), line);
+      if (state === 'matches') await matchesOf(page).nth(7).waitFor();
+      await tickerField(page).evaluate((el) => scrollTo(0, el.getBoundingClientRect().top + scrollY - 90)); // below the main menu
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await fits(page);
+        await page.screenshot({ path: join(OUT, `settings-names-${state}-${width}-${colorScheme}.png`) });
+      }
+      const field = await tickerField(page).boundingBox();
+      for (const match of await matchesOf(page).all()) {
+        const box = await match.boundingBox();
+        assert.ok(box.y >= field.y + field.height && box.height >= 44 && await match.evaluate((el) => el.scrollWidth <= el.clientWidth), `a match stands at ${JSON.stringify(box)}`);
+      }
+      if (state !== 'matches') continue;
+      await matchesOf(page).nth(7).focus();
+      await focusShows(matchesOf(page).nth(7));
+      await page.screenshot({ path: join(OUT, `settings-names-focus-${width}-dark.png`) });
+    }
+  }, BOTS_OFF);
 }
 
 await scenario('a removal reads the list first, which can fail or show that the instrument is gone', 390, async ({ open, context }) => {
