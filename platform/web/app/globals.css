@@ -275,7 +275,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 /* Tiles: the cards of the Desk. Each tile spans two lines of the grid, and the heading of a section stands in the first one, so that it moves no tile. */
 .wall { --tile: 200px; --chart: 48px; list-style: none; margin: 0; padding: 0; display: grid; column-gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(var(--tile), 100%), 1fr)); } .split-lines + .wall { margin-top: 10px; }
 .wall > li { grid-row: span 2; display: grid; grid-template: subgrid / minmax(0, 1fr); } .wall h3 { align-self: end; margin: 2px 0 4px; color: var(--text); }
-.wall .tile { grid-row: 2; position: relative; margin-bottom: 10px; } .wall .fav { position: absolute; top: 4px; right: 4px; z-index: 1; }
+.wall .tile { grid-row: 2; position: relative; margin-bottom: 10px; } .wall .fav { position: absolute; top: 4px; right: 4px; z-index: 2; } /* also above the link that has the focus */
 .wall .inst { display: flex; flex-direction: column; gap: 6px; } .wall .split-name { padding-right: 24px; } .wall .split-name strong { font-size: 14px; }
 .wall .split-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 2px 8px; min-height: 20px; } .wall .split-price { display: flex; align-items: baseline; gap: 6px; }
 .wall .split-chart { flex: 1; display: grid; height: auto; min-height: var(--chart); } .wall .split-chart svg { position: absolute; inset: 0; height: 100%; } /* a tile with fewer facts than its neighbours gives the free height to its candles */
@@ -293,7 +293,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 @container page (min-width: 700px) { .rows a:has(.split-facts:empty) .split-name { grid-row: 1 / -1; align-self: center; } }
 @container page (max-width: 699px) {
   /* the controls stand in a second row, and the view control at its right side */
-  .split-title { gap: 4px 10px; } .split-title > :is(.category, .find) { flex: 1 1 0; } .wall { --tile: 165px; column-gap: 8px; } .big-tiles { --tile: 340px; } .split-title::after { content: ''; flex-basis: 100%; order: 1; } .split-title > label { order: 2; } .split-title .view-select { margin-left: auto; }
+  .split-title { gap: 4px 10px; } .split-title > :is(.category, .find) { flex: 1 1 0; } .wall { --tile: 156px; column-gap: 8px; } .big-tiles { --tile: 340px; } .split-title::after { content: ''; flex-basis: 100%; order: 1; } .split-title > label { order: 2; } .split-title .view-select { margin-left: auto; }
   .rows { --chart: 40px; } .rows .split-row > a { grid-template: 'name price' auto 'chart chart' auto 'facts facts' auto / minmax(0, 1fr) auto; gap: 3px 12px; } .rows .fav { height: 44px; margin-top: -6px; }
   /* the time of an old price stands below it and beside the chart, which gives it the width, so that no line grows and no name wraps when it arrives */
   .rows .split-price { position: relative; align-self: start; min-width: 66px; } .rows .split-price .small { position: absolute; top: calc(100% + 4px); right: 0; } .rows a:has(.split-price .small) .split-chart { margin-right: 76px; }

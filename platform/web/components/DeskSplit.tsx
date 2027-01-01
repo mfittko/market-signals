@@ -33,7 +33,7 @@ function Row({ r, href, title, star, facts, details, warnings, heading, gran, di
         {p ? p.mid : closed ? 'Market closed' : '–'}{old && <span className="small">{old}</span>}</span>
       <span className="split-facts small">{facts}</span>
     </span>
-    {display.bars > 0 && <div className="split-chart"><MiniCandles slug={r.slug} gran={gran} near={near} height={display.height} bars={display.bars} price={p} /></div>}
+    {display.bars > 0 && <div className="split-chart"><MiniCandles join slug={r.slug} gran={gran} near={near} height={display.height} bars={display.bars} price={p} /></div>}
     {details}
   </Link>;
   return display.tiles ? <li>{heading}<div className="tile">{star}{link}{warnings}</div></li>
@@ -93,8 +93,9 @@ export function DeskSplit(d: Props) {
 
   const item = (i: Ranked, heading?: ReactNode) => {
     const r = i.row, agents = r.agents.filter((a) => a.enabled).length, side = r.lastSignal === 'buy' ? 'Buy' : 'Sell', paused = d.pausedGran(r.symbol), papers = d.paperPositions.filter((p) => p.instrument === r.symbol);
-    // the health also names a paused bot while the settings could not be read
-    const bots: Grans = d.bots?.get(r.symbol) ?? (paused ? { paused: [paused] } : {}), { on, ...off } = bots;
+    // two reads name a paused bot: the health knows it also while the settings could not be read, or before the bots are read again
+    const known: Grans = d.bots?.get(r.symbol) ?? {}, others = known.on?.filter((g) => g !== paused);
+    const bots: Grans = paused && !known.paused && !known['state unknown'] ? { on: others?.length ? others : undefined, paused: [paused] } : known, { on, ...off } = bots;
     const parts: Record<Mark, ReactNode> = {
       paper: papers.map(paperText), stopped: i.stopped && <span className="pill warn">Price data stopped</span>, bot: <BotBadge grans={bots} />, paused: <BotBadge grans={off} />,
       signal: r.lastSignal && <span className="signal"><span className={side === 'Buy' ? 'good-t' : 'bad-t'}><span aria-hidden="true">{side === 'Buy' ? '▲' : '▼'}</span> {side}</span> <span className="muted"><Ago iso={r.lastSignalAt} /></span></span>,

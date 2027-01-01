@@ -458,7 +458,8 @@ arrange its parts:
   bot comes first.
 - Only a row or a tile at most 200 px outside the screen asks for candles. `MiniCandles` keeps the newest 96 bars of an answer
   and the last refusal for the page, so a change of the view within 29 seconds sends no request for an instrument with a
-  stored answer or refusal. A row of "Rows" and a tile ask with `tile=1` and follow the rules of a tile of "Standard", also for
+  stored answer or refusal. In "Split", a chart also waits for a read that still runs and started less than 29 seconds ago. A
+  tile of "Standard" that returns to the screen during its read asks anew. A row of "Rows" and a tile ask with `tile=1` and follow the rules of a tile of "Standard", also for
   the 4 places and the reuse of bars. A row or a tile without the chosen timeframe asks again only when it starts anew, for
   example after a change of the view, and its refusal is more than 29 seconds old.
 - A small tile shows each state of "Needs you" that is true, in the order of that section. Without one it shows the first that
