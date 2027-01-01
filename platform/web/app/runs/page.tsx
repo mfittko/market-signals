@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
-import { api, describe, engineDecision, type Agent, type Health, type RunRow } from '@/lib/api';
+import { api, describe, engineDecision, readHealth, type Agent, type Health, type RunRow } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { Ago, Card, ComparisonPill, isRejected, ModeChip, noDecision, RunPill, Stat, Loading } from '@/components/ui';
 import { AgentList } from '@/components/AgentList';
@@ -32,7 +32,7 @@ export default function Home() {
       const [r, a, h] = await Promise.all([
         api<{ runs: RunRow[] }>('/runs?limit=50'),
         api<{ agents: Agent[] }>('/agents'),
-        api<Health>('/health'),
+        readHealth(),
       ]);
       setRuns(r.runs); setAgents(a.agents.filter((x) => x.runtime !== 'mock' && x.strategyName)); setHealth(h); setError(null);
     } catch (e) {

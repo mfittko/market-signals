@@ -7,7 +7,7 @@ import { sharedFilterModel, type StoredModel } from '@/lib/llm-patch';
 import { LABELS, useGoSave, useSettings } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
 import { setLook, shownLook, type Look } from '@/lib/theme';
-import { Card } from '@/components/ui';
+import { Card, Loading } from '@/components/ui';
 import { DEFAULT_PREFS, loadPrefs, savePrefs, useWatchers, type NotifyPrefs } from '@/lib/alerts';
 
 export type MoreSettingsData = {
@@ -24,6 +24,7 @@ export type Base = { current: Record<string, unknown> };
 export type Run = (patch: () => Record<string, unknown>, text: string | undefined, base: Base) => Promise<boolean>;
 const MASK = '•••';
 export const GRANS = ['M1', 'M5', 'M15', 'H1'];
+export const READ_LIMIT_MS = 4000; // as the health read of the Desk, so a hanging api cannot hide the switches
 const on = (v: unknown) => v === true || v === '1' || v === 'true' || v === 'on';
 // clears a saved key field, and keeps a key that was typed during the save
 export const unlessEdited = (saved: string) => (now: string) => (now === saved ? '' : now);
@@ -31,21 +32,26 @@ const num = (v: string) => (v.trim() === '' ? null : Number(v));
 
 // A ticked box is a watched pair that is not muted. The count in the title includes the muted pairs.
 export function WatchersCard({ reload }: { reload: Reload }) {
-  const [symbols, setSymbols] = useState<string[]>([]);
-  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol))).catch(() => {}); }, []);
+  const [symbols, setSymbols] = useState<string[] | null>(); // undefined before the answer and null after a failed read
+  useEffect(() => {
+    api<{ instruments: { symbol: string }[] }>('/desk', { signal: AbortSignal.timeout(READ_LIMIT_MS) })
+      .then((d) => setSymbols(d.instruments.map((i) => i.symbol))).catch(() => setSymbols(null));
+  }, []);
   const { watched: got, alerting, toggle, busy, saving } = useWatchers();
   const card = useRef<HTMLDivElement>(null);
   const rows = useRef(new Set<string>()); // a row stays after its last box is cleared, so that box keeps the focus
   const watched = got ?? new Set<string>();
   // an Alpaca instrument has a row only while it is watched, so the table stays short
-  for (const sym of [...symbols.filter((s) => !noSignals(s)), ...[...watched].map((c) => c.split('|')[0])]) rows.current.add(sym);
+  for (const sym of [...(symbols ?? []).filter((s) => !noSignals(s)),...[...watched].map((c) => c.split('|')[0])]) rows.current.add(sym);
   const all = [...rows.current].sort();
   // only Alpaca has alerts in M30 here, and it has none in H1
   const grans = all.some(noSignals) ? ['M1', 'M5', 'M15', 'M30', 'H1'] : GRANS;
   return (
     <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per instrument"><Card title={`Signal alerts per instrument (${watched.size} watched)`}>
       <p className="small muted">A ticked box means that this instrument and timeframe are checked for flips, and you get an alert when the filter passes one. Clear a box to stop its flip and volume impulse alerts. While a paper bot is on or holds a position there, the pair stays watched: the bot keeps trading, and the signals are still stored and shown.</p>
-      <div className="scroll"><table>
+      {symbols === null && <p className="msg err" role="alert">The instruments could not be read. Reload the page to try again.</p>}
+      {/* as high as the window, so the late rows move no control under the finger */}
+      {symbols === undefined ? <div style={{ minHeight: '100vh' }}><Loading /></div> : <div className="scroll"><table>
         <thead><tr><th>Instrument</th>{grans.map((g) => <th key={g}>{g}</th>)}</tr></thead>
         <tbody>{all.map((sym) => (
           <tr key={sym}><td>{sym}</td>{grans.map((g) => (
@@ -54,8 +60,8 @@ export function WatchersCard({ reload }: { reload: Reload }) {
             </label>}</td>
           ))}</tr>
         ))}</tbody>
-      </table></div>
-      {symbols.some(noSignals) && <p className="small muted">To add an Alpaca instrument, open it on the Desk and tick "Signal alerts".</p>}
+      </table></div>}
+      {symbols?.some(noSignals) && <p className="small muted">To add an Alpaca instrument, open it on the Desk and tick "Signal alerts".</p>}
       <SaveNote saving={saving} reload={reload} card={card} />
     </Card></div>
   );

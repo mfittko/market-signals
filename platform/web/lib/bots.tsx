@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { api, slugOf, type BotPause, type Health } from '@/lib/api';
+import { api, readHealth, slugOf, type BotPause, type Health } from '@/lib/api';
 import type { GoSettings } from '@/lib/settings';
 import { watcherEntries } from '@/lib/watcher-merge';
 
@@ -18,7 +18,7 @@ export const rowId = (pair: string) => slugOf(pair).replace('|', '-');
 
 // The active pauses of the paper bots by pair.
 export const pausesOf = (health: Health) => new Map(health.bots?.flatMap((b) => (b.pause ? [[b.combo, b.pause] as [string, BotPause]] : [])));
-const readPauses = async () => pausesOf(await api<Health>('/health'));
+const readPauses = async () => pausesOf(await readHealth());
 
 // The active pauses, null after a failed read, and those of the last successful read. Undefined before the first answer.
 // A changed refresh reads again. An answer counts when its read started after the read of the shown answer, so slow reads still show.

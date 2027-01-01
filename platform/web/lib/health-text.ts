@@ -1,5 +1,5 @@
 import type { DeskRow, Health } from './api.ts';
-import { timeMs, when } from './time.ts';
+import { inTradingHours, timeMs, when } from './time.ts';
 
 // The state of the pipeline in plain words, from the health answer. The fault names are those of degradedConditions
 // and calendar_ends in internal/api/server.go. Any other fault, such as filter_failing, shows the detail of the api.
@@ -56,6 +56,13 @@ export function systemStatus(lost: boolean, health: Pick<Health, 'degraded' | 'h
   return lines.length ? { ok: false, lines: [...new Set(lines)] } : { ok: true, lines: ['All systems working'] };
 }
 
-// The api also marks a row as stale while its market is closed, so stale alone is no fault.
-export const priceStopped = (row: Pick<DeskRow, 'symbol' | 'stale'>, degraded?: Fault[] | null) => !!degraded?.some(({ name, detail }) =>
-  (name === 'feed_unreachable' && !!row.stale && withoutBasis(detail) !== '') || ((name === 'feed_unreachable' || name === 'feed_age') && symbolsIn(detail).includes(row.symbol)));
+// The api also marks a row as stale while its market is closed, so stale alone is no fault. An Alpaca row is stale each
+// night, so outside the trading hours it counts only when a fault names it, or when no fault names any instrument.
+// shortcut: inTradingHours knows no holiday, so on one the row still counts by day; use the calendar of the api if that matters.
+export function priceStopped(row: Pick<DeskRow, 'symbol' | 'stale'>, degraded?: Fault[] | null, now = Date.now()) {
+  const feed = (degraded ?? []).filter(({ name }) => name === 'feed_unreachable' || name === 'feed_age');
+  const named = feed.flatMap(({ detail }) => symbolsIn(detail));
+  if (named.includes(row.symbol)) return true;
+  if (row.symbol.startsWith('ALP/') && named.length && !inTradingHours(now)) return false;
+  return !!row.stale && feed.some(({ name, detail }) => name === 'feed_unreachable' && withoutBasis(detail) !== '');
+}

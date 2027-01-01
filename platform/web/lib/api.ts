@@ -67,6 +67,13 @@ export async function api(path: string, init?: RequestInit, schema?: z.ZodType):
   return schema ? checkContract(schema, path, res.headers.get('X-MS-Contract'), body, isJson) : body;
 }
 
+// api() gives {} for a body that is not JSON. Without a state, such an answer would show a paused bot as on, so it counts as a failed read.
+export async function readHealth(init?: RequestInit): Promise<Health> {
+  const health = await api<Health | null>('/health', init);
+  if (typeof health?.ok !== 'boolean') throw new Error('the answer holds no state');
+  return health;
+}
+
 // The next live request after the code candles_loading. It joins the read that the api still runs.
 export const LOADING_RETRY_MS = 2000;
 
