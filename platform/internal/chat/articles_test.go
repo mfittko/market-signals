@@ -91,9 +91,9 @@ func TestFourteenArticlesGiveTenWholeOnes(t *testing.T) {
 }
 
 func TestReadArticlesRefusesAnOutputWithoutArticles(t *testing.T) {
-	for _, output := range []string{string(fxEmpireOutput(0, time.Time{})), `{"articles":null}`, "{}", "null", "bad JSON"} {
-		if out, err := ReadArticles([]byte(output)); err == nil {
-			t.Errorf("%s gives %s", output, out)
+	for _, output := range []string{string(fxEmpireOutput(0, time.Time{})), `{"articles":null}`, "{}", "null", "bad JSON", `{"articles":[{"iso":"private"}]}`} {
+		if out, err := ReadArticles([]byte(output)); err == nil || strings.Contains(err.Error(), "private") { // the error goes into the log
+			t.Errorf("%s gives %s, %v", output, out, err)
 		}
 	}
 }

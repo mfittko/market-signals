@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -24,8 +25,11 @@ var errChatSource = errors.New("chat source unavailable")
 
 func readSource(r io.Reader, limit int64) ([]byte, error) {
 	out, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil || int64(len(out)) > limit {
-		return nil, errChatSource
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errChatSource, err)
+	}
+	if int64(len(out)) > limit {
+		return nil, fmt.Errorf("%w: more than %d bytes", errChatSource, limit)
 	}
 	return out, nil
 }
@@ -48,7 +52,7 @@ func getSource(ctx context.Context, client *http.Client, url, etag string, limit
 		return nil, etag, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", errChatSource
+		return nil, "", fmt.Errorf("%w: HTTP %d", errChatSource, resp.StatusCode)
 	}
 	data, err := readSource(resp.Body, limit)
 	return data, resp.Header.Get("ETag"), err
@@ -126,12 +130,12 @@ func chatNews(ctx context.Context, hours, maxItems int, args ...string) ([]byte,
 	dir, err := os.Getwd()
 	mod, readErr := os.ReadFile("go.mod")
 	if err != nil || filepath.Base(dir) != "platform" || readErr != nil || !strings.HasPrefix(string(mod), "module github.com/mfittko/market-signals/platform\n") {
-		return nil, errChatSource
+		return nil, fmt.Errorf("%w: the working directory is not platform/", errChatSource)
 	}
 	root := filepath.Dir(dir)
 	script := filepath.Join(root, args[0])
 	if resolved, err := filepath.EvalSymlinks(script); err != nil || resolved != script {
-		return nil, errChatSource
+		return nil, fmt.Errorf("%w: the script is missing or behind a link", errChatSource)
 	}
 	args = append(args, "--hours", strconv.Itoa(hours), "--max-items", strconv.Itoa(maxItems), "--json")
 	cmd := exec.CommandContext(ctx, "node", args...)
@@ -154,8 +158,8 @@ func chatNews(ctx context.Context, hours, maxItems int, args ...string) ([]byte,
 	if err != nil {
 		_ = cmd.Cancel()
 	}
-	if cmd.Wait() != nil || err != nil {
-		return nil, errChatSource
+	if waitErr := cmd.Wait(); waitErr != nil && err == nil { // after a failed read, the script ended only because of the kill
+		return nil, fmt.Errorf("%w: script: %w", errChatSource, waitErr)
 	}
-	return out, nil
+	return out, err
 }

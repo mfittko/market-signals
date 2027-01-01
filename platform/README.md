@@ -1912,7 +1912,7 @@ api ticks it one minute after the previous tick returned.
   - A read that ended less than 5 minutes ago counts as the latest. A read has at most 2 minutes. A failed read writes the log
     line `news source failed` and keeps the last good items. A read without any article or post counts as failed.
   - FXEmpire is read with `skills/fxempire-analysis/scripts/fxempire_articles.mjs`, so the api needs `node`. The script gets
-    only `PATH` and, when the api has it, `HTTPS_PROXY`.
+    only `PATH` and, when the api has it, `HTTPS_PROXY`. Node follows `HTTPS_PROXY` from version 22.21 on.
   - The archive of Truth Social is asked with `If-None-Match`, so an unchanged archive is not loaded again.
 - `/api/v1/instruments/{slug}/news` and the news notice of the event stream read the dated rows from the store, in
   the item shape of the removed Node engine with a millisecond `time`. An empty store answers 200 with no items; a failed store read

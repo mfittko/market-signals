@@ -28,8 +28,8 @@ func ReadArticles(output []byte) ([]byte, error) {
 			ISO                                    time.Time
 		}
 	}
-	if err := json.Unmarshal(output, &script); err != nil {
-		return nil, err
+	if json.Unmarshal(output, &script) != nil {
+		return nil, errors.New("the output of the script has another form") // the error of a bad time quotes the output
 	}
 	if len(script.Articles) == 0 {
 		return nil, errors.New("no articles")

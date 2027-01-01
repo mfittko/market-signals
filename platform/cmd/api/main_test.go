@@ -687,6 +687,12 @@ func (r *recorder) list() []string {
 	return append([]string(nil), r.events...)
 }
 
+// Write makes the recorder a log that a test can read while the program runs.
+func (r *recorder) Write(line []byte) (int, error) {
+	r.add(string(line))
+	return len(line), nil
+}
+
 // testPlane counts loop passes and records loop exits and the pool close.
 func testPlane(addr string, rec *recorder, passes *atomic.Int32, served chan<- struct{}) plane {
 	loop := func(name string) func(context.Context) {
@@ -1085,16 +1091,22 @@ func TestStartFillsAnEmptyDatabaseAndStartsWithoutAList(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name, dir, instruments, log string
-		accounts                    int
+		name, dir, instruments string
+		log                    []string
+		accounts               int
 	}{
-		{"platform", platform, strings.TrimSpace(want.String()), "level=INFO msg=\"filled an empty database", 1},
-		{"no list", t.TempDir(), "[]", "level=ERROR msg=\"the first content is not complete", 0},
+		{"platform", platform, strings.TrimSpace(want.String()), []string{"level=INFO msg=\"filled an empty database"}, 1},
+		{"no list", t.TempDir(), "[]", []string{"level=ERROR msg=\"the first content is not complete", "level=ERROR msg=\"news poll off"}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(tc.dir)
 			path := filepath.Join(t.TempDir(), "ms.db")
-			var out strings.Builder // read after start has returned
+			var out recorder
+			log := func() string { return strings.Join(out.list(), "") }
+			lacks := func() []string { // both slow sources are read in each case, and fail
+				want := append([]string{`msg="news source failed" source=fxempire`, `msg="news source failed" source=truth-social`}, tc.log...)
+				return slices.DeleteFunc(want, func(line string) bool { return strings.Contains(log(), line) })
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			addr, done := freeAddr(t), make(chan error, 1)
 			go func() {
@@ -1112,12 +1124,15 @@ func TestStartFillsAnEmptyDatabaseAndStartsWithoutAList(t *testing.T) {
 				sources, _ = io.ReadAll(resp.Body)
 				resp.Body.Close()
 			}
+			// before the stop, because a stopped read logs nothing
+			for deadline := time.Now().Add(10 * time.Second); len(lacks()) > 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			}
 			cancel()
 			if err := <-done; err != nil || code != http.StatusOK {
 				t.Fatalf("health answers %d, the start ends with %v", code, err)
 			}
-			if !strings.Contains(string(sources), `"id":"alpaca"`) || !strings.Contains(string(sources), `"reason":"no_key"`) || strings.Contains(out.String(), "alpaca request") {
-				t.Errorf("a program without a key: sources %s, log %s", sources, out.String())
+			if !strings.Contains(string(sources), `"id":"alpaca"`) || !strings.Contains(string(sources), `"reason":"no_key"`) || strings.Contains(log(), "alpaca request") {
+				t.Errorf("a program without a key: sources %s, log %s", sources, log())
 			}
 			d, err := db.Open(t.Context(), path)
 			if err != nil {
@@ -1131,10 +1146,10 @@ func TestStartFillsAnEmptyDatabaseAndStartsWithoutAList(t *testing.T) {
 			if err := d.QueryRow(`SELECT count(*) FROM ledger_account WHERE starting_balance = 10000 AND cash = 10000`).Scan(&accounts); err != nil || accounts != tc.accounts {
 				t.Errorf("%d accounts with 10,000, want %d: %v", accounts, tc.accounts, err)
 			}
-			if !strings.Contains(out.String(), tc.log) {
-				t.Errorf("the log lacks %q: %s", tc.log, out.String())
+			if lines := lacks(); len(lines) > 0 {
+				t.Errorf("the log lacks %q: %s", lines, log())
 			}
-			for _, line := range strings.Split(out.String(), "\n") {
+			for _, line := range out.list() {
 				if strings.Contains(line, "filled an empty") && (strings.Contains(line, path) || strings.Contains(line, "secret")) {
 					t.Errorf("the log line names a path or a secret: %s", line)
 				}

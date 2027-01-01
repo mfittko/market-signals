@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -41,11 +42,11 @@ func fakeNode(t *testing.T, script string) {
 func TestChatScriptDirectory(t *testing.T) {
 	fakeNode(t, "echo private")
 	t.Chdir(t.TempDir())
-	if _, err := chatNews(t.Context(), 12, 6, "skills/fxempire-analysis/scripts/fxempire_articles.mjs"); err == nil {
-		t.Fatal("launched from unrelated directory")
+	if _, err := chatNews(t.Context(), 12, 6, "skills/fxempire-analysis/scripts/fxempire_articles.mjs"); !errors.Is(err, errChatSource) || !strings.Contains(err.Error(), "working directory") {
+		t.Fatalf("launched from unrelated directory: %v", err)
 	}
-	if _, err := readSource(strings.NewReader("full"), 3); err == nil {
-		t.Fatal("accepted oversized source")
+	if _, err := readSource(strings.NewReader("full"), 3); !errors.Is(err, errChatSource) || !strings.Contains(err.Error(), "more than 3 bytes") {
+		t.Fatalf("accepted oversized source: %v", err)
 	}
 }
 
@@ -172,11 +173,23 @@ exit 1`)
 	g, p := slowTools(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader("private"))}, nil
 	})
-	runPoller(t, p)
+	var log strings.Builder
+	p.Log = slog.New(slog.NewTextHandler(&log, nil))
+	stop := runPoller(t, p)
 	for name, source := range map[string]string{"fxempire_articles": "fxempire", "truthsocial_posts": "truth-social"} {
 		if out := callTool(t, g, name); !strings.Contains(out, `{"missing":["`+source+`"],"items":[]}`) || strings.Contains(out, "private") {
 			t.Error(out)
 		}
+	}
+	stop()
+	for _, cause := range []string{"source=fxempire err=\"chat source unavailable: script: exit status 1\"", "source=truth-social err=\"chat source unavailable: HTTP 503\""} {
+		if !strings.Contains(log.String(), cause) || strings.Contains(log.String(), "private") {
+			t.Errorf("the log lacks %s or holds a text of the source: %s", cause, log.String())
+		}
+	}
+	out, failed, err := g.Call(t.Context(), "live_rates", []byte(`{"market":"commodities","slugs":"gold"}`))
+	if err != nil || !failed || !strings.Contains(out, "tool unavailable") || strings.Contains(out, "503") || strings.Contains(out, "private") {
+		t.Errorf("live_rates: %s %v", out, err)
 	}
 }
 
@@ -245,14 +258,17 @@ echo '{"articles":[{"title":"FX story","iso":"'$(/bin/date -u +%FT%TZ)'","fullUr
 	day := func(n int) string { return time.Now().AddDate(0, 0, -n).UTC().Format(time.RFC3339) }
 	archive := fmt.Sprintf(`[{"id":1,"created_at":%q,"text":"today"},{"id":2,"created_at":%q,"text":"13 days"},{"id":3,"created_at":%q,"text":"15 days"}]`, day(0), day(13), day(15))
 	var status atomic.Int32
+	var empty atomic.Bool
 	asked := make(chan string, 9) // the If-None-Match of each request
 	transport := func(r *http.Request) (*http.Response, error) {
 		asked <- r.Header.Get("If-None-Match")
-		body := "private"
-		if status.Load() == 200 {
+		body, etag := "private", `"v1"`
+		if empty.Load() {
+			body, etag = "[]", `"v2"`
+		} else if status.Load() == 200 {
 			body = archive
 		}
-		return &http.Response{StatusCode: int(status.Load()), Header: http.Header{"Etag": {`"v1"`}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		return &http.Response{StatusCode: int(status.Load()), Header: http.Header{"Etag": {etag}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}
 	start := time.Now().Round(0)
 	for range 2 { // the second turn is the api after a restart
@@ -277,8 +293,11 @@ echo '{"articles":[{"title":"FX story","iso":"'$(/bin/date -u +%FT%TZ)'","fullUr
 		for _, c := range []struct {
 			status, minute, lastRead int
 			etag, missing            string
-		}{{200, 0, 0, "", ""}, {304, 6, 6, `"v1"`, ""}, {503, 12, 6, `"v1"`, `"truth-social"`}, {304, 18, 18, `"v1"`, ""}} {
+			empty                    bool
+		}{{200, 0, 0, "", "", false}, {304, 6, 6, `"v1"`, "", false}, {503, 12, 6, `"v1"`, `"truth-social"`, false}, {304, 18, 18, `"v1"`, "", false},
+			{200, 24, 18, `"v1"`, `"truth-social"`, true}, {304, 30, 30, `"v1"`, "", false}} {
 			status.Store(int32(c.status))
+			empty.Store(c.empty)
 			clock.Store(int64(c.minute))
 			want := fmt.Sprintf(`{"missing":[%s],"lastRead":%q,"items":[`, c.missing, start.Add(time.Duration(c.lastRead)*time.Minute).UTC().Format(time.RFC3339))
 			out := posts()
@@ -297,7 +316,7 @@ func TestA304WithoutAStoredETagIsAnError(t *testing.T) {
 	client := &http.Client{Transport: chatTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 304, Body: http.NoBody}, nil
 	})}
-	if _, _, err := getSource(t.Context(), client, "http://news.test", "", 9); err != errChatSource {
+	if _, _, err := getSource(t.Context(), client, "http://news.test", "", 9); !errors.Is(err, errChatSource) {
 		t.Error(err)
 	}
 }
