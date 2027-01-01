@@ -1,8 +1,8 @@
 # Run a copy in containers
 
-One image holds the api, the worker, the console and the backup. The container argument selects the process: `api`,
-`worker`, `console`, `backup` or `restore <backup folder>`. `recovery-code <login name>` is a command that you run in a
-container ([Create a recovery code](#create-a-recovery-code)). You can run a copy with Docker or
+One image holds the api, the worker, the console, the backup and the heartbeat. The container argument selects the process:
+`api`, `worker`, `console`, `backup`, `heartbeat` or `restore <backup folder>`. `recovery-code <login name>` is a command
+that you run in a container ([Create a recovery code](#create-a-recovery-code)). You can run a copy with Docker or
 [in a cluster](#run-a-copy-in-a-cluster).
 
 ## Get the image
@@ -182,13 +182,82 @@ docker restart ms-worker ms-console
 
 ## Run a copy in a cluster
 
-[base/](base/copy.yaml) describes one copy: one pod with the api, the worker, the console and the backup, one volume for
-the database, one volume for the backups and one service for the console.
+[base/](base/copy.yaml) describes one copy: one pod with the api, the worker, the console, the backup and the heartbeat, one
+volume for the database, one volume for the backups and one service for the console.
 [example/](example/kustomization.yaml) shows the values of a copy: the name space, the version of the image, the allowed
 hosts and the time zone. Each copy has its own name space, so all other names stay equal. In the commands below,
 `<space>` is this name space.
 
-You need `kubectl`, `git`, a cluster with an amd64 node and block storage for the two volumes.
+You need `kubectl`, `git`, a cluster with an amd64 node and block storage for the two volumes. To move a live copy from a Mac
+to a cluster, follow [Move the live copy to a cluster](move.md).
+
+### Create the outside check
+
+The outside check is a service outside the cluster that expects a call each minute. It sends a message to your phone when
+the calls stop, also when the whole cluster is offline. The container `heartbeat` makes these calls. It reads health each
+minute and calls only when all of these are true:
+
+- Health answers.
+- The newest backup is at most 26 hours old.
+- The list `degraded` holds nothing except `calendar_ends` and `model_cap_reached`.
+
+Choose a service with these properties:
+
+- It does not run in the same cluster.
+- It gives each check its own secret `https` address, which counts a call with `GET`.
+- It sends a push message to the phone when no call arrives for 10 minutes, and another one when the calls come back.
+- It has a button that pauses a check.
+- A paused check ignores calls until you press "Resume". At some services the next call ends the pause, and only an option
+  prevents this. Switch this option on. Without it, a planned stop can cause a false message.
+
+Create one check for each copy and set its limit to 10 minutes. When the service has two values, an interval and an extra
+time, their sum is the limit. Everyone who knows the address of the check can fake a call, so keep it like a password. It
+becomes the value of `MS_HEARTBEAT_URL` in the secret of the copy.
+
+Test the check when the copy is ready. A new copy makes its first call after its first backup.
+
+1. Look at the check. Expected: a new call each minute. Otherwise read the log. It names the reason for each missing call and
+   never holds the address. When the log is empty, the calls go to another address than the one of this check.
+
+   ```sh
+   kubectl -n <space> logs deployment/market-signals -c heartbeat --tail=20
+   ```
+
+2. Press "Pause" and wait 2 minutes. Expected: the check is still paused. Otherwise a call ends the pause at this service, so
+   look for the option. Then press "Resume" when the check is still paused.
+3. Stop the copy for 15 minutes. Expected: one message, after about 10 minutes. Otherwise correct the limit or the push
+   message of the check.
+
+   ```sh
+   kubectl -n <space> scale deployment/market-signals --replicas=0
+   ```
+
+4. Start the copy. Expected: one message that the calls are back.
+
+   ```sh
+   kubectl -n <space> scale deployment/market-signals --replicas=1
+   ```
+
+Press "Pause" before you stop a copy for more than 10 minutes, for example for a restore. Look again after the stop, and
+press it again when a last call ended the pause. Press "Resume" after the start.
+
+The heartbeat does not see these faults:
+
+- Pushover refuses the alerts. Look at the newest [alert delivery](../README.md#alert-delivery) once a week.
+- The journal of the forward test is damaged.
+- The Alpaca test account has a stop.
+- The console or the entry from outside is down.
+- Only `calendar_ends` or `model_cap_reached` is in `degraded`. The health answer shows them, and no message comes.
+
+Each other condition stops the calls while it lasts. A second fault in this time brings no second message. For example,
+`filter_failing` can last up to 24 hours after the last failed answer of the alert filter.
+
+For a copy with Docker, the heartbeat is optional. Put the line with `MS_HEARTBEAT_URL` in its own env file. Restart this
+container together with the worker and the console, because it also uses the network of the api container.
+
+```sh
+docker run -d --name ms-heartbeat --network container:ms-api --env-file <heartbeat file> market-signals:local heartbeat
+```
 
 ### Create a copy
 
@@ -207,9 +276,10 @@ You need `kubectl`, `git`, a cluster with an amd64 node and block storage for th
          - {op: add, path: /spec/storageClassName, value: <class>}
    ```
 
-4. Put `MS_LOGIN`, `MS_WORKER_TOKEN`, `MS_INGEST_TOKEN` and `MS_OPERATOR_TOKEN` in an env file with the mode 600, one
-   `<name>=<value>` in each line and without quotes. See [Login](../README.md#login) for the rules of the name and the
-   password. Create a token with `openssl rand -hex 32`.
+4. Put `MS_LOGIN`, `MS_WORKER_TOKEN`, `MS_INGEST_TOKEN`, `MS_OPERATOR_TOKEN` and `MS_HEARTBEAT_URL` in an env file with the
+   mode 600, one `<name>=<value>` in each line and without quotes. See [Login](../README.md#login) for the rules of the name
+   and the password. Create a token with `openssl rand -hex 32`. `MS_HEARTBEAT_URL` is the address of the
+   [outside check](#create-the-outside-check).
 5. Create the name space, the secret and the copy. The last command ends when the copy is ready.
 
    ```sh
@@ -220,6 +290,7 @@ You need `kubectl`, `git`, a cluster with an amd64 node and block storage for th
    ```
 
 - A container does not start while its key is missing in the secret. An empty `MS_LOGIN` stops the api.
+  With an empty or invalid `MS_HEARTBEAT_URL`, only the heartbeat stops, but the copy does not get ready.
 - The backup can restart a few times until the api has created the database.
 - A change of the hosts or the time zone in `kustomization.yaml` restarts the copy at the next `kubectl apply -k`. A
   change of the secret needs `kubectl -n <space> rollout restart deployment/market-signals`.
@@ -248,6 +319,17 @@ This repository has no ingress file. An ingress must provide:
 
 ### Update a copy
 
+A copy from before the heartbeat needs the key `MS_HEARTBEAT_URL` in its secret before its update. Without it, the container
+`heartbeat` does not start and the copy does not get ready. [Create the outside check](#create-the-outside-check) and add the
+key to the env file of the secret. This file must hold all keys, because the command replaces the secret:
+
+```sh
+kubectl -n <space> create secret generic market-signals --from-env-file=<env file> --dry-run=client -o yaml |
+  kubectl -n <space> replace -f -
+```
+
+Then update the copy:
+
 1. Make a backup directly before the update, and write down the folder that it prints. A way back can need it.
 
    ```sh
@@ -269,6 +351,8 @@ This repository has no ingress file. An ingress must provide:
 
 When the older version does not ask for a code at the login, close the entry to the console first, for example the ingress.
 That version opens with the name and the password alone, also when an authenticator is set up.
+
+When the older version has no container `heartbeat`, pause the outside check after the change, because no call arrives.
 
 An older api starts on the database of a newer one and logs a warning, but it does not know the newer tables and columns.
 List the migrations between the two versions in a clone of this repository:
@@ -399,4 +483,5 @@ system.
 - Other pods of the cluster can reach the api at the address of the pod. The api asks them for the login, or for the
   token on the routes of the engine events and the operator. It refuses them each route of the worker.
 - The pod has no limits for memory and CPU.
-- Nothing sends a message when a backup fails or when a copy is offline.
+- The message about a failed backup comes only when the newest copy is older than 26 hours. The list in
+  [Create the outside check](#create-the-outside-check) names the faults that bring no message.

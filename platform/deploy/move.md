@@ -2,8 +2,8 @@
 
 This page moves one live copy from a Mac to a cluster. Rehearse the move first. Only the owner runs these steps.
 
-The process `heartbeat` of the image does not exist yet. The rehearsal needs it, and it needs the outside check: a service
-that sends a message to the phone when the calls of the heartbeat stop. Until both exist, do not start the rehearsal.
+The rehearsal needs the outside check: a service that sends a message to the phone when the calls of the container `heartbeat`
+stop. [Create the outside check](README.md#create-the-outside-check) first. Until it exists, do not start the rehearsal.
 
 ## Rules
 
@@ -17,6 +17,8 @@ that sends a message to the phone when the calls of the heartbeat stop. Until bo
 - A killed or failed restore must end with `restored.` from the same folder. Only then restore another folder, because a
   restore leaves a file unchanged when its folder does not hold it.
 - The folders of this page hold keys as plain text, except the folder of the rehearsal.
+- At some outside services, the next call ends a pause. A copy calls until it stops, so look at the check again after each
+  stop that follows a pause. The steps say when.
 
 Nothing in the program stops a second copy on another machine. These checks do:
 
@@ -170,7 +172,8 @@ Hand over to the recipe: run its `--uninstall`. Then look:
 kubectl -n "$space" get pods
 ```
 
-Expected: `No resources found`. Otherwise wait a minute and repeat the command. The volumes stay.
+Expected: `No resources found`. Otherwise wait a minute and repeat the command. The volumes stay. The outside check can send a
+message about this stop, and one about the start in Rehearsal 12. Both are right.
 
 ### Rehearsal 8: Fill the volume
 
@@ -272,6 +275,10 @@ of OANDA for 10 minutes. Expected: it moves without a reload. Otherwise do not m
 
 ### Rehearsal 15: Test the outside check
 
+Look at the check at the outside service. Expected: it is not paused, and its last call is at most 2 minutes old. Otherwise
+press "Resume" when it is paused, or follow the first step of the test in
+[Create the outside check](README.md#create-the-outside-check).
+
 Stop the copy for 15 minutes:
 
 ```sh
@@ -344,7 +351,8 @@ Expected: the same commit three times. Write it down. Otherwise update one side 
 ### Move 2: Pause the outside check
 
 Press "Pause" for the check at the outside service. Expected: it shows that the check is paused. Otherwise it sends a message
-during the move, which you can ignore.
+during the move, which you can ignore. The rehearsal copy still calls, and at some services a call ends the pause. Move 3
+therefore looks at the check again.
 
 ### Move 3: Stop the rehearsal copy
 
@@ -355,6 +363,9 @@ kubectl -n "$space" get pods
 ```
 
 Expected: `No resources found`. Otherwise wait a minute and repeat the command.
+
+Look at the outside check directly after this. Expected: it is paused. Otherwise a last call ended the pause. Press "Pause"
+again within 10 minutes after the stop. It then stays paused, because no copy calls it.
 
 ### Move 4: Empty the folder of the notes and the journal
 
@@ -516,11 +527,16 @@ sends alerts. For every other result, follow [The install fails](#the-install-fa
 
 ### Move 11: Start the outside check
 
-Press "Resume" for the check at the outside service. Expected: a call within 2 minutes. Otherwise read the log:
+Press "Resume" for the check at the outside service. When a call already ended the pause, there is nothing to press. Expected:
+the check is not paused, and a call arrives within 2 minutes. Otherwise read the log:
 
 ```sh
 kubectl -n "$space" logs deployment/market-signals -c heartbeat --tail=20
 ```
+
+`no call` names the fault of the copy, which Move 13 also shows. `the call failed` names the fault of the outside service or
+of the address. When the log is empty, the calls go to another address. Correct the address in the recipe. Then do the check
+of Move 10 again and install the version `$commit` again.
 
 ### Move 12: Log in and set the address of the links (live data)
 
@@ -629,6 +645,9 @@ still does not run, use `MS_ALLOW_LIVE_SWITCH=1 platform/scripts/switch-launchd.
 The folder of the last backup is void now, because the Mac writes new data. After Move 7, the cluster volume still holds the
 live data, so do not install there.
 
+Look at the outside check. Expected: it is paused. Otherwise press "Pause", because no copy calls it until the next try. Move
+11 resumes it.
+
 Before a new try, run the first line of the command in Move 1 again. Expected: the value of `$commit`. When the Mac shows
 another commit, write it down and run `commit="<that commit>"`. Without a commit, do not begin. A new try begins at Move 4
 and makes a new backup.
@@ -652,6 +671,9 @@ kubectl -n "$space" get pods
 
 Expected: `No resources found`. Otherwise wait a minute and repeat the command.
 
+Look at the outside check directly after this. Expected: it is paused. Otherwise the copy called it before the stop. Press
+"Pause" again within 10 minutes after the stop.
+
 When the container never started, follow [Back to the Mac before the start](#back-to-the-mac-before-the-start). When it
 started, or when the answer is not clear, follow [Way back](#way-back).
 
@@ -661,7 +683,8 @@ This works for 14 days. In this time, give the cluster copy no update that holds
 
 ### Way back 1: Pause the outside check
 
-Press "Pause" for the check. Expected: it is paused. Otherwise it sends a message, which you can ignore.
+Press "Pause" for the check. Expected: it is paused. Otherwise it sends a message, which you can ignore. The copy still calls,
+and at some services a call ends the pause. Way back 2 therefore looks at the check again.
 
 Read the commit of the cluster copy:
 
@@ -682,6 +705,9 @@ kubectl -n "$space" get pods
 ```
 
 Expected: `No resources found`. Otherwise wait a minute and repeat the command. The Mac starts only after this check.
+
+Look at the outside check directly after this. Expected: it is paused. Otherwise a last call ended the pause. Press "Pause"
+again within 10 minutes after the stop. It stays paused, because the Mac does not call it.
 
 ### Way back 3: Bring the data to the Mac (live data)
 
