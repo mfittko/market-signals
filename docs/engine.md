@@ -6,7 +6,7 @@ The Node engine was the first version of Market Signals. It fetched candles, sen
 
 ## The files in data/
 
-Everything under `data/` is gitignored. The engine used the first three files. `platform/scripts/backup.sh` copies all four, and `backup.sh restore` brings back `notes.md` and `pb1.jsonl` when the backup holds them.
+Everything under `data/` is gitignored. The engine used the first three files. `platform/scripts/backup.sh` copies `settings.json`, `notes.md` and `pb1.jsonl`, and `backup.sh restore` brings back `notes.md` and `pb1.jsonl` when the backup holds them. No new backup holds the archive `candles.db` or the small engine file `signals.db` any more. Only older backups hold them, and the rule of seven days deletes those. To keep the archive, copy `data/candles.db` to another disk by hand.
 
 - `candles.db` is an archive. It holds the candles, signals, chats, strategies, memories and the paper book of the engine. `platform/cmd/import` and `platform/cmd/ledger-import` read such a file. A manual run of `skills/fxempire-analysis/scripts/fxempire_articles.mjs` still writes the fetched articles to it, unless you pass `--db ""`.
 - `settings.json` holds the old engine settings. Its key `backupDir` is still in use: the daily backup, the watchdog and `switch-launchd.sh up` read it. The [README](../README.md#2-install-under-launchd) has the details.

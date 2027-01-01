@@ -28,7 +28,9 @@ test('backup marks a folder only after its copies verify and holds no console.pg
     let r = backup();
     assert.equal(r.status, 0, r.stderr);
     const [folder] = readdirSync(dest);
-    assert.deepEqual(readdirSync(join(dest, folder)).sort(), ['.ms-backup', 'candles.db', 'ms.db', 'notes.md', 'pb1.jsonl', 'settings.json', 'signals.db']);
+    // the api finds the newest copy by this folder name and the marker; the archive files of the old engine stay out
+    assert.match(folder, /^\d{8}-\d{6}$/);
+    assert.deepEqual(readdirSync(join(dest, folder)).sort(), ['.ms-backup', 'ms.db', 'notes.md', 'pb1.jsonl', 'settings.json']);
     assert.equal(readFileSync(join(dest, folder, 'pb1.jsonl'), 'utf8'), 'journal\n');
     assert.equal(existsSync(join(dest, folder, 'console.pgdump')), false);
 
@@ -224,10 +226,90 @@ test('clock failures and failed backup verification leave stale copies untouched
     assert.deepEqual(readdirSync(root).sort(), stale);
   }
   // the fixture clock names the new folder 20260402-120000
-  const r = invoke('backup "$ROOT"', { STUB_CORRUPT: join(root, '20260402-120000', 'candles.db') });
+  const r = invoke('backup "$ROOT"', { STUB_CORRUPT: join(root, '20260402-120000', 'ms.db') });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /failed its integrity check/);
   assert.deepEqual(readdirSync(root).sort(), stale);
+});
+
+for (const mode of ['prune', 'backup', 'scheduled']) {
+  test(`${mode} in a folder that cannot be listed deletes nothing, keeps a new copy with its marker and ends with status 3`, (t) => {
+    const { root, mark, invoke } = retentionFixture(t);
+    const stale = ['20250101-000000', '20250201-000000'];
+    for (const stamp of stale) mark(stamp);
+    chmodSync(root, 0o300);
+    let r;
+    try { r = invoke(`{ ${mode === 'scheduled' ? mode : `${mode} "$ROOT"`}; } 2>&1`); } finally { chmodSync(root, 0o700); }
+    assert.equal(r.status, 3, r.stdout);
+    const lines = r.stdout.trim().split('\n');
+    assert.equal(lines.pop(), `error: cannot list the backup folder ${root}, so no old copy was deleted; give this job the right to read the folder, or delete old copies by hand`);
+    if (mode !== 'prune') assert.match(lines.pop(), /^backup written to .*\/20260402-120000 \(/);
+    assert.equal(lines.length, mode === 'scheduled' ? 1 : 0, r.stdout);
+    assert.deepEqual(readdirSync(root).sort(), mode === 'prune' ? stale : [...stale, '20260402-120000']);
+    if (mode !== 'prune') assert.deepEqual(readdirSync(join(root, '20260402-120000')).sort(), ['.ms-backup', 'ms.db', 'settings.json']);
+  });
+}
+
+test('a backup that cannot delete an old copy keeps the new one, names the old one and ends with status 3', (t) => {
+  const { root, dir, mark, invoke } = retentionFixture(t);
+  const old = mark('20250101-000000');
+  writeFileSync(join(dir, 'bin', 'rm'), '#!/bin/sh\necho "rm: refused" >&2\nexit 1\n', { mode: 0o755 });
+  const r = invoke('backup "$ROOT" 2>&1');
+  assert.equal(r.status, 3, r.stdout);
+  assert.match(r.stdout, /^backup written to .*\nrm: refused\nerror: /);
+  assert.ok(r.stdout.includes(`error: could not delete the old copy ${old}; `), r.stdout);
+  assert.ok(existsSync(join(root, '20260402-120000', '.ms-backup')));
+});
+
+// entry.sh with /app in a scratch folder. The stand-in sleep ends the loop, so its log shows that the loop went on.
+test('the backup loop of a container goes on after a kept copy whose prune failed, and ends after a failed copy', () => {
+  for (const [status, slept] of [[0, true], [3, true], [1, false]]) {
+    const dir = mkdtempSync(join(tmpdir(), 'ms-entry-'));
+    try {
+      const bin = join(dir, 'bin'), scripts = join(dir, 'platform', 'scripts'), dev = join(dir, 'platform', '.dev');
+      for (const d of [bin, scripts, dev]) mkdirSync(d, { recursive: true });
+      const stub = (file, body) => writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      stub(join(bin, 'flock'), 'exit 0');
+      stub(join(bin, 'sqlite3'), 'echo 1');
+      stub(join(bin, 'sleep'), 'echo "$1" >>"$DIR/slept"; exit 9');
+      stub(join(scripts, 'backup.sh'), `exit ${status}`);
+      writeFileSync(join(dev, 'ms.db'), 'console data');
+      writeFileSync(join(dir, 'entry.sh'), readFileSync('platform/deploy/entry.sh', 'utf8').replaceAll('/app/', `${dir}/`));
+      const r = spawnSync('sh', [join(dir, 'entry.sh'), 'backup'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DIR: dir, MS_BACKUP_DIR: dir }, encoding: 'utf8', timeout: 20000 });
+      assert.equal(existsSync(join(dir, 'slept')), slept, `status ${status}: ${r.stderr}`);
+      assert.equal(r.status, slept ? 9 : status, r.stderr);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('scheduled refuses a backupDir inside the checkout also when its real path cannot be read, and creates nothing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-scheduled-'));
+  try {
+    const { main, data, run } = backupFixture(dir);
+    const inside = join(main, 'tmp', 'backups'), outside = join(dir, 'outside');
+    mkdirSync(inside, { recursive: true }); mkdirSync(outside);
+    mkdirSync(join(main, 'platform', '.dev'), { recursive: true });
+    writeFileSync(join(main, 'platform', '.dev', 'ms.db'), 'console data');
+    // bash finds a function also for a name with a slash; it fails everywhere but in the checkout itself
+    const scheduled = (backupDir) => {
+      writeFileSync(join(data, 'settings.json'), JSON.stringify({ backupDir }));
+      return run('/bin/pwd() { [ "$PWD" = "$MAIN" ] || { echo "pwd: .: Operation not permitted" >&2; return 1; }; command /bin/pwd "$@"; }; scheduled');
+    };
+    for (const root of [main, inside, join(realpathSync(main), 'tmp', 'backups'), `${outside}/../main/tmp/backups`]) {
+      const r = scheduled(root);
+      assert.equal(r.status, 1, `${root}: ${r.stdout}`);
+      assert.match(r.stderr, /^error: scheduled backup: backupDir is inside the checkout .*\n$/);
+    }
+    assert.deepEqual(readdirSync(inside), []);
+    assert.deepEqual(readdirSync(main).sort(), ['data', 'platform', 'tmp']);
+    const r = scheduled(outside);
+    assert.deepEqual([r.status, r.stderr], [0, '']);
+    assert.equal(readdirSync(outside).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('scheduled backup writes a marked folder into backupDir and refuses an unset, relative, in-checkout, missing or unwritable target and a missing ms.db', () => {
@@ -252,7 +334,7 @@ test('scheduled backup writes a marked folder into backupDir and refuses an unse
       r = run('scheduled');
       assert.equal(r.status, 0, `${root}: ${r.stderr}`);
       const [folder] = readdirSync(root);
-      assert.deepEqual(readdirSync(join(root, folder)).sort(), ['.ms-backup', 'candles.db', 'ms.db', 'settings.json', 'signals.db']);
+      assert.deepEqual(readdirSync(join(root, folder)).sort(), ['.ms-backup', 'ms.db', 'settings.json']);
     }
 
     // refused: the checkout itself (like /Users/me/github/market-signals), a folder in it (like .../tmp/backups),
@@ -300,14 +382,10 @@ test('backup waits for a locked SQLite database, and a lock past the timeout fai
   const dir = mkdtempSync(join(tmpdir(), 'ms-backup-lock-'));
   let writer;
   try {
-    const { data, env } = backupFixture(dir);
+    const { main, env } = backupFixture(dir);
     rmSync(join(dir, 'bin', 'sqlite3')); // the real sqlite3 makes the copy
-    for (const f of ['candles.db', 'signals.db']) {
-      rmSync(join(data, f));
-      const db = new DatabaseSync(join(data, f));
-      db.exec('CREATE TABLE t (x)');
-      db.close();
-    }
+    const live = join(main, 'platform', '.dev', 'ms.db');
+    mkdirSync(join(main, 'platform', '.dev'), { recursive: true });
     const dest = join(dir, 'dest');
     mkdirSync(dest);
     // asynchronous, so this process can release its lock while the backup waits
@@ -315,13 +393,13 @@ test('backup waits for a locked SQLite database, and a lock past the timeout fai
       execFile('bash', ['-c', `source platform/scripts/backup.sh; MAIN="$MAIN_DIR"; ${setup} backup "${dest}"`], { env: { ...process.env, ...env }, timeout: 20000 },
         (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stderr }));
     });
-    // the second database is locked, so a failed run also has the finished copy of the first to remove
-    writer = new DatabaseSync(join(data, 'signals.db'));
+    writer = new DatabaseSync(live);
+    writer.exec('CREATE TABLE t (x)');
 
     writer.exec('BEGIN EXCLUSIVE');
     const waiting = backup();
     // sqlite3 creates the destination file before it first asks for the source lock, so the 1 s wait starts at the copy
-    const copying = () => readdirSync(dest).some((f) => existsSync(join(dest, f, 'signals.db')));
+    const copying = () => readdirSync(dest).some((f) => existsSync(join(dest, f, 'ms.db')));
     const deadline = Date.now() + 10000;
     let early = null;
     while (!early && !copying()) {
@@ -334,14 +412,14 @@ test('backup waits for a locked SQLite database, and a lock past the timeout fai
     let r = await waiting;
     assert.equal(r.status, 0, r.stderr);
     const [folder] = readdirSync(dest);
-    assert.deepEqual(readdirSync(join(dest, folder)).sort(), ['.ms-backup', 'candles.db', 'signals.db']);
+    assert.deepEqual(readdirSync(join(dest, folder)).sort(), ['.ms-backup', 'ms.db']);
     rmSync(join(dest, folder), { recursive: true });
 
     writer.exec('BEGIN EXCLUSIVE');
     r = await backup('BUSY_TIMEOUT_MS=200;');
     assert.equal(r.status, 1, r.stderr);
     assert.match(r.stderr, /database is locked/);
-    assert.ok(r.stderr.includes(`the SQLite copy failed: ${join(data, 'signals.db')}`), r.stderr);
+    assert.ok(r.stderr.includes(`the SQLite copy failed: ${live}`), r.stderr);
     assert.deepEqual(readdirSync(dest), []);
   } finally {
     writer?.close();
@@ -349,7 +427,7 @@ test('backup waits for a locked SQLite database, and a lock past the timeout fai
   }
 });
 
-test('backup copies platform/.dev/ms.db and checks its integrity when the file exists, and leaves the folder as before without it', () => {
+test('backup copies platform/.dev/ms.db and checks its integrity when the file exists, and a folder without it holds only the marker', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-backup-msdb-'));
   try {
     const { main, run } = backupFixture(dir);
@@ -360,11 +438,10 @@ test('backup copies platform/.dev/ms.db and checks its integrity when the file e
     mkdirSync(root);
     const folderOf = (stdout) => stdout.match(/backup written to (\S+)/)[1];
 
-    // without the file: the folder holds the engine files only
     let r = run(`backup "${root}"`, { STUB_SQLITE_LOG: log });
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(readdirSync(folderOf(r.stdout)).sort(), ['.ms-backup', 'candles.db', 'signals.db']);
-    assert.doesNotMatch(readFileSync(log, 'utf8'), /ms\.db/);
+    assert.deepEqual(readdirSync(folderOf(r.stdout)), ['.ms-backup']);
+    assert.equal(existsSync(log), false, 'no call of sqlite3');
     rmSync(root, { recursive: true }); mkdirSync(root);
 
     mkdirSync(join(main, 'platform', '.dev'), { recursive: true });
@@ -372,7 +449,7 @@ test('backup copies platform/.dev/ms.db and checks its integrity when the file e
     r = run(`backup "${root}"`, { STUB_SQLITE_LOG: log });
     assert.equal(r.status, 0, r.stderr);
     const folder = folderOf(r.stdout);
-    assert.deepEqual(readdirSync(folder).sort(), ['.ms-backup', 'candles.db', 'ms.db', 'signals.db']);
+    assert.deepEqual(readdirSync(folder).sort(), ['.ms-backup', 'ms.db']);
     assert.equal(readFileSync(join(folder, 'ms.db'), 'utf8'), 'console data');
     assert.ok(readFileSync(log, 'utf8').includes(`${join(folder, 'ms.db')} pragma integrity_check`));
     rmSync(root, { recursive: true }); mkdirSync(root);
@@ -593,7 +670,7 @@ test('restore replaces the notes and the journal that the backup holds, names th
 });
 
 test('restore of a backup without notes and journal leaves the existing ones unchanged, and it never restores the engine files of a backup', () => {
-  // the folder of a cluster copy, then the one of the daily job
+  // the folder of a cluster copy, then an older one of the daily job, which still holds the archive of the engine
   for (const files of [{}, { 'settings.json': '{"new":1}', 'candles.db': 'new', 'signals.db': 'new' }]) {
     inData(({ live, rows, folder, data, put, read, restore, keptIn }) => {
       const bk = folder('bk', 'new'), engine = () => ['settings.json', 'candles.db', 'signals.db'].map((f) => readFileSync(join(data, f), 'utf8'));
@@ -656,12 +733,8 @@ test('restore changes nothing when the rollback copy of the journal fails, and a
 test('backup and restore pass their integrity checks when the owner\'s sqlite3 rc file turns headers on', () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-sqliterc-')));
   try {
-    const { db, live, rows, run, restore } = restoreFixture(dir);
-    const data = join(dir, 'main', 'data'), xdg = join(dir, 'xdg'), dest = join(dir, 'dest');
-    for (const f of ['candles.db', 'signals.db']) {
-      rmSync(join(data, f));
-      db(join(data, f), f);
-    }
+    const { live, rows, run, restore } = restoreFixture(dir);
+    const xdg = join(dir, 'xdg'), dest = join(dir, 'dest');
     const rc = '.headers on\n.mode column\n';
     writeFileSync(join(dir, '.sqliterc'), rc);
     mkdirSync(join(xdg, 'sqlite3'), { recursive: true });
@@ -675,7 +748,7 @@ test('backup and restore pass their integrity checks when the owner\'s sqlite3 r
     assert.equal(r.status, 0, r.stderr);
     const [folder] = readdirSync(dest);
     const bk = join(dest, folder);
-    assert.deepEqual(readdirSync(bk).sort(), ['.ms-backup', 'candles.db', 'ms.db', 'signals.db']);
+    assert.deepEqual(readdirSync(bk).sort(), ['.ms-backup', 'ms.db']);
     r = restore(bk, rcEnv);
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(rows(live), ['old']);
@@ -1556,7 +1629,7 @@ test('switch-launchd writes the live console port into the web plist: 3737 by de
 // Sources watchdog.sh with a scratch settings file, Go store path (no file until a test writes one), backupDir and
 // state folder, a fixed clock, and stand-in curl, osascript, jq and sqlite3 first on PATH. curl prints STUB_BODY and
 // exits STUB_HEALTH for the health URL; osascript logs each notification to notify.log; jq and sqlite3 append their
-// arguments to tool.args and then run the real tool.
+// arguments to tool.args and then run the real tool. A JSON body gets the age of the newest backup that newest() sets.
 const watchdogFixture = (dir) => {
   const bin = join(dir, 'bin'), backups = join(dir, 'backups');
   mkdirSync(bin); mkdirSync(backups);
@@ -1567,35 +1640,75 @@ const watchdogFixture = (dir) => {
     const real = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
     writeFileSync(join(bin, tool), `#!/bin/sh\nprintf '%s\\n' "${tool} $*" >>"$DIR/tool.args"\nexec '${real}' "$@"\n`, { mode: 0o755 });
   }
-  const marker = (ageHours) => {
-    const d = join(backups, `20261120-0330${String(ageHours).padStart(2, '0')}`);
-    mkdirSync(d);
-    writeFileSync(join(d, '.ms-backup'), '');
-    const t = (Date.now() - ageHours * 3600e3) / 1000;
-    utimesSync(join(d, '.ms-backup'), t, t);
-  };
+  let ageSeconds = 3600;
+  const newest = (seconds) => { ageSeconds = seconds; };
   const run = (t, health = 0, body = '{"ok":true,"degraded":[]}') => sh('source platform/scripts/watchdog.sh; SETTINGS="$DIR/settings.json"; DB="$DIR/ms.db"; STATE="$DIR/state"; now() { echo "$T"; }; run', {
-    DIR: dir, T: String(t), STUB_HEALTH: String(health), STUB_BODY: body, PATH: `${bin}:${process.env.PATH}`,
+    DIR: dir, T: String(t), STUB_HEALTH: String(health), STUB_BODY: body.startsWith('{') ? JSON.stringify({ ...JSON.parse(body), backup: { ageSeconds } }) : body, PATH: `${bin}:${process.env.PATH}`,
   });
   const notes = () => (existsSync(join(dir, 'notify.log')) ? readFileSync(join(dir, 'notify.log'), 'utf8').trim().split('\n') : []);
-  return { marker, run, notes };
+  return { newest, run, notes };
 };
 
-test('watchdog notifies once when the newest backup is older than 26 hours, then a fresh backup gives one recovery notification and no further notifications', () => {
+test('watchdog notifies once when the newest backup is older than 26 hours, then a fresh backup gives one recovery notification, also when backupDir cannot be listed', () => {
+  for (const mode of [0o700, 0o300]) {
+    const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
+    try {
+      const { newest, run, notes } = watchdogFixture(dir);
+      chmodSync(join(dir, 'backups'), mode);
+      newest(26 * 3600);
+      assert.equal(run(700).status, 0);
+      assert.deepEqual(notes(), [], 'an age of exactly 26 hours is not too old');
+      newest(26 * 3600 + 1);
+      for (const t of [1000, 1300]) assert.equal(run(t).status, 0);
+      assert.equal(notes().length, 1);
+      assert.match(notes()[0], /^No backup newer than 26 hours/);
+      assert.equal(existsSync(join(dir, 'push.body')), false, 'no Pushover settings means no push');
+      newest(0);
+      for (const t of [1600, 1900]) assert.equal(run(t).status, 0);
+      assert.deepEqual(notes().slice(1), ['Backups are current again.']);
+    } finally {
+      chmodSync(join(dir, 'backups'), 0o700);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('watchdog says once that the age of the newest backup is not known, does not call it missing, and still reports an old one later', () => {
+  for (const age of [null, undefined, -5, 1.5, 'soon', '07', 1e12]) {
+    const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
+    try {
+      const { newest, run, notes } = watchdogFixture(dir);
+      newest(age);
+      for (const t of [1000, 1300]) assert.equal(run(t).status, 0);
+      assert.equal(notes().length, 1, String(age));
+      assert.match(notes()[0], /^The age of the newest backup is not known/);
+      assert.doesNotMatch(notes()[0], /No backup|missing/);
+      assert.equal(existsSync(join(dir, 'state', 'backup')), false);
+      newest(30 * 3600);
+      for (const t of [1600, 1900]) assert.equal(run(t).status, 0);
+      assert.equal(notes().length, 3);
+      assert.equal(notes()[1], 'The age of the newest backup is known again.');
+      assert.match(notes()[2], /^No backup newer than 26 hours/);
+      // an age that is not known again does not count as a recovery of the old backup
+      newest(age);
+      assert.equal(run(2200).status, 0);
+      assert.equal(readFileSync(join(dir, 'state', 'backup'), 'utf8'), '1600 1\n');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('watchdog leaves the state of both backup checks unchanged while the API does not answer', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
   try {
-    const { marker, run, notes } = watchdogFixture(dir);
-    marker(30);
-    for (const t of [1000, 1300]) assert.equal(run(t).status, 0);
-    assert.equal(notes().length, 1);
-    assert.match(notes()[0], /backup/i);
-    assert.equal(existsSync(join(dir, 'push.body')), false, 'no Pushover settings means no push');
-    marker(2);
-    assert.equal(run(1600).status, 0);
-    assert.equal(notes().length, 2);
-    assert.match(notes()[1], /backup/i);
-    assert.equal(run(1900).status, 0);
-    assert.equal(notes().length, 2);
+    const { run, notes } = watchdogFixture(dir);
+    assert.equal(run(1000, 7).status, 0);
+    assert.deepEqual(readdirSync(join(dir, 'state')), ['health']);
+    for (const check of ['backup', 'backup-age']) writeFileSync(join(dir, 'state', check), '900 1\n');
+    assert.equal(run(1300, 7).status, 0);
+    for (const check of ['backup', 'backup-age']) assert.equal(readFileSync(join(dir, 'state', check), 'utf8'), '900 1\n');
+    assert.deepEqual(notes(), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1604,8 +1717,7 @@ test('watchdog notifies once when the newest backup is older than 26 hours, then
 test('watchdog notifies once when the health check fails for longer than 10 minutes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
   try {
-    const { marker, run, notes } = watchdogFixture(dir);
-    marker(1);
+    const { run, notes } = watchdogFixture(dir);
     assert.equal(run(1000, 7).status, 0);
     assert.equal(run(1300, 7).status, 0);
     assert.deepEqual(notes(), []);
@@ -1620,8 +1732,7 @@ test('watchdog notifies once when the health check fails for longer than 10 minu
 test('watchdog failure, failure, recovery gives two notifications, and a short failure gives none', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
   try {
-    const { marker, run, notes } = watchdogFixture(dir);
-    marker(1);
+    const { run, notes } = watchdogFixture(dir);
     assert.equal(run(1000, 7).status, 0);
     assert.equal(run(1000 + 600, 7).status, 0);
     assert.equal(run(1900, 0).status, 0);
@@ -1640,17 +1751,20 @@ test('watchdog failure, failure, recovery gives two notifications, and a short f
 test('watchdog survives an empty or malformed state file and restarts that check from now', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
   try {
-    const { marker, run, notes } = watchdogFixture(dir);
-    marker(30);
+    const { newest, run, notes } = watchdogFixture(dir);
+    newest(30 * 3600);
     mkdirSync(join(dir, 'state'));
     writeFileSync(join(dir, 'state', 'backup'), '');
     writeFileSync(join(dir, 'state', 'health'), '123');
-    const r = run(5000, 7);
+    let r = run(5000, 7);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(notes(), []);
+    assert.equal(readFileSync(join(dir, 'state', 'health'), 'utf8'), '5000 0\n');
+    r = run(5300);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(notes().length, 1);
     assert.match(notes()[0], /backup/i);
-    assert.equal(readFileSync(join(dir, 'state', 'health'), 'utf8'), '5000 0\n');
-    assert.equal(readFileSync(join(dir, 'state', 'backup'), 'utf8'), '5000 1\n');
+    assert.equal(readFileSync(join(dir, 'state', 'backup'), 'utf8'), '5300 1\n');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1670,8 +1784,7 @@ test('watchdog accepts only an epoch of at most 12 digits without a leading zero
   for (const [state, notified, after] of cases) {
     const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
     try {
-      const { marker, run, notes } = watchdogFixture(dir);
-      marker(1);
+      const { run, notes } = watchdogFixture(dir);
       mkdirSync(join(dir, 'state'));
       writeFileSync(join(dir, 'state', 'health'), state);
       const r = run(t, 7);
@@ -1688,8 +1801,7 @@ test('watchdog restarts the health failure clock after a gap of more than 15 min
   for (const alerted of [0, 1]) {
     const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
     try {
-      const { marker, run, notes } = watchdogFixture(dir);
-      marker(1);
+      const { run, notes } = watchdogFixture(dir);
       const t = Math.floor(Date.now() / 1000);
       mkdirSync(join(dir, 'state'));
       writeFileSync(join(dir, 'state', 'health'), `${t - 7200} ${alerted}\n`);
@@ -1707,8 +1819,7 @@ test('watchdog restarts the health failure clock after a gap of more than 15 min
 test('watchdog resets a failing-since value in the future to now, so a backward clock change does not hold the alert back', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
   try {
-    const { marker, run, notes } = watchdogFixture(dir);
-    marker(1);
+    const { run, notes } = watchdogFixture(dir);
     const t = Math.floor(Date.now() / 1000);
     mkdirSync(join(dir, 'state'));
     writeFileSync(join(dir, 'state', 'health'), `${t + 3600} 0\n`);
@@ -1770,7 +1881,8 @@ const pushStore = (dir, values) => {
 
 // Runs one failing backup check with Pushover on in the settings file. Returns the pushed token and user (null: no push)
 // and stderr, after it checks that no token or user key reached the curl, jq or sqlite3 arguments, stdout or stderr.
-const pushedFrom = (dir, { run, notes }) => {
+const pushedFrom = (dir, { newest, run, notes }) => {
+  newest(30 * 3600);
   writeFileSync(join(dir, 'settings.json'), JSON.stringify({ backupDir: join(dir, 'backups'), ...FILE_PUSH }));
   const r = run(1000);
   assert.equal(r.status, 0, r.stderr);
@@ -1880,8 +1992,7 @@ const degraded = (...names) => JSON.stringify({ ok: true, degraded: names.map((n
 test('watchdog sends one degraded notification per condition after 10 minutes, no repeat, and one recovery', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
   try {
-    const { marker, run, notes } = watchdogFixture(dir);
-    marker(1);
+    const { run, notes } = watchdogFixture(dir);
     for (const t of [1000, 1300]) assert.equal(run(t, 0, degraded('engine_unreachable')).status, 0);
     assert.deepEqual(notes(), []);
     // a second condition starts while the first holds
@@ -1904,8 +2015,7 @@ test('watchdog sends one degraded notification per condition after 10 minutes, n
 test('watchdog keeps the condition state while the API is down or answers 2xx without a degraded array', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
   try {
-    const { marker, run, notes } = watchdogFixture(dir);
-    marker(1);
+    const { run, notes } = watchdogFixture(dir);
     for (const t of [1000, 1300, 1600]) assert.equal(run(t, 0, degraded('engine_unreachable')).status, 0);
     assert.equal(notes().length, 1);
     const cond = join(dir, 'state', 'cond-engine_unreachable');
@@ -1913,7 +2023,8 @@ test('watchdog keeps the condition state while the API is down or answers 2xx wi
     for (const [health, body] of [[7, ''], [0, '{"ok":true}'], [0, '{"ok":true,"degraded":null}'], [0, '<html>old binary</html>']]) {
       const r = run(1700, health, body);
       assert.equal(r.status, 0, `${body}: ${r.stderr}`);
-      assert.equal(notes().length, 1, body);
+      // an answer that is not JSON also holds no age of the newest backup, which has its own message
+      assert.equal(notes().filter((n) => n.startsWith('Pipeline')).length, 1, body);
       assert.equal(readFileSync(cond, 'utf8'), before, body);
     }
   } finally {
@@ -1924,8 +2035,7 @@ test('watchdog keeps the condition state while the API is down or answers 2xx wi
 test('watchdog ignores an invalid condition name and a leftover .tmp state file', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
   try {
-    const { marker, run, notes } = watchdogFixture(dir);
-    marker(1);
+    const { run, notes } = watchdogFixture(dir);
     mkdirSync(join(dir, 'state'));
     writeFileSync(join(dir, 'state', 'cond-engine_unreachable.tmp'), '1000 1\n');
     // an empty or null name whose detail looks like a valid name must not become that condition
@@ -1938,23 +2048,6 @@ test('watchdog ignores an invalid condition name and a leftover .tmp state file'
     }
     assert.deepEqual(notes(), []);
     assert.deepEqual(readdirSync(join(dir, 'state')).filter((f) => f.startsWith('cond-')), ['cond-engine_unreachable.tmp']);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// backup.sh writes the folder name and marker that watchdog.sh looks for; a change on one side alone fails here.
-test('watchdog finds the folder a real backup run writes and sends no notification', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
-  try {
-    mkdirSync(join(dir, 'b'));
-    const { run: backup } = backupFixture(join(dir, 'b'));
-    const { run, notes } = watchdogFixture(dir);
-    const r = backup('backup "$BACKUPS"', { BACKUPS: join(dir, 'backups') });
-    assert.equal(r.status, 0, r.stderr);
-    const w = run(1000);
-    assert.equal(w.status, 0, w.stderr);
-    assert.deepEqual(notes(), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
