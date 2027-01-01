@@ -1684,8 +1684,9 @@ The button "Switch off" in the box "OANDA prices" stops the prices of all OANDA 
 pairs, the number of alert rules and the agents that are on, because they get no new candles. "Switch on" needs no dialog. The
 setting `oandaOff` holds the choice, `true` or `false`. No stored value, or one of another type, means that OANDA is on.
 
-- While a bot is on or a paper or agent position is open, the button is disabled and the box names what holds OANDA on. While
-  OANDA is off, no bot can be switched on. Both writes are refused with `409` and `prices_in_use`.
+- While a bot of an OANDA instrument is on, or a paper or agent position of one is open, the button is disabled and the box
+  names what holds OANDA on. While OANDA is off, no bot of an OANDA instrument can be switched on. Both writes are refused with
+  `409` and `prices_in_use`. A bot of an Alpaca instrument does not hold OANDA on, and it can be switched on while OANDA is off.
 - After "Switch on", the state is `unknown` until a sweep ends that started after the switch.
 - Nothing is deleted. Alert rules wait for data and can expire. Alpaca, the news and the daily index test go on.
 - `GET /api/v1/health` has the field `oandaOff`, and the Desk says that OANDA is off. While it is off, health reports no feed
