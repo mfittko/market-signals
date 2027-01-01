@@ -1430,6 +1430,31 @@ for (const [width, height, low] of [[390, 844, 420], [844, 340, 150]]) scenario(
   await stands(0, height);
 });
 
+scenario('the strip of a voice conversation covers no match of the instrument search at 390 by 844 px', async (page) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const voice = await replaceVoice(page), strip = page.locator('.voice-strip');
+  // more matches than the list shows at once, so it has its full height
+  await page.route(BASE + '/api/v1/desk', (route) => route.fulfill({ json: { instruments: Array.from({ length: 10 }, (_, i) => ({ symbol: `US${i}/USD`, name: `US index ${i}`, market: 'indices', agents: [] })) } }));
+  await openCopilotOn(page, '/runs');
+  await voice.start();
+  await voice.get(question('Open the strategies'), opening('strategies', '', 'Strategies'), { type: 'done', reply: 'Opened.' });
+  await isOn(page, '/strategies');
+  await expect(strip).toBeVisible();
+  // a list of strategies that arrives later would move the field
+  await see(page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'All strategies', exact: true }) }).locator('li, p'), 'the list of strategies', 'api.log');
+  await press(page.getByRole('button', { name: 'New strategy', exact: true }), 'New strategy', 'console.log');
+  const field = page.getByRole('combobox', { name: 'Instrument', exact: true }), list = page.getByRole('listbox', { name: 'Instruments', exact: true });
+  await expect(field).toBeEnabled({ timeout: WAIT_MS });
+  // the field stands directly above the strip, so the page must scroll to show the list
+  await field.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+  const before = await page.evaluate(() => scrollY);
+  await field.fill('us');
+  await see(list, 'the matches for "us"', 'console.log');
+  await expect.poll(async () => { const at = await list.boundingBox(), bar = await strip.boundingBox(); return at.y + at.height <= bar.y; }, { message: 'the list ends above the strip', timeout: WAIT_MS }).toBe(true);
+  await expect(field).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => scrollY), 'the list scrolled the page').toBeGreaterThan(before);
+});
+
 scenario('an open dialog stops the microphone, and a question can wait for the chart of its page', async (page) => {
   await createStrategy('e2e-voice', 'Stored text.');
   const voice = await replaceVoice(page);
