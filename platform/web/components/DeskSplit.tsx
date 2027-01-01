@@ -37,7 +37,10 @@ const placeOf = (): Place | undefined => {
   }
 };
 const itemOf = (symbol: string) => document.querySelector(`.split-list [data-fav="${CSS.escape(symbol)}"]`)?.parentElement;
-const putBack = (place?: Place | null) => { const item = place && itemOf(place.symbol); if (item) scrollBy(0, Math.round(item.getBoundingClientRect().top - place.top)); }; // WebKit moves a part of a pixel too far
+const putBack = (place?: Place | null) => {
+  const item = place && itemOf(place.symbol), by = item ? Math.round(item.getBoundingClientRect().top - place.top) : 0; // WebKit moves a part of a pixel too far
+  if (by) scrollBy(0, by); // a call without a distance could end a scroll of the operator
+};
 const mineBox = () => document.querySelector<HTMLInputElement>('.split-title [type=checkbox]');
 const controlsOf = (item?: Element | null) => [...item?.querySelectorAll<HTMLElement>('a, button') ?? []];
 
@@ -126,8 +129,7 @@ export function DeskSplit(d: Props) {
   };
   // The order rests while the list is used. The kept state then gives the places, and the new one the values. A choice takes the new order at once.
   const choice = JSON.stringify([chosen, mine, display.id, query]);
-  const [kept, setKept] = useState({ ...now, choice });
-  if (kept.choice !== choice) setKept({ ...now, choice });
+  const [kept, setKept] = useState({ ...now, choice, notice: '' });
   const live = <P extends { id: number }>(old: P[], list: P[]) => old.map((p) => list.find((n) => n.id === p.id) ?? p);
   const next = arrange(now), rests = arrange({ swing: kept.swing.length === now.swing.length ? now.swing : kept.swing, all: keepOrder(kept.all, now.all), lonePaper: live(kept.lonePaper, now.lonePaper), loneAgents: live(kept.loneAgents, now.loneAgents) });
   const waits = next.key !== rests.key, { lonePaper, loneAgents, swing, loneCount, list, sections, folded } = waits ? rests : next;
@@ -137,26 +139,28 @@ export function DeskSplit(d: Props) {
   const only = (on: boolean) => { setMine(on); clear(); };
   // the button that calls this goes away, so the focus moves to a control that stays
   const showAll = () => { pick('all'); setMine(false); mineBox()?.focus(); };
-  const notice = d.lost ? '' : readText(d.reads, !query && !need && d.healthy);
+  // The text above the list rests too: an old one keeps its room but is not seen, and a new one waits. "Nothing needs you." never stands above an order that waits.
+  const noticeOf = (calm: boolean) => (d.lost ? '' : readText(d.reads, calm && !query && !need && d.healthy));
+  const notice = noticeOf(!waits), fresh = { ...now, choice, notice: noticeOf(true) }, stale = waits || fresh.notice !== kept.notice;
+  if (kept.choice !== choice) setKept(fresh);
 
   const box = useRef<HTMLDivElement>(null);
   const [, look] = useReducer((n: number) => n + 1, 0);
   // `at` is the time of the last use, and `back` the place to restore. The first order is complete when each read has an answer, and only then it can rest.
-  const use = useRef({ over: false, touched: false, at: 0, complete: false, notice: false, back: left?.place, chosen, mine }).current;
+  const use = useRef({ over: false, touched: false, at: 0, complete: false, back: left?.place, chosen, mine }).current;
   const inUse = () => use.over || use.touched || Date.now() - use.at < REST_MS;
   useLayoutEffect(() => {
     Object.assign(use, { chosen, mine });
     // an empty list has nothing that could move; this runs again before the page shows the new order
-    if (waits && !(use.complete && inUse() && (list.length || sections.length))) return setKept({ ...now, choice });
-    if (!waits) use.notice = !!notice;
+    if (stale && !(use.complete && inUse() && (list.length || sections.length))) return setKept(fresh);
     putBack(use.back);
     if (d.rows && d.swingLines && d.reads.every(([, ok]) => ok !== undefined)) { use.complete = true; use.back = undefined; }
   });
   useEffect(() => {
-    if (!waits) return;
+    if (!stale) return;
     const timer = setInterval(() => { if (!inUse()) look(); }, 250);
     return () => clearInterval(timer);
-  }, [waits]);
+  }, [stale]);
   useEffect(() => {
     const control = new AbortController(), on = (to: EventTarget, names: string[], act: (e: any) => void) => names.forEach((name) => to.addEventListener(name, act, { signal: control.signal, passive: true }));
     // the element of the touch gets its end also when it has left the page meanwhile
@@ -164,7 +168,7 @@ export function DeskSplit(d: Props) {
     on(window, ['keydown', 'wheel', 'pointerdown'], () => { use.back = undefined; }); // the operator already goes to another place
     on(window, ['keydown', 'touchstart', 'scroll'], (e: Event) => {
       use.at = Date.now();
-      if (e.type === 'touchstart') { use.touched = true; for (const name of ['touchend', 'touchcancel']) e.target!.addEventListener(name, lift); }
+      if (e.type === 'touchstart') { use.touched = true; on(e.target!, ['touchend', 'touchcancel'], lift); }
     });
     // The head does not hold the order, except its button. After the pointer leaves the list, the button stays long enough to reach it.
     on(box.current!, ['pointerover', 'pointerleave'], ({ type, pointerType, target }: PointerEvent & { target: Element }) => {
@@ -210,11 +214,11 @@ export function DeskSplit(d: Props) {
   const byLine = query ? ' by-line' : ''; // a late match of a search changes nothing that already shows
   const lines = (content: ReactNode, look = display.id) => <ul key={look} className={`split-lines ${look}${byLine}`} role="list">{content}</ul>;
   const wall = (content: ReactNode) => <ul key={display.id} className={`wall ${display.id}${byLine}`} role="list">{content}</ul>;
-  const stops = list.filter(onlyStopped).length;
+  const stops = list.filter((i) => i.stopped && (i.folded || onlyStopped(i))).length; // 0 while the line rests and its prices are back
   const needs = (list: Ranked[]) => {
     const paper = lonePaper.map((p) => <li key={`paper ${p.id}`} className="split-row"><Link href="/portfolio"><strong>{p.instrument}</strong><span className="split-facts small">{paperText(p)}</span></Link></li>);
     const agents = loneAgents.map((p) => <li key={`agent ${p.id}`} className="split-row"><Link href={`/positions/${p.id}`}><strong>{p.instrument}</strong><span className="split-facts notice">{AGENT_NEEDS_YOU}</span></Link></li>);
-    const stopped = folded && <li className="split-row"><span className="notice">Price data stopped for {stops} instrument{stops !== 1 && 's'}</span></li>;
+    const stopped = folded && <li className="split-row"><span className="notice">{stops ? `Price data stopped for ${stops} instrument${stops > 1 ? 's' : ''}` : t('Price data is back')}</span></li>;
     // what has no tile stands above the tiles as lines of "Slim"
     if (display.tiles) return <>{(loneCount > 0 || folded) && lines(<>{paper}{agents}{stopped}</>, 'slim')}{list.length > 0 && wall(items(list))}</>;
     return lines(<>{items(list.filter((i) => i.rank === PAPER))}{paper}{items(list.filter((i) => i.rank === ATTENTION))}{agents}{stopped}{items(list.filter((i) => i.rank > ATTENTION))}</>);
@@ -246,12 +250,12 @@ export function DeskSplit(d: Props) {
         {d.finder(counter ? 'Find' : undefined) /* beside the counter a narrow head has no room for the long hint */}
         {counter && <button type="button" className="ghost" onClick={showAll}>{needText}</button>}
         {display.bars > 0 && d.candles(`${display.bars} bars, ${spanText(d.gran, display.bars)}`)}
-        {waits && <button type="button" className="update" onClick={() => { use.over = false; setKept({ ...now, choice }); }}>{t('Update the order')}</button>}
+        {waits && <button type="button" className="update" onClick={(e) => { if (e.detail) use.over = false; /* a key leaves the pointer where it is */ setKept(fresh); }}>{t('Update the order')}</button>}
         {/* the width of the page shows one of the two forms */}
         <div className="seg" role="group" aria-label="View">{DISPLAYS.map((v) => <button key={v.id} type="button" aria-pressed={v === display} onClick={() => show(v.id)}>{v.name}</button>)}</div>
         <label className="small muted view-select"><span>View </span><select aria-label="View" value={display.id} onChange={(e) => show(e.target.value)}>{DISPLAYS.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
         <label className="switch"><input type="checkbox" data-copilot="Only with a bot or agent" checked={mine} onChange={(e) => only(e.target.checked)} /> Mine</label></div>
-      <p className={`split-notice${waits && use.notice ? ' rests' : ''}`} role="status">{notice}</p>
+      <p className="split-notice" role="status" style={notice === kept.notice ? undefined : { visibility: 'hidden' }}>{kept.notice}</p>
       {d.foundLine(list.length)}
       {d.loading}
       {needy && section(needy, needs(needy.items))}

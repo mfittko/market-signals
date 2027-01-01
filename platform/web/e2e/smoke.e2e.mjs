@@ -3959,7 +3959,7 @@ Object.assign(PAGE_CHECKS, {
         await page.locator('.category').selectOption(category);
         await page.getByRole('button', { name: '4 need you', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
         const free = await headRoom(page);
-        expect(free.every((px) => px >= 0) && (await page.locator('.split-title').boundingBox()).height < 100, `${design || 'standard'}, ${viewport.width} px, ${category}: beside the category and the hint ${free} px are free`);
+        expect(free.length === 2 && free.every((px) => px >= 0) && (await page.locator('.split-title').boundingBox()).height < 100, `${design || 'standard'}, ${viewport.width} px, ${category}: beside the category and the hint ${free} px are free`);
       }
     }
   },
@@ -4553,14 +4553,15 @@ const openCalm = async (page, { state = splitState(), ...options } = {}) => {
   await seesText(page, CALM);
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000)); // the last use of the list is long ago
   const { positions } = state['/portfolio'].portfolio, button = page.getByRole('button', { name: 'Update the order', exact: true });
+  const read = async () => {
+    await page.evaluate(() => window.stream.dispatchEvent(new MessageEvent('run', { data: '{}' })));
+    await page.clock.runFor(250);
+    await page.waitForFunction((n) => (document.querySelector('.split-views small')?.textContent ?? '0 ').startsWith(`${n} `), positions.length, { timeout: SETTLE_CAP_MS });
+  };
   return {
     button, waits: () => button.isVisible(),
-    arrives: async (symbol) => {
-      positions.push({ ...paper(symbol), id: positions.length + 1 });
-      await page.evaluate(() => window.stream.dispatchEvent(new MessageEvent('run', { data: '{}' })));
-      await page.clock.runFor(250);
-      await page.waitForFunction((n) => document.querySelector('.split-views small')?.textContent.startsWith(`${n} `), positions.length, { timeout: SETTLE_CAP_MS });
-    },
+    arrives: (symbol) => { positions.push({ ...paper(symbol), id: positions.length + 1 }); return read(); },
+    closes: () => { positions.pop(); return read(); }, // the newest position
   };
 };
 // the headings and the instruments with their places on the screen, and the first instrument below the menu
@@ -4607,6 +4608,75 @@ Object.assign(PAGE_CHECKS, {
     expect(!await waits() && (await splitHeads(page))[0] === 'Needs you 5' && await need.getByText('XPD/USD').count() === 1, 'the order still waits without a use of the list');
     await arrives('ALP/S21');
     expect(!await waits(), 'an order waits without a use of the list');
+  },
+  'the text above the list of the Desk "Split" moves no row while the pointer is over the list, and never says that nothing needs the operator above "Needs you"': async (page) => {
+    const state = splitState(), { button, waits, arrives, closes } = await openCalm(page, { state }), notice = page.locator('.split-notice');
+    const category = (id) => page.locator(`.split-views [value=${id}]`).evaluate((el) => el.click());
+    for (const viewport of REVIEW_SIZES) {
+      const at = `${viewport.width} px`, y = viewport.height - 60;
+      const over = async () => { await page.mouse.move(viewport.width / 2, y); await page.clock.runFor(4000); await priced(page); return placesOf(page); };
+      const leave = async () => { await page.mouse.move(2, y); await page.clock.runFor(3300); };
+      // the rows and the headings stay, and the text that the operator sees is `want`
+      const rests = async (before, want, when) => {
+        await page.clock.runFor(10_000);
+        await drained(page);
+        const now = await placesOf(page), moves = movesOf(before.items, now), text = await notice.isVisible() ? await notice.textContent() : '';
+        expect(!moves.length && now.heads === before.heads && text === want, `${at}, ${when}: the text is "${text}", the headings are ${now.heads}, and these move: ${moves}`);
+      };
+      await page.setViewportSize(viewport);
+      await page.evaluate(() => scrollTo(0, 0));
+      await category('stocks');
+      let before = await over();
+      await arrives('XAU/USD'); // not in this category, so no order waits
+      await rests(before, '', 'a position opens elsewhere');
+      expect(!await waits(), `${at}: an order waits in another category`);
+      await closes();
+      await rests(before, CALM, 'the position closes again');
+      await arrives('XAU/USD');
+      await leave();
+      expect(await notice.textContent() === '', `${at}: the old text keeps its room after the rest`);
+      before = await over();
+      await closes();
+      await rests(before, '', 'the only position closes elsewhere');
+      await leave();
+      await seesText(page, CALM);
+
+      await category('all');
+      await arrives('XAU/USD');
+      before = await over();
+      expect(before.heads.startsWith('Needs you 1|'), `${at}: the headings are ${before.heads}`);
+      await closes();
+      if (viewport.width < 700) before.items.length = 1; // Gold loses its line about the position there, so the rows below it move up
+      await rests(before, '', 'the position in "Needs you" closes');
+      expect(await waits(), `${at}: no order waits`);
+      await button.press('Enter');
+      expect(!(await placesOf(page)).heads.includes('Needs you'), `${at}: the button does not apply the order`);
+      await page.clock.runFor(4000);
+      await arrives('XAU/USD');
+      expect(await waits(), `${at}: after the button by a key, the pointer over the list does not hold the order`);
+      await closes();
+      await leave();
+      await seesText(page, CALM);
+
+      // a longer text, which has two lines on a phone
+      const settings = state['/settings'];
+      before = await over();
+      delete state['/settings'];
+      await page.clock.runFor(60_000);
+      await rests(before, '', 'the bots cannot be read');
+      await leave();
+      await seesText(page, 'Bots could not be read. This list can be incomplete.');
+      state['/settings'] = settings;
+      await page.clock.runFor(60_000);
+      await seesText(page, CALM);
+    }
+    state['/health'].degraded = [DESK_FAULT('feed_age', `stored candles are more than 3 bars behind for ${[20, 21, 22, 23].map((n) => `ALP/S${n}|M5`).join(', ')}`)];
+    await page.clock.runFor(60_000);
+    await seesText(page, 'Price data stopped for 4 instruments');
+    await page.mouse.move(800, 700);
+    state['/health'].degraded = [];
+    await page.clock.runFor(60_000);
+    await seesText(page, 'Price data is back');
   },
   'on a phone the order of the Desk "Split" rests during a touch and for 3 seconds after a touch, a scroll or a key, and a choice applies it at once': async (page) => {
     const { waits, arrives } = await openCalm(page, { viewport: VIEWPORTS.phone });
@@ -4692,7 +4762,7 @@ Object.assign(PAGE_CHECKS, {
       await button.waitFor({ timeout: SETTLE_CAP_MS });
       const faults = await page.evaluate(layoutFaults), box = await button.boundingBox(), head = await page.locator('.split-title').boundingBox();
       const free = await headRoom(page), now = await control();
-      expect(box.height === 44 && head.height < (width < 700 ? 100 : 50) && now === place && free.every((px) => px >= 0) && !faults.length, `${when}: the button is ${box.height} px high, the head ${head.height} px, beside the category and the hint ${free} px are free, the view control moves from ${place} to ${now}, ${faults}`);
+      expect(box.height === 44 && head.height < (width < 700 ? 100 : 50) && now === place && free.length === (width < 1180 ? 2 : 1) && free.every((px) => px >= 0) && !faults.length, `${when}: the button is ${box.height} px high, the head ${head.height} px, beside the category and the hint ${free} px are free, the view control moves from ${place} to ${now}, ${faults}`);
       await button.click();
       expect(!await waits(), `${when}: the button does not apply the order`);
     }

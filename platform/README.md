@@ -488,9 +488,11 @@ Each view stays calm while the operator uses it:
   list holds the order without a limit. A changed star also waits. The button takes the room of the number of bars and, below
   900 px of page width, of the words "Candles" and "View", so that the head gets no new row.
 - The order can rest only after the first answer of each read, so that a fault or a position is not missing after a load.
+- The text above the list moves no row during the rest. "Nothing needs you." goes away at once when it is no longer true, and its
+  room stays. A new text waits for the end of the rest, also "Positions could not be read".
 - When the page changes around the list, the first visible instrument keeps its place on the screen, except at the top of the page.
 - The way back from the page of an instrument leads to the same category, "Mine" and place. This is only in the memory of the
-  page, so a reload shows "All instruments".
+  page, so a reload shows "All instruments". It also holds after a detour from the instrument over another page to the Desk.
 
 `keepOrder` in `web/lib/desk-order.ts` joins the resting order with the new values, and `Anchor` in `DeskSplit.tsx` keeps the
 place and the focus.

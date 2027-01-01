@@ -232,9 +232,9 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
   .tap { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
 }
 /* the other Desk of DeskSplit.tsx: one column, and from 1180 px of page width on the categories stand beside the list */
-.split-desk { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; }
+.split-desk { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; overflow-anchor: none; /* the page keeps the place itself, and the browser would move it a second time */ }
 .split-desk .system { min-height: 0; } .split-desk .msg { margin-bottom: 12px; }
-.split-account { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin-bottom: 8px; }
+.split-account { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin-bottom: 8px; font-variant-numeric: tabular-nums; /* a new time with narrower digits must not change the number of lines */ }
 .split-views { display: none; }
 .split-views button { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 3px 10px; background: transparent; color: var(--text); font-weight: 500; text-align: left; }
 .split-views button.sub { padding-left: 24px; } .split-views small { display: block; font-size: 12px; font-weight: 600; }
@@ -245,7 +245,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .split-title select { height: 44px; } .split-title :is(.ghost, .switch) { min-height: 44px; } .split-title :is(label, .ghost) { white-space: nowrap; } .split-title .seg button { font-size: 13px; }
 /* "Update the order" comes and goes: it has two lines, takes the place of the number of bars, and adds no row to the head */
 .split-title .update { flex: none; width: 90px; min-height: 44px; padding: 4px 6px; font-size: 13px; line-height: 16px; } .split-title:has(.update) .bars-note { display: none; }
-.split-notice { margin: 0; font-weight: 600; } .split-notice:is(:not(:empty), .rests) { margin-bottom: 8px; } .split-notice.rests { min-height: 1lh; } /* an old text keeps its height while the order rests */
+.split-notice { margin: 0; font-weight: 600; } .split-notice:not(:empty) { margin-bottom: 8px; }
 .split-list h3 { margin: 12px 0 4px; font-size: 13px; color: var(--muted); } .split-list section:first-of-type h3 { margin-top: 0; } .split-list .needy { color: var(--warn); }
 .split-lines, .split-swing { list-style: none; margin: 0; padding: 0; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-card); } .split-swing { padding: 8px 12px; }
 .split-row { display: grid; grid-template-columns: 44px minmax(0, 1fr); } .split-row + .split-row { border-top: 1px solid var(--border); } .split-row:hover { background: var(--surface-2); color: var(--text); }
