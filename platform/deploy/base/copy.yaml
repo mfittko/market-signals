@@ -57,6 +57,10 @@ spec:
             - name: TZ
               valueFrom:
                 configMapKeyRef: {name: market-signals, key: TZ}
+            # without this key, the copy does not record the forward test
+            - name: MS_PULLBACK_START
+              valueFrom:
+                configMapKeyRef: {name: market-signals, key: MS_PULLBACK_START, optional: true}
           # the api refuses the address of the pod as a host name, so the probes send another one
           startupProbe: # 5 minutes for the migrations
             httpGet: &health
