@@ -2290,14 +2290,14 @@ for (const width of [1280, 390]) {
     for (const w of width > 720 ? [721, 768, width] : [320, 561, 720, width]) {
       await page.setViewportSize({ width: w, height: 900 });
       // the parts that share one line, from left to right
-      const line = [...(w > 720 ? [card.getByRole('link', { name: 'SMOKE/TEST M5', exact: true }), botBox(page, 'SMOKE/TEST M5'), state, strategy] : []), allocation, button];
+      const line = [...(w > 720 ? [card.getByRole('link', { name: 'SMOKE/TEST M5', exact: true }), botBox(page, 'SMOKE/TEST M5'), state, strategy] : []), allocation, button, ...(w > 359 && w <= 720 ? [signalsBox(page, 'SMOKE/TEST M5').locator('..')] : [])];
       const boxes = await Promise.all(line.map((part) => part.boundingBox()));
       const middle = boxes[0].y + boxes[0].height / 2;
       assert.ok(boxes.every((b, i) => b.y < middle && b.y + b.height > middle && (!i || b.x >= boxes[i - 1].x + boxes[i - 1].width)), `at ${w} px the parts of a bot stand at ${JSON.stringify(boxes)}`);
       const select = await strategy.boundingBox();
       if (w > 720) assert.ok(select.width >= 80, `at ${w} px the strategy is only ${select.width} px wide`);
       // the strategy stands above that line and is as wide as it
-      else assert.ok(select.y + select.height <= boxes[0].y && Math.abs(select.x - boxes[0].x) < 1 && Math.abs(select.x + select.width - boxes[1].x - boxes[1].width) < 1, `at ${w} px the strategy stands at ${JSON.stringify(select)} and the line below it at ${JSON.stringify(boxes)}`);
+      else assert.ok(select.y + select.height <= boxes[0].y && Math.abs(select.x - boxes[0].x) < 1 && Math.abs(select.x + select.width - boxes.at(-1).x - boxes.at(-1).width) < 1, `at ${w} px the strategy stands at ${JSON.stringify(select)} and the line below it at ${JSON.stringify(boxes)}`);
     }
     // a narrow select cuts a long name, so its title holds the stored one
     const titled = (stored) => strategy.and(page.getByTitle(stored, { exact: true })).waitFor();
