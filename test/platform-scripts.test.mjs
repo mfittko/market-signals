@@ -19,6 +19,7 @@ test('backup marks a folder only after its copies verify and holds no console.pg
     writeFileSync(join(dir, 'bin', 'date'), '#!/bin/sh\nif [ -n "$STUB_DATE" ] && [ "$1" = +%Y%m%d-%H%M%S ]; then echo "$STUB_DATE"; else exec /bin/date "$@"; fi\n', { mode: 0o755 });
     writeFileSync(join(main, 'data', 'settings.json'), '{}');
     writeFileSync(join(main, 'data', 'notes.md'), 'notes');
+    writeFileSync(join(main, 'data', 'pb1.jsonl'), 'journal\n');
     mkdirSync(join(main, 'platform', '.dev'), { recursive: true });
     writeFileSync(join(main, 'platform', '.dev', 'ms.db'), 'console data');
     // the manual path creates the root first, as the dispatch does
@@ -27,7 +28,8 @@ test('backup marks a folder only after its copies verify and holds no console.pg
     let r = backup();
     assert.equal(r.status, 0, r.stderr);
     const [folder] = readdirSync(dest);
-    assert.deepEqual(readdirSync(join(dest, folder)).sort(), ['.ms-backup', 'candles.db', 'ms.db', 'notes.md', 'settings.json', 'signals.db']);
+    assert.deepEqual(readdirSync(join(dest, folder)).sort(), ['.ms-backup', 'candles.db', 'ms.db', 'notes.md', 'pb1.jsonl', 'settings.json', 'signals.db']);
+    assert.equal(readFileSync(join(dest, folder, 'pb1.jsonl'), 'utf8'), 'journal\n');
     assert.equal(existsSync(join(dest, folder, 'console.pgdump')), false);
 
     rmSync(dest, { recursive: true });
@@ -387,12 +389,13 @@ test('backup copies platform/.dev/ms.db and checks its integrity when the file e
 
 // backupFixture with the real sqlite3. Every database holds one table t with one row, its tag; the live console file
 // platform/.dev/ms.db holds 'old', and each also holds an empty agents table. The stand-in cp fails a copy onto the
-// live file when STUB_CP_FAIL is set, after it wrote half a file, like a full disk, and fails the rollback copy into a
-// pre-restore folder when STUB_CP_PRE_FAIL is set.
+// live file when STUB_CP_FAIL is set, after it wrote half a file, like a full disk, does the same for the file in data/
+// that STUB_CP_DATA_FAIL names, and fails the rollback copy into a pre-restore folder when STUB_CP_PRE_FAIL is set, or
+// only the one of the file that it names.
 const restoreFixture = (dir) => {
   const { main, run } = backupFixture(dir);
   rmSync(join(dir, 'bin', 'sqlite3'));
-  writeFileSync(join(dir, 'bin', 'cp'), '#!/bin/sh\nfor a; do last="$a"; done\ncase "$last" in */platform/.dev/ms.db) if [ -n "$STUB_CP_FAIL" ]; then echo half >"$last"; exit 1; fi ;; */.pre-restore-*) [ -z "$STUB_CP_PRE_FAIL" ] || exit 1 ;; esac\nexec /bin/cp "$@"\n', { mode: 0o755 });
+  writeFileSync(join(dir, 'bin', 'cp'), '#!/bin/sh\nfor a; do last="$a"; done\ncase "$last" in */platform/.dev/ms.db) if [ -n "$STUB_CP_FAIL" ]; then echo half >"$last"; exit 1; fi ;; */.pre-restore-*) case "$STUB_CP_PRE_FAIL" in 1|"${last##*/}") exit 1 ;; esac ;; */data/"$STUB_CP_DATA_FAIL") echo half >"$last"; exit 1 ;; esac\nexec /bin/cp "$@"\n', { mode: 0o755 });
   const dev = join(main, 'platform', '.dev'), live = join(dev, 'ms.db');
   mkdirSync(dev, { recursive: true });
   const db = (file, tag) => {
@@ -552,6 +555,98 @@ test('restore from folder A and then from folder B gives the rows of B and keeps
     assert.deepEqual(rows(join(second, 'ms.db')), ['rows of A']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// restoreFixture with notes and a journal in data/. put writes files into a folder, and data reads the ones in data/.
+const dataFixture = (dir) => {
+  const fixture = restoreFixture(dir), data = join(dir, 'main', 'data');
+  const put = (folder, files) => { for (const [f, text] of Object.entries(files)) writeFileSync(join(folder, f), text); };
+  put(data, { 'notes.md': 'old notes', 'pb1.jsonl': 'old journal\n' });
+  return { ...fixture, data, put, read: (folder = data) => ['notes.md', 'pb1.jsonl'].map((f) => (existsSync(join(folder, f)) ? readFileSync(join(folder, f), 'utf8') : null)) };
+};
+const inData = (body) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-restore-data-')));
+  try { body(dataFixture(dir)); } finally { rmSync(dir, { recursive: true, force: true }); }
+};
+const NEW_FILES = { 'notes.md': 'new notes', 'pb1.jsonl': 'new journal\n' };
+
+test('restore replaces the notes and the journal that the backup holds, names them before the question and keeps the replaced ones in the pre-restore folder', () => {
+  for (const [files, want, kept] of [
+    [NEW_FILES, ['new notes', 'new journal\n'], ['old notes', 'old journal\n']],
+    [{ 'notes.md': 'new notes' }, ['new notes', 'old journal\n'], ['old notes', null]],
+    [{ 'pb1.jsonl': 'new journal\n' }, ['old notes', 'new journal\n'], [null, 'old journal\n']],
+  ]) {
+    inData(({ live, rows, folder, put, read, restore, keptIn }) => {
+      const bk = folder('bk', 'new');
+      put(bk, files);
+      const r = restore(bk);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /restored\.\n$/);
+      assert.deepEqual(r.stdout.match(/^This also replaces (.*) in .*\/main\/data\.$/m)[1].split(' '), Object.keys(files));
+      assert.deepEqual(rows(live), ['new']);
+      assert.deepEqual(read(), want);
+      assert.deepEqual(rows(join(keptIn(r.stdout), 'ms.db')), ['old']);
+      assert.deepEqual(read(keptIn(r.stdout)), kept);
+    });
+  }
+});
+
+test('restore of a backup without notes and journal leaves the existing ones unchanged, and it never restores the engine files of a backup', () => {
+  // the folder of a cluster copy, then the one of the daily job
+  for (const files of [{}, { 'settings.json': '{"new":1}', 'candles.db': 'new', 'signals.db': 'new' }]) {
+    inData(({ live, rows, folder, data, put, read, restore, keptIn }) => {
+      const bk = folder('bk', 'new'), engine = () => ['settings.json', 'candles.db', 'signals.db'].map((f) => readFileSync(join(data, f), 'utf8'));
+      put(bk, files);
+      put(data, { 'settings.json': '{}' });
+      const before = engine();
+      const r = restore(bk);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /restored\.\n$/);
+      assert.doesNotMatch(r.stdout, /This also replaces/);
+      assert.deepEqual(rows(live), ['new']);
+      assert.deepEqual(read(), ['old notes', 'old journal\n']);
+      assert.deepEqual(engine(), before);
+      assert.deepEqual(readdirSync(keptIn(r.stdout)), ['ms.db']);
+    });
+  }
+});
+
+test('restore creates data/ in a checkout without it', () => {
+  inData(({ folder, data, put, read, restore }) => {
+    const bk = folder('bk', 'new');
+    put(bk, NEW_FILES);
+    rmSync(data, { recursive: true });
+    const r = restore(bk);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(read(), ['new notes', 'new journal\n']);
+  });
+});
+
+test('restore changes nothing when the rollback copy of the journal fails, and a failed copy of the notes or of the journal names the pre-restore folder until a second restore completes', () => {
+  inData(({ live, rows, folder, put, read, pre, restore }) => {
+    const bk = folder('bk', 'new');
+    put(bk, NEW_FILES);
+    const r = restore(bk, { STUB_CP_PRE_FAIL: 'pb1.jsonl' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /the rollback copy failed: .*\/data\/pb1\.jsonl; nothing changed/);
+    assert.deepEqual([rows(live), read(), pre()], [['old'], ['old notes', 'old journal\n'], []]);
+  });
+  for (const f of Object.keys(NEW_FILES)) {
+    inData(({ dev, live, rows, folder, put, read, pre, restore }) => {
+      const bk = folder('bk', 'new');
+      put(bk, NEW_FILES);
+      let r = restore(bk, { STUB_CP_DATA_FAIL: f });
+      assert.equal(r.status, 1);
+      const [first] = pre();
+      assert.ok(r.stderr.includes(`the copy failed: ${join(bk, f)}; restore incomplete (old file in ${join(dev, first)})`), r.stderr);
+      assert.doesNotMatch(r.stdout, /restored\./);
+      assert.deepEqual(read(join(dev, first)), ['old notes', 'old journal\n']);
+      r = restore(bk);
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual([rows(live), read()], [['new'], ['new notes', 'new journal\n']]);
+      assert.deepEqual(read(join(dev, first)), ['old notes', 'old journal\n']);
+    });
   }
 });
 

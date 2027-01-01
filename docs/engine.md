@@ -6,11 +6,12 @@ The Node engine was the first version of Market Signals. It fetched candles, sen
 
 ## The files in data/
 
-Everything under `data/` is gitignored. The engine used these files, and `platform/scripts/backup.sh` still copies them.
+Everything under `data/` is gitignored. The engine used the first three files. `platform/scripts/backup.sh` copies all four, and `backup.sh restore` brings back `notes.md` and `pb1.jsonl` when the backup holds them.
 
 - `candles.db` is an archive. It holds the candles, signals, chats, strategies, memories and the paper book of the engine. `platform/cmd/import` and `platform/cmd/ledger-import` read such a file. A manual run of `skills/fxempire-analysis/scripts/fxempire_articles.mjs` still writes the fetched articles to it, unless you pass `--db ""`.
 - `settings.json` holds the old engine settings. Its key `backupDir` is still in use: the daily backup, the watchdog and `switch-launchd.sh up` read it. The [README](../README.md#2-install-under-launchd) has the details.
 - `notes.md` holds trader notes and is still in use. The Go alert filter reads the end of this file (`platform/internal/api/flip_judge.go`), unless the setting `notesFile` names another file.
+- `pb1.jsonl` is the journal of the [pullback forward test](research/experiments/pullback/forward-test.md). The Go api writes it. The backup does not cover a journal at another path.
 
 ## Node scripts that stay
 
