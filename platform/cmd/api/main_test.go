@@ -268,14 +268,14 @@ func TestOnlyARealJumpReachesTheStopOfAPosition(t *testing.T) {
 
 func TestCycleHooksRunTheWatchAfterTheFlipsAndBeforeTheBot(t *testing.T) {
 	var names []string
-	for _, h := range cycleHooks(queue.NewDB(nil), runtime.NewGateway(nil, nil), nil, "", time.UTC, slog.Default()) {
+	for _, h := range cycleHooks(queue.NewDB(nil), runtime.NewGateway(nil, nil), &runtime.LLM{}, "", time.UTC, slog.Default()) {
 		names = append(names, h.Name)
 	}
-	if !slices.Equal(names, []string{"rules", "flips", "watch", "bot", "alpaca_flips"}) {
+	if !slices.Equal(names, []string{"rules", "flips", "watch", "bot", "alpaca_flips", "alpaca_bot"}) {
 		t.Fatalf("cycle hooks %q", names)
 	}
 	// the api runs in platform/ and this test in platform/cmd/api
-	if _, err := queue.ResolvePaperTerms(nil, strategy.BotFor{}, "WTICO/USD", filepath.Join("../..", spreadsFile)); err != nil {
+	if _, err := queue.ResolvePaperTerms(nil, strategy.BotFor{}, "WTICO/USD", 70, filepath.Join("../..", spreadsFile)); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -283,22 +283,26 @@ func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time
 }
 
 // sizeIn applies the caps of openPosition in scripts/portfolio.mjs to the ledger state inside the write
-// transaction: the open-position count, then the margin budget of the risk cap (riskPct of equity) and the
-// allocation cap (allocationPct of equity minus the margin locked on the instrument). It returns the notional
-// sized down to the budget, or a refusal.
+// transaction: the count of the open positions of the group, then the margin budget of the risk cap (riskPct of equity) and
+// the allocation cap (allocationPct of equity minus the margin locked on the instrument). It returns the notional
+// sized down to the budget, or a refusal. The instruments of oanda are one group and all others the second one, so the
+// count of one never blocks the other.
 func sizeIn(ctx context.Context, tx *sql.Tx, instrument string, in OpenInput) (float64, string, error) {
 	equity, open, err := currentEquity(ctx, tx)
 	if err != nil {
 		return 0, "", err
 	}
-	if in.MaxPositions > 0 && len(open) >= in.MaxPositions {
-		return 0, fmt.Sprintf("max %d concurrent positions", in.MaxPositions), nil
-	}
-	locked := 0.0
+	group, locked := 0, 0.0
 	for _, p := range open {
+		if settings.NoSignals(p.instrument) == settings.NoSignals(instrument) {
+			group++
+		}
 		if p.instrument == instrument {
 			locked += p.margin
 		}
+	}
+	if in.MaxPositions > 0 && group >= in.MaxPositions {
+		return 0, fmt.Sprintf("max %d concurrent positions", in.MaxPositions), nil
 	}
 	riskCap, allocCap := math.Inf(1), math.Inf(1)
 	if in.RiskPct > 0 {

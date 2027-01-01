@@ -33,7 +33,11 @@ type PaperTerms struct {
 // the per-combo riskPct, allocationPct and killSwitchDrawdownPct of b over the bot block, and the
 // instrument spread of the spreads file (config/spreads.json). The file must exist and hold a JSON object,
 // else it returns an error. Only the instrument key may be absent or not a number >= 0, which gives spread 0.
-func ResolvePaperTerms(settings map[string]any, b strategy.BotFor, instrument, spreadsPath string) (PaperTerms, error) {
+// A fund or a stock has the leverage 1 by default, and without a spread above 0 in the file it gets alpacaSpread at price,
+// the close of the decision bar. Its largest trade is the smaller of 10 times riskPct and 100 divided by maxPositions, in
+// percent of the account. RiskPct caps the margin, so it is this value divided by the leverage: an own leverage changes the
+// locked money and not the size.
+func ResolvePaperTerms(values map[string]any, b strategy.BotFor, instrument string, price float64, spreadsPath string) (PaperTerms, error) {
 	raw, err := os.ReadFile(spreadsPath)
 	if err != nil {
 		return PaperTerms{}, err
@@ -44,10 +48,14 @@ func ResolvePaperTerms(settings map[string]any, b strategy.BotFor, instrument, s
 	} else if spreads == nil {
 		return PaperTerms{}, fmt.Errorf("%s: want a JSON object", spreadsPath)
 	}
-	bot, _ := settings["bot"].(map[string]any)
+	bot, _ := values["bot"].(map[string]any)
 	leverage, _ := bot["leverage"].(map[string]any)
+	alpaca, unset := settings.NoSignals(instrument), 10.0
+	if alpaca {
+		unset = 1
+	}
 	t := PaperTerms{
-		Leverage:              math.Min(PositiveOr(leverage[instrument], 10), 20),
+		Leverage:              math.Min(PositiveOr(leverage[instrument], unset), 20),
 		RiskPct:               PositiveOr(bot["riskPct"], 1),
 		MaxPositions:          int(PositiveOr(bot["maxPositions"], 3)),
 		KillSwitchDrawdownPct: PositiveOr(bot["killSwitchDrawdownPct"], 20),
@@ -64,7 +72,24 @@ func ResolvePaperTerms(settings map[string]any, b strategy.BotFor, instrument, s
 	if b.KillSwitchDrawdownPct != nil {
 		t.KillSwitchDrawdownPct = *b.KillSwitchDrawdownPct
 	}
+	if alpaca {
+		if t.Spread == 0 {
+			t.Spread = alpacaSpread(instrument, price)
+		}
+		t.RiskPct = math.Min(10*t.RiskPct, 100/float64(t.MaxPositions)) / t.Leverage
+	}
 	return t, nil
+}
+
+// alpacaSpread is the assumed cost of a trade in dollars per share of a fund or a stock: a share of its price, at least one
+// cent. The console shows the same numbers.
+func alpacaSpread(instrument string, price float64) float64 {
+	share := 0.001
+	switch instrument {
+	case "ALP/SPY", "ALP/QQQ", "ALP/GLD", "ALP/USO":
+		share = 0.0003
+	}
+	return math.Max(0.01, share*price)
 }
 
 // PositiveOr reads v as the engine reads Number.isFinite(v) && v > 0, else it returns def.

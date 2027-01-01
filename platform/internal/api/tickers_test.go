@@ -157,7 +157,7 @@ func TestAStockIsStoredOnlyAfterTheConfirmationAndWorksAsAFund(t *testing.T) {
 		rule := fmt.Sprintf(`{"version":1,"instrument":"ALP/AAPL","timeframe":"M5","conditions":[%s],"expiresAt":%q}`, closeBelow, time.Now().Add(24*time.Hour).Format(time.RFC3339Nano))
 		for _, c := range []struct{ name, method, path, body, code, text string }{
 			{"a watched pair in H1", "PATCH", "settings", `{"baseRevision":1,"watchers":"ALP/AAPL|H1"}`, "400 alpaca_timeframe", "Choose M1, M5, M15 or M30."},
-			{"a bot", "PATCH", "settings", `{"baseRevision":1,"bot":{"bots":{"ALP/AAPL|M5":{"enabled":true}}}}`, "409 market_without_signals", settings.ErrNoSignals.Error()},
+			{"a bot in M1", "PATCH", "settings", `{"baseRevision":1,"bot":{"bots":{"ALP/AAPL|M1":{"enabled":true}}}}`, "409 market_without_signals", "choose M5, M15 or M30, or choose another instrument."},
 			{"an agent", "POST", "agents", `{"id":"a","instrument":"ALP/AAPL","granularity":"M5","runtime":"llm"}`, "400", settings.ErrNoSignals.Error()},
 			{"a prediction", "POST", "predict", `{"instrument":"ALP/AAPL","granularity":"M5"}`, "400", settings.ErrNoSignals.Error()},
 			{"an alert rule", "POST", "alert-rules", rule, "400", settings.ErrNoSignals.Error()},
