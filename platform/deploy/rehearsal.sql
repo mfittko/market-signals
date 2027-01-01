@@ -12,3 +12,4 @@ UPDATE agents SET enabled = 0;
 DELETE FROM login_factors;
 COMMIT;
 VACUUM; -- writes the file again without the bytes of the deleted rows
+SELECT 'done'; -- a run that ended before this line can leave the bytes of the keys in the file

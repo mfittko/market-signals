@@ -48,6 +48,7 @@ for (const factors of [true, false]) {
     const r = rehearse(file);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stderr, '');
+    assert.equal(r.stdout, 'delete\ndone\n', 'the output that move.md names');
     // the sqlite3 of macOS can leave the index file ms.db-shm, which holds no rows
     assert.equal(existsSync(`${file}-wal`), false, 'ms.db alone is the complete database');
     for (const f of readdirSync(dir)) {
@@ -71,6 +72,7 @@ test('rehearsal.sql stops before its first change while another process uses the
     const r = rehearse(file);
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /locked/);
+    assert.doesNotMatch(r.stdout, /done/);
     assert.equal(api.prepare('SELECT count(*) AS n FROM settings').get().n, 5 + KEYS.length);
     assert.equal(api.prepare('SELECT enabled FROM agents').get().enabled, 1);
   } finally {

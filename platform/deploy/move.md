@@ -38,7 +38,7 @@ Do this in each new terminal window on the Mac. First start a plain shell:
 bash --norc
 ```
 
-Then set the values. Keep this block with your values in a note:
+Then set the values. Write each path in full, starting with `/`, without `~`. Keep this block with your values in a note:
 
 ```sh
 set -u -o pipefail
@@ -54,8 +54,11 @@ files="ms.db notes.md pb1.jsonl"
 cd "$repo" && commit="$(git rev-parse HEAD)" && echo "$commit"
 ```
 
-Expected: the full commit of the main checkout. Some steps set `from`, `name` or `dir`. In a new terminal, run the newest
-of these lines again. Without it, a command ends with `unbound variable` and changes nothing.
+Expected: the full commit of the main checkout. A pull changes it. Rehearsal 6, Move 1 and Way back 1 therefore tell you to
+write the commit of the copy down. In each later terminal of the same part, also run `commit="<that commit>"`.
+
+Some steps set `from`, `name` or `dir`. In a new terminal, run the newest of these lines again. Without it, a command ends
+with `unbound variable` and changes nothing.
 
 ## Rehearsal
 
@@ -70,7 +73,7 @@ from="$(ls -d "$backups"/2*/.ms-backup | tail -1)" && from="${from%/.ms-backup}"
 Expected: the newest backup folder, from today or yesterday. Otherwise correct `backups`.
 
 ```sh
-sqlite3 "file:$from/ms.db?immutable=1" "SELECT key, value FROM settings WHERE key IN ('sttMode', 'notesFile')
+sqlite3 "file:$from/ms.db?immutable=1" "SELECT key, value FROM settings WHERE key IN ('sttMode', 'notesFile', 'consoleUrl')
   OR (key <> 'models' AND value LIKE '%claude-code%'); SELECT 'sttOpenaiKey', count(*) FROM settings WHERE key = 'sttOpenaiKey';
   SELECT 'agent', id, runtime, 'enabled', enabled FROM agents"
 ```
@@ -80,6 +83,7 @@ Expected: no `claude-code` on a setting or an enabled agent, and `sttOpenaiKey|1
 - `claude-code`: choose another provider on the Settings page, or switch the agent off. The image has no such program.
 - `sttMode` is `local`, or `sttOpenaiKey|0`: speech input needs a key in Settings. Without one it stops with the move.
 - `notesFile`: write its path down for Move 6.
+- `consoleUrl`: write this address of the Mac down for Way back 7.
 
 ### Rehearsal 2: Read the names in the env file
 
@@ -100,8 +104,15 @@ Expected: no `MS_LLM_MAX_TOKENS`, no `NEWSAPI_AI_` and no `GNEWS_`. Write both `
 ls -l "<value of MS_PULLBACK_JOURNAL>"
 ```
 
-Expected: the file. "No such file" is right only when the path has no typing error and the forward test had no setup so
-far. Then run `files="ms.db notes.md"` here and in each new terminal, until the file exists.
+Expected: the file. After "No such file", read the path that the api uses:
+
+```sh
+zgrep -h 'pullback journal on' platform/.dev/api.launchd.log* | sort | tail -1
+```
+
+Expected: a line with exactly the path of the first command. The api creates this file with the first setup, so there was no
+setup yet. Then run `files="ms.db notes.md"` here and in each new terminal, until the file exists. With another path or no
+line, stop and tell the agent.
 
 ### Rehearsal 4: Make the folder to send
 
@@ -125,7 +136,8 @@ Check that `$dir` is the folder of Rehearsal 4. The command deletes settings.
 echo "$dir" && sqlite3 -bail "$dir/ms.db" <platform/deploy/rehearsal.sql
 ```
 
-Expected: the folder below `rehearsal`, then `delete`. After an error, begin again at Rehearsal 4.
+Expected: the folder below `rehearsal`, then `delete` and `done`. Without `done`, the file can still hold keys. Then begin
+again at Rehearsal 4.
 
 ### Rehearsal 6: Install an empty copy
 
@@ -143,7 +155,7 @@ Read the commit of the Mac:
 curl -s http://127.0.0.1:8080/api/v1/health | jq -r .build.commit
 ```
 
-Expected: the value of `$commit`. Otherwise check out the commit that the Mac runs, and set the values again.
+Expected: the value of `$commit`. Write it down. Otherwise check out the commit that the Mac runs, and set the values again.
 
 Hand over to the recipe: install the version `$commit` with the heartbeat address and the start of the forward test from
 Rehearsal 2. Expected: an address that shows the login page. Otherwise follow the README of the recipe.
@@ -207,7 +219,8 @@ kubectl -n "$space" exec market-signals-restore -- sqlite3 /app/platform/.dev/ms
   "SELECT 'setting', key FROM settings ORDER BY key; SELECT 'enabled agents', count(*) FROM agents WHERE enabled = 1"
 ```
 
-Expected: exactly these three lines. With another result, do not start the copy. Begin again at Rehearsal 4.
+Expected: exactly these three lines. With another result, do not start the copy. Do Rehearsal 4 and 5 again, then continue
+at "Send the folder" in Rehearsal 8. The file pod and the volumes stay.
 
 ```text
 setting|cycleMinutes
@@ -233,7 +246,7 @@ Check before the start: Rehearsal 10 showed two settings and 0 enabled agents, a
 kubectl -n "$space" delete pod market-signals-restore
 ```
 
-Expected: `deleted`. Otherwise repeat the command.
+Expected: `deleted`, or `NotFound` after a repeated command. Otherwise repeat the command.
 
 Hand over to the recipe: install the version `$commit` again. Expected: the copy is ready. Write down the time for the
 transfer and for the start. Otherwise follow the README of the recipe.
@@ -275,33 +288,7 @@ Expected: one message about the recovery. When a message is missing, correct the
 
 ### Rehearsal 16: Bring a backup to the Mac
 
-Find the newest backup:
-
-```sh
-name="$(kubectl -n "$space" exec deployment/market-signals -c backup -- sh -c 'cd /backup && ls -d 2*/.ms-backup | tail -1')" &&
-  name="${name%/.ms-backup}" && dir="$work/cluster/$name" && echo "$dir"
-```
-
-Expected: a folder name with the time of the last start. Otherwise read the log of the container `backup`.
-
-Copy it:
-
-```sh
-(umask 077 && mkdir -p "$work/cluster" && kubectl -n "$space" exec deployment/market-signals -c backup -- \
-  tar cf - -C /backup "${name:?}" | tar xf - -C "$work/cluster") && ls -A "$dir"
-```
-
-Expected: `.ms-backup`, `ms.db` and the files that the copy has. Otherwise run the command again.
-
-Compare it:
-
-```sh
-sums="$(cd "$dir" && shasum -a 256 *)" && diff <(echo "$sums") \
-  <(kubectl -n "$space" exec deployment/market-signals -c backup -- sh -c 'cd "/backup/$0" && sha256sum *' "$name") &&
-  echo "$sums" && echo equal
-```
-
-Expected: the last word is `equal`. Otherwise copy it again.
+Run the commands of [Copy a backup to another place](#copy-a-backup-to-another-place). Expected: `equal`.
 
 Check the database:
 
@@ -323,7 +310,7 @@ kubectl -n "$space" exec deployment/market-signals -c api -- node -e \
   'fetch("http://127.0.0.1:8080/api/v1/health").then((r) => r.json()).then((h) => console.log(h.build.commit))'
 ```
 
-Expected: the same commit three times. Otherwise update one side first and begin again here.
+Expected: the same commit three times. Write it down. Otherwise update one side first and begin again here.
 
 ### Move 2: Pause the outside check
 
@@ -370,7 +357,8 @@ for job in watchdog api worker web backup rotate-logs; do
 done
 ```
 
-Expected: no output. `disable` also prevents a start at the next login. Then look:
+Expected: no output. An error of `bootout` does not matter, because the next command decides. `disable` also prevents a start
+at the next login. Then look:
 
 ```sh
 platform/scripts/switch-launchd.sh status | grep platform-; lsof -nP -iTCP:8080 -sTCP:LISTEN; lsof platform/.dev/ms.db*; echo checked
@@ -393,7 +381,15 @@ dir="$(ls -d "$work"/last/2*/.ms-backup | tail -1)" && dir="${dir%/.ms-backup}" 
 
 Expected: the folder that the backup printed. Otherwise do not go on.
 
-Only when `MS_PULLBACK_JOURNAL` names another file than `data/pb1.jsonl`, add the journal:
+Look for the journal again, because the first setup can have created it after Rehearsal 3:
+
+```sh
+ls -l "<value of MS_PULLBACK_JOURNAL>"
+```
+
+Expected: the file. Then run `files="ms.db notes.md pb1.jsonl"`. "No such file" is right only when Rehearsal 3 showed the same.
+
+Only when this file exists and is another one than `data/pb1.jsonl`, add the journal:
 
 ```sh
 cp -p "<value of MS_PULLBACK_JOURNAL>" "$dir/pb1.jsonl"
@@ -411,7 +407,7 @@ Look at the files to send:
 (cd "$dir" && ls -l $files .ms-backup)
 ```
 
-Expected: four files. A missing `pb1.jsonl` is right only after the check in Rehearsal 3. Otherwise add the file.
+Expected: `.ms-backup` and the names in `files`, with `pb1.jsonl` when the journal exists. Otherwise add the missing file.
 
 ### Move 7: Send and restore (live data)
 
@@ -473,7 +469,7 @@ Delete the file pod:
 kubectl -n "$space" delete pod market-signals-restore
 ```
 
-Expected: `deleted`. Otherwise repeat the command.
+Expected: `deleted`, or `NotFound` after a repeated command. Otherwise repeat the command.
 
 Check before the start: nothing runs on the Mac.
 
@@ -521,6 +517,15 @@ kubectl -n "$space" exec deployment/market-signals -c api -- node -e 'fetch("htt
 ```
 
 Expected: `$commit`, an empty list `[]` and an `ageSeconds`. Otherwise read the log of the container `api`.
+
+Check the forward test:
+
+```sh
+kubectl -n "$space" logs deployment/market-signals -c api | grep -E 'pullback journal (on|off)'
+```
+
+Expected: `pullback journal on` with the start of Rehearsal 2. Otherwise the copy records nothing. Correct the start in the
+recipe. Then do the check of Move 10 again and install the version `$commit` again.
 
 Read the last closed trade of the Mac, in UTC:
 
@@ -620,11 +625,12 @@ Press "Pause" for the check. Expected: it is paused. Otherwise it sends a messag
 Read the commit of the cluster copy:
 
 ```sh
-commit="$(kubectl -n "$space" get deployment market-signals -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}')" &&
-  commit="${commit##*:}" && echo "$commit"
+image="$(kubectl -n "$space" get deployment market-signals -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}')" &&
+  commit="${image##*:}" && echo "$commit"
 ```
 
-Expected: a full commit. Write it down. When the copy is already uninstalled, use the commit that the recipe printed.
+Expected: a full commit. Write it down. When the copy is already uninstalled, the command prints `NotFound`. Then run
+`commit="<full commit of the cluster copy>"` with the version that you installed last, from Move 1 or from a later update.
 
 ### Way back 2: Stop the copy
 
@@ -654,8 +660,9 @@ Make a backup:
 kubectl -n "$space" exec market-signals-restore -- /app/platform/scripts/backup.sh /backup
 ```
 
-Expected: `backup written to`. When it fails because the database is damaged, go on. The next command then finds the newest
-older backup, and up to 24 hours of changes are lost.
+Expected: `backup written to`. The database is damaged only when the output holds `failed its integrity check`, `malformed` or
+`not a database`. Then go on. The next command finds the newest older backup, and up to 24 hours of changes are lost. After
+every other error, for example a full volume, stop and tell the agent.
 
 Find the newest backup:
 
@@ -664,7 +671,7 @@ name="$(kubectl -n "$space" exec market-signals-restore -- sh -c 'cd /backup && 
   name="${name%/.ms-backup}" && dir="$work/back/$name" && echo "$dir"
 ```
 
-Expected: the folder that the backup printed. Its name is in UTC. Otherwise do not go on.
+Expected: the folder that the backup printed, or the newest older one when the database is damaged. Otherwise do not go on.
 
 Copy it:
 
@@ -685,6 +692,15 @@ sums="$(cd "$dir" && shasum -a 256 *)" && diff <(echo "$sums") \
 
 Expected: the last word is `equal`. Otherwise copy it again.
 
+Only when the database is damaged, replace the older notes and the older journal in this folder with the present ones:
+
+```sh
+kubectl -n "$space" exec market-signals-restore -- tar cf - -C /app/platform/.dev/data . | tar xf - -C "$dir" && ls -l "$dir"
+```
+
+Expected: no error, and the files that the copy has with their last times. Otherwise run the command again. While it fails,
+do not do Way back 8, because it deletes these files in the cluster.
+
 ### Way back 4: Restore on the Mac (live data)
 
 ```sh
@@ -700,7 +716,7 @@ the same command again with the same folder until it prints this word.
 git fetch origin && git switch --detach "$commit" && git rev-parse HEAD
 ```
 
-Expected: the commit of Way back 1. Otherwise do not go on.
+Expected: the commit that you wrote down in Way back 1. Otherwise run `commit="<that commit>"` and then the command again.
 
 Open the env file:
 
@@ -747,8 +763,9 @@ When the Mac asks for a login with another name than the cluster, create a code 
 (cd platform && go run ./cmd/api -db .dev/ms.db -recovery-code "<login name of the Mac>")
 ```
 
-Expected: one line with 16 characters. Then [set up the authenticator](../README.md#set-up-the-authenticator). With the same
-name, the authenticator of the cluster copy works on the Mac too.
+Expected: one line with 16 characters and one line with the login name of the Mac. With another name, correct it and repeat
+the command. Then [set up the authenticator](../README.md#set-up-the-authenticator). With the same name, the authenticator of
+the cluster copy works on the Mac too.
 
 ### Way back 7: Set the address of the links back
 
@@ -785,7 +802,7 @@ empty copy that trades nothing. The backups stay.
 kubectl -n "$space" delete pod market-signals-restore
 ```
 
-Expected: `deleted`. Otherwise repeat the command.
+Expected: `deleted`, or `NotFound` after a repeated command. Otherwise repeat the command.
 
 ### The cluster is lost
 
@@ -798,8 +815,8 @@ enough, because the copy can still trade and send alerts. Without this answer, d
 dir="$(ls -d "$safe"/2*/.ms-backup | tail -1)" && dir="${dir%/.ms-backup}" && echo "$dir"
 ```
 
-Expected: the newest weekly copy. Then do Way back 4 to 7. Skip the look at the pods in Way back 6, because the provider gave
-the answer. Use the commit that the cluster copy had.
+Expected: the newest weekly copy. Then run `commit="<full commit of the cluster copy>"` with the version that you
+installed last, from Move 1 or from a later update. Do Way back 4 to 7. Skip the look at the pods in Way back 6, because the provider gave the answer.
 
 When the machine comes back, do Way back 2 first, create the file pod as in Way back 3, and then do Way back 8 and 9.
 
@@ -810,13 +827,14 @@ test account.
 
 ### Change the notes
 
-Write the complete new notes into the file `notes.md` in the work folder. To start from the present notes:
+Read the present notes into the file `notes.md` in the work folder. This replaces an older file there:
 
 ```sh
 kubectl -n "$space" exec deployment/market-signals -c api -- cat /app/data/notes.md >"$work/notes.md"
 ```
 
-Expected: no output. After an error, the copy has no notes yet, so start with an empty file. Then send the file:
+Expected: no output. Only `cat: /app/data/notes.md: No such file or directory` means that the copy has no notes yet, and the
+empty file is then right. After another error, stop. Change the file, then send it:
 
 ```sh
 kubectl -n "$space" exec -i deployment/market-signals -c api -- \
@@ -830,11 +848,12 @@ Expected: the new text. Otherwise run the command again. The alert filter reads 
 Do this once a week and before each update. Find the newest backup:
 
 ```sh
-name="$(kubectl -n "$space" exec deployment/market-signals -c backup -- sh -c 'cd /backup && ls -d 2*/.ms-backup | tail -1')" &&
+name="$(kubectl -n "$space" exec deployment/market-signals -c backup -- sh -c 'cd /backup && ls -td 2*/.ms-backup | head -1')" &&
   name="${name%/.ms-backup}" && dir="$safe/$name" && echo "$dir"
 ```
 
-Expected: a folder name from today or yesterday. Otherwise read the log of the container `backup`.
+Expected: a folder name from today or yesterday, and after an install the time of its start. Otherwise read the log of the
+container `backup`.
 
 Copy it:
 
@@ -902,7 +921,7 @@ Expected: no output. Otherwise read the error.
 Delete the folders of the rehearsal, of the last backup and of the way back:
 
 ```sh
-echo "$work" && rm -rf "${work:?}"/rehearsal "${work:?}"/last "${work:?}"/cluster "${work:?}"/back
+echo "$work" && rm -rf "${work:?}"/rehearsal "${work:?}"/last "${work:?}"/back
 ```
 
 Expected: only the work folder. Otherwise correct `work`.
