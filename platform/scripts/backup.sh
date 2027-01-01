@@ -3,7 +3,8 @@
 #   - the console's SQLite file platform/.dev/ms.db: agents, strategies, runs, imported history, advisory positions
 #   - data/notes.md, the trader notes of the alert filter, and data/pb1.jsonl, the journal of the pullback forward test;
 #     a journal at another path is not copied
-#   - the files of the retired Node engine in data/: its SQLite files and settings.json, which holds backupDir
+#   - data/settings.json of the retired Node engine, which holds backupDir; its archive data/candles.db and
+#     data/signals.db are not copied
 #
 #   scripts/backup.sh [dest-dir]      copy into <dest-dir>/<timestamp>/ (default: <main checkout>/tmp/backups)
 #   (a folder is marked and kept only after its copies verify; a failed run removes its folder)
@@ -21,6 +22,9 @@
 # Each destination keeps verified backups up to seven days old (604800 seconds inclusive, by local folder time)
 # and always keeps its newest verified nonfuture copy. SQLite copies use the online backup API, so they are
 # consistent while the api runs. Files are mode 600 because settings.json holds API keys.
+#
+# Exit status: 0 on success; 3 when old copies could not be deleted, for example because the folder cannot be listed (a
+# new copy of the same run is complete and stays); 1 for every other error.
 set -euo pipefail
 
 WT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -91,8 +95,14 @@ verified_folder() {
   [[ ! -L $1 && -d $1 && ! -L $1/$MARKER && -f $1/$MARKER ]]
 }
 
+prune_failed() { echo "error: $*" >&2; exit 3; }
+
 prune() {
   local root="${1:-}"; [ -d "$root" ] || die "usage: $0 prune <dest-dir>"
+  # a real listing, because macOS can refuse a launchd job the listing of a folder that [ -r ] calls readable, and the
+  # pattern below then matches nothing
+  ls -- "$root" >/dev/null 2>&1 ||
+    prune_failed "cannot list the backup folder $root, so no old copy was deleted; give this job the right to read the folder, or delete old copies by hand"
   local now d stamp parsed epoch newest='' newest_epoch old old_epoch
   now=$(date +%s) || return 0
   [[ $now =~ ^(0|[1-9][0-9]{0,11})$ ]] || return 0
@@ -118,14 +128,14 @@ prune() {
     if [[ -n $old && $old_epoch -lt $((now - 604800)) ]]; then
       # A sync client may have moved or replaced either folder during the scan.
       verified_folder "$newest" && verified_folder "$old" || return 0
-      rm -rf -- "$old"
+      rm -rf -- "$old" || prune_failed "could not delete the old copy $old; correct the cause, or delete old copies by hand"
     fi
   done
 }
 
 backup() {
   command -v sqlite3 >/dev/null || die "sqlite3 is required"
-  local root="$1" out; out="$root/$(date +%Y%m%d-%H%M%S)"
+  local root="$1" db="$MAIN/platform/.dev/ms.db" out; out="$root/$(date +%Y%m%d-%H%M%S)"
   # plain mkdir: a second run in the same second fails here instead of sharing (and on failure deleting) this folder,
   # and a root that vanished after the scheduled checks (an unmounted disk) is not created on the main disk
   mkdir "$out" || die "could not create the backup folder (it already exists, or its root is missing): $out"
@@ -133,26 +143,22 @@ backup() {
   # a failed run leaves no folder behind; the path is expanded now because bash 3.2 (/bin/bash) drops locals before EXIT
   trap "rm -rf -- $(printf '%q' "$out")" EXIT
   # platform/.dev/ms.db is the console's SQLite file; a checkout whose live stack never ran has none
-  for src in "$MAIN/data/candles.db" "$MAIN/data/signals.db" "$MAIN/platform/.dev/ms.db"; do
-    [ -f "$src" ] || continue
-    sqlite3 -cmd ".timeout $BUSY_TIMEOUT_MS" "$src" ".backup '$out/$(basename "$src")'" || die "the SQLite copy failed: $src"
-  done
+  if [ -f "$db" ]; then
+    sqlite3 -cmd ".timeout $BUSY_TIMEOUT_MS" "$db" ".backup '$out/ms.db'" || die "the SQLite copy failed: $db"
+    intact "$out/ms.db" || die "the SQLite copy failed its integrity check: $out/ms.db"
+  fi
   for f in settings.json $DATA_FILES; do [ -f "$MAIN/data/$f" ] && command cp -p "$MAIN/data/$f" "$out/$f"; done
   # an empty folder (no source file at all) has nothing to chmod
   for f in "$out"/*; do [ -e "$f" ] && chmod 600 "$f"; done
-  for f in candles.db signals.db ms.db; do
-    [ -f "$out/$f" ] || continue
-    intact "$out/$f" || die "the SQLite copy failed its integrity check: $out/$f"
-  done
   : > "$out/$MARKER" # only a verified backup is marked, so prune and restore never see a broken one
   trap - EXIT
-  prune "$root"
   echo "backup written to $out ($(du -sh "$out" | cut -f1))"
+  prune "$root" # last, because it ends the run when it fails
 }
 
 # The scheduled job must never write to the main disk by accident, so it never creates its root.
 scheduled() {
-  local root main settings="$MAIN/data/settings.json"
+  local root main real settings="$MAIN/data/settings.json"
   command -v jq >/dev/null || die "jq is required"
   [ -f "$settings" ] || die "scheduled backup: $settings is missing"
   root="$(jq -r '.backupDir // empty' "$settings")" || die "scheduled backup: $settings could not be read as JSON"
@@ -163,7 +169,10 @@ scheduled() {
   [ -d "$root" ] || die "scheduled backup: backupDir does not exist: $root"
   # /bin/pwd returns the on-disk case; the builtin keeps the typed case, which a case-insensitive disk would let past
   main="$(cd "$MAIN" && /bin/pwd -P)"
-  case "$(cd "$root" && /bin/pwd -P)/" in "$main"/*) die "scheduled backup: backupDir is inside the checkout $MAIN: $root" ;; esac
+  # macOS can refuse a launchd job the real path of this folder; the builtin then gives the written path without its ..,
+  # but keeps exactly two leading slashes
+  real="$(cd "$root" 2>/dev/null && { /bin/pwd -P 2>/dev/null || pwd; })" || real="$root"
+  case "$real/" in "$main"/* | "$MAIN"/* | /"$main"/* | /"$MAIN"/*) die "scheduled backup: backupDir is inside the checkout $MAIN: $root" ;; esac
   [ -w "$root" ] || die "scheduled backup: backupDir is not writable: $root"
   # the live stack always has its console file; a scheduled backup without it would look healthy and miss the console data
   [ -f "$MAIN/platform/.dev/ms.db" ] || die "scheduled backup: the console file $MAIN/platform/.dev/ms.db is missing"

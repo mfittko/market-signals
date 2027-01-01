@@ -142,6 +142,8 @@ These rules apply to the backup:
 
 - When a copy fails, the process ends with an error, and `--restart on-failure` starts it again. This also happens when
   the backup starts before the api has created the database.
+- When old copies cannot be deleted, the new copy stays and the process goes on. The log of the backup then holds a line
+  that starts with `error:`. Correct the cause, or delete old copies by hand, because the volume fills.
 - Give the api and the backup the same `TZ`. The name of a folder is a local time, and the api calculates the age from
   it.
 - The health answer shows the age of the newest copy in `backup.ageSeconds`. The value is null while there is no copy.
