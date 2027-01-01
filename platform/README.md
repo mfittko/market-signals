@@ -388,7 +388,8 @@ Each change of a console page meets this standard, phones that are held sideways
      the market and size buttons, the select and the star of a list row of the Desk, the tabs of Settings, the links of
      the menu and the row "Paper bots" and "Strategies" are at least 44 px high, and the title lines of raw data (`.json`) at least 24 px. The smoke test measures
      them. Text areas, checkboxes, links in the text, buttons that look like a link and the row buttons in the table of
-     versions have no smallest height. The star of a tile keeps its own smallest size of 28 by 28 px.
+     versions have no smallest height. The star of a tile keeps its own smallest size of 28 by 28 px. In the view "Slim" of
+     the Desk "Split", the lines and stars are 28 and 27 px high from 900 px of page width on.
    - Something that can be pressed is never a pill. In Standard, the bot link and the label "Signal alerts" on the
      instrument page have the corner `--radius`. The bot mark inside a Desk tile or a list row may be round, because the
      mark is only a part of the larger link.
@@ -401,7 +402,7 @@ Each change of a console page meets this standard, phones that are held sideways
 
 A landscape phone is a screen that is at most 500 px high and at least 560 px wide. These places hold the
 limits: the media query for landscape phones near the end of `web/app/globals.css`, the query of the login page (`.login`)
-in the same file, the query of the bot table in the same file (only the height), the query of `.split-side` in the same
+in the same file, the query of the bot table in the same file (only the height), the query of `.split-list` and `.split-side` in the same
 file (only the height), the query of `.chart-wait` and the bot table in the block for wide screens in the same file (only
 the height), `landscapeHeight` in `web/components/EquityChart.tsx`, and the query in `onPhone` in `web/app/strategies/page.tsx`.
 The copilot repeats only the height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in
@@ -432,7 +433,23 @@ storage, the Desk with tiles shows. `web/components/DeskSplit.tsx` draws the lis
 - A search covers all instruments, also by category and group, and Enter opens the first match.
 - An OANDA price or an Alpaca trade that is more than 15 minutes old is grey and shows its weekday and time.
 - From 1180 px of page width, without the copilot, the categories stand beside the list. A narrower page has a select. Below
-  700 px each row has two lines.
+  700 px the facts of an instrument stand below its name.
+
+The head chooses between two views of the same list. `DISPLAYS` in `DeskSplit.tsx` holds them, one component draws an
+instrument in each of them, and the classes `.slim` and `.rows` in `web/app/globals.css` arrange its parts:
+
+| View | Shows | Height of a line |
+|---|---|---|
+| Slim | No candles. Columns of at least 520 px, so a wide page has two. | 28 px, and at least 44 px below 900 px of page width |
+| Rows | 72 candles between the facts and the price, or below the name on an upright phone | At least 66 px, and 48 px on a landscape phone |
+
+- "Rows" shows first. The browser keeps the view as `ms-desk-view`, apart from `ms-desk-size` of "Standard". An unknown value
+  and blocked storage also give "Rows".
+- From 1100 px of page width the views are buttons, and below it a select with the label "View".
+- "Candles" holds for "Standard" and "Split" (`ms-desk-gran`). In "Rows", a row and Enter in the search open the instrument in
+  this timeframe. "Slim" has no "Candles", and its links name no timeframe. The timeframe of a paused bot comes first.
+- Only a row at most 200 px outside the screen asks for candles. `MiniCandles` keeps the newest 96 bars of an answer for the
+  page, so a change of the view within 29 seconds sends no request.
 
 A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
 `config/candle-symbols.json`.

@@ -5,7 +5,7 @@ import { withPrice, type PollRange, type Price } from '@/lib/forming-bar';
 import { when } from '@/lib/time';
 
 type C = { time: string; open: number; high: number; low: number; close: number; complete?: boolean };
-const BARS = 48;
+const KEPT = 96; // the store keeps enough bars for each chart, and a chart draws its own number of them
 const W = 280;
 
 const REFRESH = 30000;
@@ -13,11 +13,11 @@ const REFRESH = 30000;
 // and a fresh entry skips the request. A full reload clears it.
 const cache = new Map<string, { at: number; cs: C[] }>();
 
-// Last BARS candles of one instrument at one resolution, refreshed every 30 s while the card is near the screen and the tab is visible.
+// The last `bars` candles of one instrument at one resolution, refreshed every 30 s while the card is near the screen and the tab is visible.
 // `price` is the card's latest tick; it moves the forming (last) candle between refreshes.
 // `tile=1` lets the api read the provider for an unwatched market once per bar, at least every 5 minutes, and for four cards at a time.
 // shortcut: one /live call per near card, and the others ask nothing; add a batch endpoint if many are near at once.
-export function MiniCandles({ slug, gran, near, height: H = 44, price = null }: { slug: string; gran: string; near: boolean; height?: number; price?: Price | null }) {
+export function MiniCandles({ slug, gran, near, height: H = 44, bars = 48, price = null }: { slug: string; gran: string; near: boolean; height?: number; bars?: number; price?: Price | null }) {
   const key = `${slug}|${gran}`;
   const [raw, setCs] = useState<C[] | null>(() => cache.get(key)?.cs ?? null);
   const range = useRef<PollRange | null>(null);
@@ -37,7 +37,7 @@ export function MiniCandles({ slug, gran, near, height: H = 44, price = null }: 
         const r = await api<{ candles: C[] }>(`/instruments/${slug}/live?granularity=${gran}&tile=1`);
         // `at` is the request start: a slower response from an older request (an unmounted effect or another card)
         // never overwrites candles from a request that started later.
-        if ((cache.get(key)?.at ?? -1) <= started) cache.set(key, { at: started, cs: r.candles.slice(-BARS) });
+        if ((cache.get(key)?.at ?? -1) <= started) cache.set(key, { at: started, cs: r.candles.slice(-KEPT) });
         if (!dead) { setCs(cache.get(key)!.cs); setOff(null); }
       } catch (e) {
         if (dead) return;
@@ -58,7 +58,7 @@ export function MiniCandles({ slug, gran, near, height: H = 44, price = null }: 
   // only a fund or a stock misses a resolution of the Desk
   if (missing === key) return <div className="small muted" style={{ minHeight: H }}>This instrument has no {gran} candles. M1 to M30 work.</div>;
   if (off) return <div className="small muted" style={{ minHeight: H }}>{off}.</div>;
-  const cs = raw && withPrice(raw, price, gran, range);
+  const cs = raw && withPrice(raw.slice(-bars), price, gran, range);
   if (!cs) return <div className="mini-spin" style={{ height: H }} role="status" aria-label={`Loading ${gran} candles`}><span /></div>;
   if (cs.length === 0) return <div className="small muted" style={{ height: H }}>{gran} candles could not be loaded</div>;
   const lo = Math.min(...cs.map((c) => c.low)), hi = Math.max(...cs.map((c) => c.high));

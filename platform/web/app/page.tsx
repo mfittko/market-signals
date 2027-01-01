@@ -251,13 +251,14 @@ export default function Desk() {
     : <div className="inst-grid" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(${SIZES[size].min}px, 100%), 1fr))` }}>{list.map(tile)}</div>);
   const matches = favRows.length + shown.length;
 
+  const candles = (note?: string) => <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select>{note && <span className="bars-note"> {note}</span>}</label>;
   // they stand above the tiles or, on a phone, below them; globals.css hides the other copy
   const controls = <>
     <span className="small muted">Tiles</span>
     <div className="seg" role="group" aria-label="Tile size">
       {VIEWS.map((s) => <button key={s} aria-pressed={size === s} onClick={() => pickSize(s)}>{s}</button>)}
     </div>
-    {size !== LIST && <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>}
+    {size !== LIST && candles()}
   </>;
   // one message for one cause: a lost connection explains a failed /desk read, and that explains the other failed reads
   const status = systemStatus(lost, health, rows, now, agentsOk === false || paperOk === false);
@@ -284,7 +285,7 @@ export default function Desk() {
   if (split) {
     const reads: [string, boolean | undefined][] = [['instruments', error === undefined ? error : !error], ['system status', health === null ? false : health && true],
       ['positions', paperOk], ['positions', agentsOk], ['bots', botsOk]];
-    return <DeskSplit {...{ rows, favs, bots, isActive, pausedGran, faults: knownFaults, agentPositions, paperPositions, now, lost, reads, href, star, warnings, finder, foundLine, loading, errors, swingLines, noRows, modeChip, realized, readAt }}
+    return <DeskSplit {...{ rows, favs, bots, isActive, pausedGran, faults: knownFaults, agentPositions, paperPositions, now, lost, reads, load, save, gran, candles, href, star, warnings, finder, foundLine, loading, errors, swingLines, noRows, modeChip, realized, readAt }}
       healthy={!!status?.ok} statusText={(lost || !error) && statusText} equity={book?.portfolio.equity} typed={text} query={query} search={(q) => { setText(q); setQuery(q.trim().toLowerCase()); }} />;
   }
 
