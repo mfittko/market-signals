@@ -104,7 +104,8 @@ type Server struct {
 	alpacaLatest  alpaca.Latest // what RunAlpaca saw last
 	// tails holds the live route's forming bars; one cache per server, shared by every viewer.
 	tails tailCache
-	// windows holds the live route's whole windows of pairs without fresh stored bars, for the market pages and the tiles.
+	// windows holds the live route's whole windows of pairs without fresh stored bars, for the market pages and the tiles,
+	// and the M1 windows for the unfinished bars of a new source.
 	windows tailCache
 	// streamsDone closes once at shutdown and ends every open event stream and the voice session; other requests keep their context.
 	streamsDone chan struct{}
@@ -266,6 +267,7 @@ func (s *Server) routes() {
 	}
 	m.HandleFunc("GET /api/v1/agents", s.listAgents)
 	m.HandleFunc("GET /api/v1/desk", s.desk)
+	m.HandleFunc("GET /api/v1/search", s.searchInstruments)
 	m.HandleFunc("GET /api/v1/swing-trades", s.swingTrades)
 	m.HandleFunc("GET /api/v1/instruments/{slug}", s.instrument)
 	m.HandleFunc("GET /api/v1/instruments/{slug}/live", s.live)
