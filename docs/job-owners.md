@@ -24,7 +24,7 @@ To prevent this, run this command on the store file before the api and the worke
 ```sh
 sqlite3 <store file> "UPDATE settings SET value = 'false' WHERE key IN ('PUSHOVER_ENABLED', 'botModelCalls');
   DELETE FROM settings WHERE key IN ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'TYPESAFE_API_KEY', 'sttOpenaiKey',
-    'INWORLD_API_KEY', 'PUSHOVER_TOKEN', 'PUSHOVER_USER', 'filterModel',
+    'INWORLD_API_KEY', 'NEWSAPI_AI_KEY', 'GNEWS_KEY', 'PUSHOVER_TOKEN', 'PUSHOVER_USER', 'filterModel',
     'ALPACA_PAPER_KEY_ID', 'ALPACA_PAPER_SECRET', 'ALPACA_PAPER_ACCOUNT');
   INSERT INTO settings (key, value, revision) SELECT 'provider', '\"none\"', max(revision) FROM settings_revisions WHERE true
     ON CONFLICT (key) DO UPDATE SET value = excluded.value"
@@ -35,6 +35,7 @@ and the console chat, also when they used `claude-code`, which needs no key. The
 because the filter with its own model runs with the provider `none` too. The provider `none` also stops the suggested
 questions. The other callers also run with the provider `none`. They stop because their keys are deleted. `PUSHOVER_ENABLED` is read
 only when a message is queued, so a message that was already queued stops only because the Pushover keys are deleted.
+The command deletes the keys of NewsAPI.ai and GNews too, because both copies would otherwise share one news budget.
 The command also disconnects the copy from the [Alpaca test account](../platform/README.md#alpaca-test-account), which
 otherwise both copies would use. An order of one copy would then stop the other one, as
 [Watch of the Alpaca account](../platform/README.md#watch-of-the-alpaca-account) describes.
@@ -44,6 +45,8 @@ model, that model, and switch Pushover and the paid decisions on. The command do
 computer and run only while a worker runs. The enabled bots still settle their open positions.
 
 A new store has no Pushover keys, no model provider and no `botModelCalls`, so it sends nothing and pays for nothing.
+
+To move the live copy to a cluster, follow [Move the live copy to a cluster](../platform/deploy/move.md).
 
 ## Old job owner flags
 

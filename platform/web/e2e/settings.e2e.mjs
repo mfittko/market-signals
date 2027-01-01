@@ -706,7 +706,7 @@ for (const width of [1280, 390]) {
 
 for (const width of [1440, 390]) {
   await scenario('the address opens the notifications card, and Pushover without keys can only be switched off', width, async ({ stack, open, context }) => {
-    // the rows of the markets arrive late and move the card down
+    // the rows of the markets arrive late, and the card moves up or down with them
     const late = Promise.withResolvers();
     await context.route('**/api/v1/desk', async (route) => { await late.promise; await route.fallback(); });
     const page = await open('/settings#notifications');
@@ -717,7 +717,7 @@ for (const width of [1440, 390]) {
     late.resolve();
     await page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).waitFor();
     const [top, nav, after] = await place();
-    if (width === 390) assert.ok(after - before > 30, `the late rows move the card by ${after - before} px, too little to check its place`);
+    if (width === 390) assert.ok(Math.abs(after - before) > 30, `the late rows move the card by ${after - before} px, too little to check its place`);
     assert.ok(top >= nav && top < (width === 390 ? 56 : 100), `the card starts at ${top}, with the menu end at ${nav}`); // the page keeps 52 px free for the menu on a phone and 96 px from 560 px
 
     const sent = patchesOf(page);
@@ -4841,6 +4841,128 @@ await scenario('with blocked storage the console shows Standard in the colours o
   assert.deepEqual(await look(page), looks.light);
   assert.deepEqual(errors, []);
 });
+
+for (const [width, height] of [[390, 844], [1440, 900]]) {
+  const size = { viewport: { width, height } };
+  await scenario('a health answer that is not JSON shows a paused bot as unknown and never as on', width, async ({ stack, open, context }) => {
+    stack.pause('SMOKE/TEST', 'M5');
+    await context.clock.install();
+    const views = [['/', (page) => tile(page, 'Smoke test')], ['/instruments/smoke-test?granularity=M5', chartBot]];
+    const unknown = async (page, bot) => {
+      await shows(bot(page), 'Bot state unknown · M5');
+      await lacks(page.locator('main'), /Bot (on|paused)/);
+      await fits(page);
+    };
+    const opened = [];
+    for (const [path, bot] of views) { const page = await open(path); await shows(bot(page), 'Bot paused · M5'); opened.push([page, bot]); }
+    const notJson = (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<html></html>' });
+    await context.route('**/api/v1/health', notJson);
+    for (const [page, bot] of opened) {
+      await page.clock.fastForward(60_000);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); // the page of the instrument reads again
+      await unknown(page, bot);
+    }
+    for (const [path, bot] of views) await unknown(await open(path), bot);
+
+    const runs = await open('/runs');
+    const alert = runs.locator('main [role=alert]').filter({ hasText: 'Cannot reach the control plane: the answer holds no state' });
+    await alert.waitFor();
+    const problems = runs.getByRole('checkbox', { name: 'Only failed or rejected', exact: true });
+    await problems.click();
+    await ticked(problems, true);
+    await fits(runs);
+    await context.unroute('**/api/v1/health', notJson);
+    await runs.clock.fastForward(10_000);
+    await alert.waitFor({ state: 'detached' });
+  }, { ...PAUSE_SETTINGS, bot: { bots: { 'SMOKE/TEST|M5': { enabled: true } } } }, size);
+
+  await scenario('the alert table shows all its rows at once, and no row moves afterwards', width, async ({ stack, open, context }) => {
+    const held = Promise.withResolvers();
+    await context.route('**/api/v1/desk', async (route) => { await held.promise; await route.fallback(); });
+    const page = await open('/settings#alerts');
+    const card = watchersOf(page);
+    await shows(card, 'Loading…');
+    assert.equal(await card.getByRole('checkbox').count(), 0, 'a row shows before the answer');
+    const [top, scrolled] = await cardNamed(page, 'Alerts and notifications').evaluate((el) => [el.getBoundingClientRect().top, scrollY]);
+    assert.ok(scrolled === 0 && top >= height, `the next card starts at ${top} in a window of ${height} px`);
+    await card.evaluate((el) => {
+      const rows = () => [...el.querySelectorAll('td:first-child')].map((cell) => cell.textContent).join();
+      window.orders = [];
+      new MutationObserver(() => { if (rows() !== (window.orders.at(-1) ?? '')) window.orders.push(rows()); }).observe(el, { childList: true, subtree: true, characterData: true });
+    });
+    held.resolve();
+    await ready(pairBox(page, 'BTC/USD M5'));
+    const all = (await stack.call('GET', '/desk')).instruments.map((i) => i.symbol).sort().join();
+    const orders = () => page.evaluate(() => window.orders);
+    assert.deepEqual(await orders(), [all], 'the rows do not appear at once in their order');
+    await pairBox(page, 'BTC/USD M5').click();
+    await says(card, 'status', 'Saved. Signal alerts for BTC/USD M5 are on.');
+    assert.deepEqual(await orders(), [all], 'a row moved after a tick');
+    await fits(page);
+  }, GO_SETTINGS, size);
+
+  await scenario('without the list of instruments the alert table shows the watched ones with working boxes', width, async ({ open, context }) => {
+    let answer = (route) => route.fallback();
+    await context.route('**/api/v1/desk', (route) => answer(route));
+    const page = await open('/settings#theme');
+    for (const [gran, next] of [['M1', (route) => route.fulfill({ status: 500, json: { error: 'store down' } })], ['M15', () => {}], ['H1', (route) => route.fulfill({ status: 200, body: 'not JSON' })]]) {
+      answer = next;
+      await page.goto('about:blank');
+      await page.goto(`${BASE}/settings#alerts`);
+      const card = watchersOf(page), alert = card.getByRole('alert').filter({ hasText: 'The instruments could not be read. Reload the page to try again.' });
+      await alert.waitFor();
+      assert.deepEqual(await card.locator('td:first-child').allTextContents(), ['WTICO/USD', 'XAU/USD']);
+      const [message, table] = [await alert.boundingBox(), await card.getByRole('table').boundingBox()];
+      assert.ok(message.y + message.height <= table.y, 'the message stands below the table');
+      await pairBox(page, `WTICO/USD ${gran}`).click();
+      await says(card, 'status', `Saved. Signal alerts for WTICO/USD ${gran} are on.`);
+      await ticked(pairBox(page, `WTICO/USD ${gran}`), true);
+      await fits(page);
+    }
+  }, GO_SETTINGS, size);
+
+  await scenario('at night a fund has stopped prices only when a fault names it, in both layouts of the Desk', width, async ({ open, context }) => {
+    await context.clock.install({ time: '2026-12-30T01:00:00Z' });
+    const [spy, qqq] = [FUNDS[2], FUNDS[1]].map((fund) => ({ ...fund, slug: fund.symbol.toLowerCase().replace('/', '-') }));
+    const rows = [['XAU/USD', 'Gold'], ['XAG/USD', 'Silver'], ['BCO/USD', 'Brent'], ['WTICO/USD', 'WTI oil']].map(([symbol, name]) => ({ symbol, name, market: 'commodities', slug: symbol.toLowerCase().replace('/', '-') }));
+    rows.push(spy, qqq);
+    await prepareCandles(context, '*', { open: false });
+    await prepareDesk(context, rows);
+    let named;
+    await context.route('**/api/v1/health', (route) => route.fulfill({ json: { ok: true, mode: 'shadow', halted: false, bots: [],
+      degraded: [{ name: 'feed_unreachable', detail: `the candle keeper could not fetch or store ${named.map((symbol) => `${symbol}|M5`).join(', ')}` }] } }));
+    await context.addInitScript(() => localStorage.setItem('ms-desk-active', 'off'));
+    const page = await open('/');
+    for (const look of ['standard', 'split']) {
+      await page.evaluate((v) => localStorage.setItem('ms-desk', v), look);
+      // more than three stopped instruments share one line on the Desk "Split"
+      for (const [stale, faulty, want] of [
+        [['XAU/USD', 'XAG/USD', spy.symbol, qqq.symbol], ['XAU/USD'], ['Gold', 'Silver']],
+        [['XAU/USD', 'XAG/USD', spy.symbol, qqq.symbol], ['XAU/USD', spy.symbol], ['Gold', 'Silver', look === 'split' ? 'SPY' : spy.name]],
+        [rows.map((r) => r.symbol), ['XAU/USD'], 4],
+        [rows.map((r) => r.symbol), ['XAU/USD', spy.symbol], 5],
+      ]) {
+        for (const row of rows) row.stale = stale.includes(row.symbol);
+        named = faulty;
+        await page.reload();
+        await page.locator('.system .msg').waitFor();
+        const when = `${look}, ${stale.length} stale, a fault for ${faulty}`;
+        if (look === 'standard') {
+          await page.locator('.tile').nth(rows.length - 1).waitFor();
+          const names = await page.locator('.tile').filter({ has: page.getByText('Price data stopped', { exact: true }) }).getByRole('heading').allTextContents();
+          assert.deepEqual(Array.isArray(want) ? names : names.length, want, when);
+          continue;
+        }
+        const needs = page.getByRole('region', { name: 'Needs you', exact: true }).getByRole('listitem');
+        await needs.first().waitFor();
+        const texts = await needs.allInnerTexts();
+        if (!Array.isArray(want)) { assert.deepEqual(texts, [`Price data stopped for ${want} instruments`], when); continue; }
+        assert.deepEqual(texts.map((text) => want.find((name) => text.includes(name) && text.includes('Price data stopped')) ?? text), want, when);
+      }
+      await fits(page);
+    }
+  }, GO_SETTINGS, size);
+}
 
 await browser.close();
 if (failed) { console.error(`${failed} scenario(s) failed`); process.exitCode = 1; }

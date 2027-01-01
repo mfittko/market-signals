@@ -2,15 +2,14 @@
 import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useAddressed, useWatchers } from '@/lib/alerts';
-import { api, botGrans, keptGran, noSignals, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
+import { api, botGrans, keptGran, noSignals, readHealth, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
 import { decisionsLink, pairOf, pausesOf, rowId } from '@/lib/bots';
 import { operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { InstrumentSearch, type Found } from '@/components/InstrumentSearch';
-import { SaveNote } from '@/components/MoreSettings';
+import { READ_LIMIT_MS, SaveNote } from '@/components/MoreSettings';
 
 type StrategySummary = { name: string; activeVersion: number | null; archived: boolean };
-const READ_LIMIT_MS = 4000; // as the health read of the Desk, so a hanging api cannot hide the switches
 
 // Each patch carries the whole stored bot block, because the api replaces it, and changes one field of one bot.
 export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loading: boolean; reload: () => Promise<boolean>; epoch: number }) {
@@ -37,9 +36,8 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
   const readAgain = useCallback(async () => {
     const n = ++reads.current;
     try {
-      const now = await api<Health>('/health', { signal: AbortSignal.timeout(READ_LIMIT_MS) });
+      const now = await readHealth({ signal: AbortSignal.timeout(READ_LIMIT_MS) });
       if (n !== reads.current) return;
-      if (typeof now.ok !== 'boolean') throw new Error('the answer holds no state'); // api() gives {} for a body that is not JSON
       setHealth(now);
       setPauses((old) => new Map([...[...(old?.keys() ?? [])].map((pair) => [pair, null] as const), ...pausesOf(now)]));
       setUnread('');
