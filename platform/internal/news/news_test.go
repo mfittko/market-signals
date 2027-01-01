@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -367,6 +368,7 @@ func TestFetchReadsBodiesAsNodeText(t *testing.T) {
 	for _, it := range fetchAll(s, Query{Query: "oil"}, time.Second, nil) {
 		got = append(got, it.Title)
 	}
+	slices.Sort(got) // the order of undated items depends on whether GDELT answers first
 	if want := []string{"After a BOM", "Bad " + string(utf8.RuneError) + " bytes"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("titles %q, want %q", got, want)
 	}
