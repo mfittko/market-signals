@@ -49,7 +49,7 @@ url="https://<address of the cluster copy>"
 repo="<main checkout>"
 backups="<backupDir of data/settings.json>"
 work="<new folder outside the checkout, for the copies of this page>"
-safe="<protected folder for the weekly copy, outside the work folder>"
+safe="<protected folder for the weekly copy of the live data, outside the work folder>"
 files="ms.db notes.md pb1.jsonl"
 cd "$repo" && commit="$(git rev-parse HEAD)" && echo "$commit"
 ```
@@ -288,7 +288,34 @@ Expected: one message about the recovery. When a message is missing, correct the
 
 ### Rehearsal 16: Bring a backup to the Mac
 
-Run the commands of [Copy a backup to another place](#copy-a-backup-to-another-place). Expected: `equal`.
+This copy goes into the work folder. Never put it into `$safe`, because [The cluster is lost](#the-cluster-is-lost) restores
+the newest folder there. Find the newest backup:
+
+```sh
+name="$(kubectl -n "$space" exec deployment/market-signals -c backup -- sh -c 'cd /backup && ls -td 2*/.ms-backup | head -1')" &&
+  name="${name%/.ms-backup}" && dir="$work/rehearsal/cluster/$name" && echo "$dir"
+```
+
+Expected: a folder below `rehearsal/cluster`, from today or yesterday. Otherwise read the log of the container `backup`.
+
+Copy it:
+
+```sh
+(umask 077 && mkdir -p "$work/rehearsal/cluster" && kubectl -n "$space" exec deployment/market-signals -c backup -- \
+  tar cf - -C /backup "${name:?}" | tar xf - -C "$work/rehearsal/cluster") && ls -A "$dir"
+```
+
+Expected: `.ms-backup`, `ms.db` and the files that the copy has. Otherwise run the command again.
+
+Compare it:
+
+```sh
+sums="$(cd "$dir" && shasum -a 256 *)" && diff <(echo "$sums") \
+  <(kubectl -n "$space" exec deployment/market-signals -c backup -- sh -c 'cd "/backup/$0" && sha256sum *' "$name") &&
+  echo "$sums" && echo equal
+```
+
+Expected: the last word is `equal`. Otherwise copy it again.
 
 Check the database:
 
@@ -732,6 +759,17 @@ grep '^MS_PULLBACK_' platform/.dev/env
 
 Expected: the new path and the same start as in the cluster. Otherwise correct the file.
 
+Only when the database was damaged or the cluster is lost, create a recovery code now. The restored backup can be older than
+the last setup of the authenticator. Its old codes then work again, and the codes of the present authenticator do not. Skip
+this when the Mac asks for no login:
+
+```sh
+(cd platform && go run ./cmd/api -db .dev/ms.db -recovery-code "<login name of the Mac>")
+```
+
+Expected: one line with 16 characters and one line with the login name of the Mac. Write the code down and take no screenshot.
+With another name, correct it and repeat the command. Without this code, do not start the Mac.
+
 ### Way back 6: Start the Mac (live data)
 
 Check before the start: no pod of the copy.
@@ -757,15 +795,18 @@ MS_ALLOW_LIVE_SWITCH=1 platform/scripts/switch-launchd.sh up
 Type `y`. Expected: six lines with `loaded:` at the end and no error. `up` itself compares the commit of health. Otherwise
 follow the message and run the command again.
 
-When the Mac asks for a login with another name than the cluster, create a code for that name:
+When you created a recovery code in Way back 5, log in with it and
+[set up the authenticator](../README.md#set-up-the-authenticator). Then go on with Way back 7.
+
+Otherwise the Mac has the backup that Way back 3 made. With the same login name, the authenticator of the cluster copy works
+on the Mac too. When the Mac asks for a login with another name than the cluster, create a code for that name:
 
 ```sh
 (cd platform && go run ./cmd/api -db .dev/ms.db -recovery-code "<login name of the Mac>")
 ```
 
 Expected: one line with 16 characters and one line with the login name of the Mac. With another name, correct it and repeat
-the command. Then [set up the authenticator](../README.md#set-up-the-authenticator). With the same name, the authenticator of
-the cluster copy works on the Mac too.
+the command. Then [set up the authenticator](../README.md#set-up-the-authenticator).
 
 ### Way back 7: Set the address of the links back
 
@@ -815,8 +856,18 @@ enough, because the copy can still trade and send alerts. Without this answer, d
 dir="$(ls -d "$safe"/2*/.ms-backup | tail -1)" && dir="${dir%/.ms-backup}" && echo "$dir"
 ```
 
-Expected: the newest weekly copy. Then run `commit="<full commit of the cluster copy>"` with the version that you
-installed last, from Move 1 or from a later update. Do Way back 4 to 7. Skip the look at the pods in Way back 6, because the provider gave the answer.
+Expected: the newest weekly copy.
+
+Only when no copy in `$safe` ended with `equal`, for example because Move 14 did not succeed, use the folder of Move 6:
+
+```sh
+dir="$(ls -d "$work"/last/2*/.ms-backup | tail -1)" && dir="${dir%/.ms-backup}" && echo "$dir"
+```
+
+Expected: the folder of Move 6. Otherwise do not go on.
+
+Then run `commit="<full commit of the cluster copy>"` with the version that you installed last, from Move 1 or from a later
+update. Do Way back 4 to 7. Skip the look at the pods in Way back 6, because the provider gave the answer.
 
 When the machine comes back, do Way back 2 first, create the file pod as in Way back 3, and then do Way back 8 and 9.
 
