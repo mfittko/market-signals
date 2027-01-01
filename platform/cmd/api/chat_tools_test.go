@@ -50,6 +50,22 @@ func TestChatScriptDirectory(t *testing.T) {
 	}
 }
 
+func TestChatScriptGetsTheProxyOfTheAPI(t *testing.T) {
+	t.Chdir("../..")
+	fakeNode(t, `echo "$HTTPS_PROXY $NODE_USE_ENV_PROXY"`)
+	for _, c := range []struct{ upper, lower, want string }{
+		{"", "", " \n"},
+		{"", "http://lower.test:1", "http://lower.test:1 1\n"},
+		{"http://upper.test:1", "http://lower.test:1", "http://upper.test:1 1\n"},
+	} {
+		t.Setenv("HTTPS_PROXY", c.upper)
+		t.Setenv("https_proxy", c.lower)
+		if out, err := chatNews(t.Context(), 12, 6, "skills/fxempire-analysis/scripts/fxempire_articles.mjs"); err != nil || string(out) != c.want {
+			t.Errorf("HTTPS_PROXY %q and https_proxy %q: %q %v, want %q", c.upper, c.lower, out, err, c.want)
+		}
+	}
+}
+
 func TestChatTools(t *testing.T) {
 	t.Chdir("../..")
 	t.Setenv("OPENAI_API_KEY", "private")

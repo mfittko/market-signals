@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -141,7 +142,7 @@ func chatNews(ctx context.Context, hours, maxItems int, args ...string) ([]byte,
 	cmd := exec.CommandContext(ctx, "node", args...)
 	cmd.Dir = root
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
-	if proxy := os.Getenv("HTTPS_PROXY"); proxy != "" { // as the requests of the api; the browser checks cut both off with it
+	if proxy := cmp.Or(os.Getenv("HTTPS_PROXY"), os.Getenv("https_proxy")); proxy != "" { // as the requests of the api; the browser checks cut both off with it
 		cmd.Env = append(cmd.Env, "HTTPS_PROXY="+proxy, "NODE_USE_ENV_PROXY=1")
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

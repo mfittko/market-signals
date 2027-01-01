@@ -1031,7 +1031,8 @@ The model can make tool calls in seven of the at most eight rounds of an answer 
   - `missing` names the source, `fxempire` or `truth-social`, when its last read failed or is late. `lastRead` is the start of
     the read that gave the items. After a restart, a question before the first good read gets no items and no `lastRead`.
   - An article has the title, the time, the link, the instrument and at most 300 characters of its text. The answer has only
-    whole articles, the newest first, within the 8,000 characters of a result. `hours` goes up to 72 and `maxItems` up to 20.
+    whole articles, the newest first, within the 8,000 characters of a result. `hours` goes up to 72.
+    `maxItems` counts the articles of the whole answer over all instruments. It goes up to 20 and is 6 by default.
   - `truthsocial_posts` goes back up to 336 hours. A result above 8,000 characters is cut at its end, as for each tool.
 - In the script `sentinel_news.mjs` of the skill, GDELT, NewsAPI.ai and GNews start with the other sources and have 3.5 seconds
   each. The other sources have 15 seconds. The sentinel briefing uses the same limits.
@@ -1912,7 +1913,8 @@ api ticks it one minute after the previous tick returned.
   - A read that ended less than 5 minutes ago counts as the latest. A read has at most 2 minutes. A failed read writes the log
     line `news source failed` and keeps the last good items. A read without any article or post counts as failed.
   - FXEmpire is read with `skills/fxempire-analysis/scripts/fxempire_articles.mjs`, so the api needs `node`. The script gets
-    only `PATH` and, when the api has it, `HTTPS_PROXY`. Node follows `HTTPS_PROXY` from version 22.21 on.
+    only `PATH` and, when the api has `HTTPS_PROXY` or else `https_proxy`, that proxy as `HTTPS_PROXY`. Node follows
+    `HTTPS_PROXY` from version 22.21 on.
   - The archive of Truth Social is asked with `If-None-Match`, so an unchanged archive is not loaded again.
 - `/api/v1/instruments/{slug}/news` and the news notice of the event stream read the dated rows from the store, in
   the item shape of the removed Node engine with a millisecond `time`. An empty store answers 200 with no items; a failed store read
