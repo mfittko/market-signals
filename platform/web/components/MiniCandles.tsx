@@ -14,7 +14,8 @@ const REFRESH = 30000;
 const cache = new Map<string, { at: number; cs: C[] }>();
 // The last refusal per slug|gran, so a card that mounts anew within 29 s shows it and asks nothing.
 const refused = new Map<string, { at: number; error: ApiError }>();
-const fresh = (at: number) => Date.now() - at < REFRESH - 1000;
+const FRESH = REFRESH - 1000;
+const fresh = (at: number) => Date.now() - at < FRESH;
 
 // The last `bars` candles of one instrument at one resolution, refreshed every 30 s while the card is near the screen and the tab is visible.
 // `price` is the card's latest tick; it moves the forming (last) candle between refreshes.
@@ -30,7 +31,7 @@ export function MiniCandles({ slug, gran, near, height: H = 44, bars = 48, price
   useEffect(() => {
     setCs(cache.get(key)?.cs ?? null); // also what arrived after the card left
     if (!near || missing === key) return;
-    let dead = false, soon: ReturnType<typeof setTimeout> | undefined;
+    let dead = false, soon: ReturnType<typeof setTimeout> | undefined, t: ReturnType<typeof setInterval> | undefined;
     const refuse = ({ code, message }: ApiError) => {
       if (code === 'no_timeframe') { setMissing(key); return; } // this ends the effect
       setOff(code === 'prices_off' ? message : null);
@@ -40,7 +41,12 @@ export function MiniCandles({ slug, gran, near, height: H = 44, bars = 48, price
       if (document.visibilityState !== 'visible') return;
       const hit = cache.get(key), no = refused.get(key);
       if (hit && fresh(hit.at)) { setCs(hit.cs); setOff(null); return; } // another request brought it moments ago
-      if (no && fresh(no.at)) { refuse(no.error); return; }
+      if (no && fresh(no.at)) { // the next read starts when the refusal is 29 s old
+        refuse(no.error);
+        clearTimeout(soon);
+        soon = setTimeout(start, no.at + FRESH - Date.now());
+        return;
+      }
       const started = Date.now();
       try {
         const r = await api<{ candles: C[] }>(`/instruments/${slug}/live?granularity=${gran}&tile=1`);
@@ -60,8 +66,9 @@ export function MiniCandles({ slug, gran, near, height: H = 44, bars = 48, price
     };
     // a hidden tab keeps the retry, so a returning tab does not wait for the interval
     const again = () => { if (document.visibilityState === 'visible') void pull(); else soon = setTimeout(again, LOADING_RETRY_MS); };
-    const t = setInterval(pull, REFRESH);
-    void pull();
+    // the interval counts from this read, so it never adds a second one within 29 s
+    const start = () => { clearInterval(t); t = setInterval(pull, REFRESH); void pull(); };
+    start();
     return () => { dead = true; clearInterval(t); clearTimeout(soon); };
   }, [key, slug, gran, near, missing]);
 

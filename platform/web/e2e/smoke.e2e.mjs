@@ -3947,12 +3947,16 @@ Object.assign(PAGE_CHECKS, {
     await page.clock.fastForward(20_000);
     await slimAndBack();
     expect(asked.live.length === before, `a change of the view asks for ${asked.live.slice(before)}`);
+    // the chart that started on a refusal of 20 seconds ago asks once when the refusal is 29 seconds old
     delete refusals['xag-usd'];
-    await page.clock.fastForward(30_000);
+    await page.clock.fastForward(10_000);
+    await splitRow(page, 'Silver').getByRole('img').waitFor({ timeout: SETTLE_CAP_MS });
+    await drained(page);
+    expect(asked.live.slice(before).join() === 'xag-usd', `10 seconds after the change of the view ${asked.live.slice(before)} ask`);
+    await page.clock.fastForward(20_000);
     await drained(page);
     const again = asked.live.slice(before);
-    expect(again.length > 5 && new Set(again).size === again.length && again.includes('xag-usd'), `after 30 seconds ${again} ask`);
-    await splitRow(page, 'Silver').getByRole('img').waitFor({ timeout: SETTLE_CAP_MS });
+    expect(again.length > 5 && new Set(again).size === again.length, `30 seconds after the change of the view ${again} ask`);
 
     await searchBox(page).fill('gold');
     await searchBox(page).press('Enter');
