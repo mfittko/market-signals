@@ -4836,6 +4836,38 @@ Object.assign(PAGE_CHECKS, {
       await page.unrouteAll();
     }
   },
+  'after the way back to the Desk "Split", a turn of the wheel while a read is open keeps its own place when the answer arrives': async (page) => {
+    await openSplit(page, splitState());
+    await seesText(page, CALM);
+    await page.evaluate(() => scrollTo(0, 1200));
+    await still(page);
+    const before = await placesOf(page);
+    await page.locator('.split-row > a').nth(before.names.indexOf(before.first.name) + 2).click();
+    await page.waitForURL(/\/instruments\//, { timeout: SETTLE_CAP_MS });
+    await page.locator('.split-desk').waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+    const held = await holdFirst(page, /\/api\/v1\/portfolio(?:\?|$)/);
+    await page.goBack();
+    const route = await held();
+    await splitRow(page, before.first.name).waitFor({ timeout: SETTLE_CAP_MS });
+    await still(page, 500); // the browser can also scroll after a step back
+    const back = movesOf([before.first], await placesOf(page));
+    expect(!back.length, `the way back does not lead to the old place: ${back}`);
+    await seesText(page, CHECKING);
+    const from = await page.evaluate(() => scrollY);
+    await page.mouse.move(800, 500);
+    await page.mouse.wheel(0, 600);
+    await page.waitForFunction((y) => scrollY > y + 100, from, { timeout: SETTLE_CAP_MS });
+    await still(page, 500);
+    await priced(page);
+    const { first } = await placesOf(page);
+    expect(first.name !== before.first.name, `after the wheel the first visible instrument is still ${first.name}`);
+    await seesText(page, CHECKING);
+    await route.fallback();
+    await seesText(page, CALM);
+    await still(page);
+    const moves = movesOf([first], await placesOf(page));
+    expect(!moves.length, `after the late answer this moves: ${moves}`);
+  },
   'the head of the Desk "Split" has room for "Update the order" beside the counter in each design, and the button moves no view control': async (page) => {
     const { waits, arrives, button } = await openCalm(page, { favs: ['XAU/USD'] });
     for (const n of [0, 1, 2, 3]) await arrives(`ALP/S${20 + n}`);
