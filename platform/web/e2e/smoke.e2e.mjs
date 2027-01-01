@@ -1729,7 +1729,7 @@ Object.assign(PAGE_CHECKS, {
       const held = await holdFirst(page, /\/instruments\/smoke-test\/live\?granularity=M1$/);
       await page.getByRole('link', { name: 'Bot on · M5', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
-      const before = await place();
+      let before = await place();
       expect(before[0] > 0, 'the page does not scroll');
       const stays = async (when) => { const now = await place(); expect(now.every((at, i) => Math.abs(at - before[i]) <= 1), `${when}, the scroll position and the top of the next card are ${now}, before the click ${before}`); };
       await choose('M1');
@@ -1740,12 +1740,25 @@ Object.assign(PAGE_CHECKS, {
       await drawn();
       expect(await page.getByText('Live data unavailable: no live data. Showing imported history.', { exact: true }).count() === Number(fails), 'the message below the chart');
       await stays('after the new chart');
-      // a failed read goes back to the shown timeframe
+      // a failed read goes back to the shown timeframe, whose candles are live again
+      await page.route(/\/instruments\/smoke-test\/live\?granularity=M1$/, (route) => route.fulfill({ json: { ...live, fetchedAt: bar(79) } }));
       const read = await holdFirst(page, /\/instruments\/smoke-test\?granularity=M5$/);
       await choose('M5');
       await (await read()).fulfill({ status: 500, json: { error: READ_ERROR } });
       await oldData(page).waitFor({ timeout: SETTLE_CAP_MS });
       await drawn();
+      // one more click while the error line still shows, and the page answers before the live candles
+      const late = await holdFirst(page, /\/instruments\/smoke-test\/live\?granularity=M5$/);
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      before = await place();
+      before[0] -= await oldData(page).evaluate((line) => line.nextElementSibling.getBoundingClientRect().top - line.getBoundingClientRect().top); // the line above the chart leaves with the answer
+      await choose('M5');
+      await page.getByRole('heading', { name: 'Chart · M5', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      await page.locator('.chart-wait').waitFor({ timeout: SETTLE_CAP_MS });
+      await stays('while the live candles load after an error');
+      await (await late()).fallback();
+      await drawn();
+      await stays('after the new chart that follows an error');
       for (const size of [...Object.values(VIEWPORTS).filter((v) => v !== viewport), viewport]) {
         await page.setViewportSize(size);
         await page.waitForFunction((height) => {

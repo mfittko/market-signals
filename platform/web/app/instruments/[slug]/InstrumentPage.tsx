@@ -168,15 +168,18 @@ function InstrumentView() {
   const aside = useRef<HTMLSpanElement>(null);
   const chartCard = () => aside.current?.closest('section');
   useEffect(() => {
-    if (connecting) return;
+    if (connecting || gran !== d?.granularity) return; // the page of the chosen timeframe still loads
     // in the next frame the new chart has its final height
     const frame = requestAnimationFrame(() => chartCard()?.style.removeProperty('min-height'));
     return () => cancelAnimationFrame(frame);
-  }, [connecting, liveData, liveErr]);
+  }, [connecting, liveData, liveErr, gran, d?.granularity]);
 
   // Live candles every 15s while the tab is visible. On failure the chart keeps its last data
   // (the last live candles, or the imported history when no live poll has succeeded yet).
   useEffect(() => {
+    // Set on the element, before the old chart leaves: a height from the same render comes too late, and the browser scrolls up.
+    const card = chartCard();
+    if (card && (liveData || liveErr)) card.style.minHeight = `${card.getBoundingClientRect().height}px`;
     if (!gran) return;
     let dead = false, soon: ReturnType<typeof setTimeout> | undefined;
     const pull = async () => {
@@ -190,9 +193,6 @@ function InstrumentView() {
         setLiveErr(e instanceof Error ? e.message : String(e));
       }
     };
-    // Set on the element, before the old chart leaves: a height from the same render comes too late, and the browser scrolls up.
-    const card = chartCard();
-    if (card && (liveData || liveErr)) card.style.minHeight = `${card.getBoundingClientRect().height}px`;
     setLive(null); setLiveErr(null); // a new timeframe starts at "connecting", never at the old one's failure
     void pull();
     // Marks, halts and ownership changes can occur without a run or signal event.
