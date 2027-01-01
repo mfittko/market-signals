@@ -62,6 +62,20 @@ func TestCalendar(t *testing.T) {
 	}
 }
 
+func TestSessionOpenNeedsTheWholeBarInsideASession(t *testing.T) {
+	for at, want := range map[string]bool{
+		"2026-12-15 14:25:00": false, "2026-12-15 14:30:00": true, "2026-12-15 20:55:00": true, "2026-12-15 20:57:00": false, "2026-12-15 21:00:00": false,
+		"2026-11-27 17:55:00": true, "2026-11-27 18:00:00": false, // a short day
+		"2026-12-25 15:00:00": false, "2026-12-20 15:00:00": false,
+	} {
+		start := utc(t, at)
+		open, ok := SessionOpen(5*time.Minute, start)
+		if ok != want || ok && !open.Equal(start.Truncate(24*time.Hour).Add(14*time.Hour+30*time.Minute)) {
+			t.Errorf("%s: %s, %v, want %v", at, open.UTC(), ok, want)
+		}
+	}
+}
+
 func TestEachSpecialDayIsAWeekday(t *testing.T) {
 	years := map[int]int{}
 	for date, hour := range specialDays {
