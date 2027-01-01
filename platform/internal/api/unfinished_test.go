@@ -251,7 +251,7 @@ func TestAPageWithoutMinutesAsksForThemAtMostOncePerMinute(t *testing.T) {
 	}
 }
 
-// The stored bars of a watched pair come first, and the page stores none.
+// The bars that the keeper stored for a watched pair come first, and the page stores none.
 func TestTheStoredBarsOfAFundEndWithTheUnfinishedBar(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		st := queue.NewDB(testutil.DB(t))
@@ -260,12 +260,9 @@ func TestTheStoredBarsOfAFundEndWithTheUnfinishedBar(t *testing.T) {
 		sleepUntil(15, 32, 21)
 		source := (&tape{}).set("15:32:10", 170)
 		feeds := marketdata.NewFeeds(st.DB, source)
-		bars, err := feeds.Bars(t.Context(), time.Now(), spy.Symbol, "M5", liveWindow, time.Time{})
-		if err != nil {
+		keeper := &marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Feeds: feeds, Log: slog.New(slog.DiscardHandler)}
+		if err := keeper.Tick(t.Context()); err != nil {
 			t.Fatal(err)
-		}
-		if n, err := marketdata.Upsert(t.Context(), st.DB, spy.Symbol, "M5", bars); err != nil || n != liveWindow {
-			t.Fatal(n, err)
 		}
 		h := New(Config{Feeds: feeds}, st, slog.New(slog.DiscardHandler)).Handler()
 		get := func(path string) (int, string) {
@@ -279,8 +276,8 @@ func TestTheStoredBarsOfAFundEndWithTheUnfinishedBar(t *testing.T) {
 		source.expect(t, get, "M5", "15:25 | 15:30 160 170 158 170 2")
 		source.expect(t, get, "M5&tile=1", "15:25")
 		var stored int
-		if err := st.DB.QueryRow(`SELECT count(*) FROM candles`).Scan(&stored); err != nil || stored != liveWindow {
-			t.Errorf("%d stored bars, %v, want %d", stored, err, liveWindow)
+		if err := st.DB.QueryRow(`SELECT count(*) FROM candles`).Scan(&stored); err != nil || stored != 1500 { // the first load of the keeper
+			t.Errorf("%d stored bars, %v, want 1500", stored, err)
 		}
 	})
 }

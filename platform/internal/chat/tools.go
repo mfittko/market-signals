@@ -32,9 +32,9 @@ type ToolGateway struct {
 	DB         *sql.DB
 	View       Thread
 	Prediction *prediction.Service
-	Articles   func(ctx context.Context, hours, maxItems int) (string, error)
+	Articles   func(ctx context.Context, hours, maxItems int) (string, error)          // the JSON of ChooseArticles
 	Sentinel   func(ctx context.Context, instrument string, hours int) ([]byte, error) // a news.Feed with all items of the period
-	Archive    func(ctx context.Context) ([]byte, error)
+	Archive    func(ctx context.Context) ([]byte, error)                               // a news.Kept with the posts of ReadPosts
 	Rates      func(ctx context.Context, requestURL string) ([]byte, error)
 	Progress   func(name, state string) error
 	Pages      []Page // the system text, the closed list of open_page, its check and its recovery come from here
@@ -106,15 +106,16 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 		return tools.Def{Name: name, Description: description, InputSchema: schema}
 	}
 	text := map[string]string{"type": "string"}
+	const kept = " missing names the source when its last read failed or is late. The items are then from the earlier read at lastRead. Without lastRead, no read was good yet."
 	defs := []tools.Def{
-		def("fxempire_articles", "Recent FXEmpire news for tracked instruments.",
-			map[string]any{"hours": limit(72, 12), "maxItems": limit(20, 6)}),
+		def("fxempire_articles", "Recent FXEmpire news for tracked instruments."+kept,
+			map[string]any{"hours": limit(72, 12), "maxItems": limit(20, 20)}),
 		def("sentinel_news", "The latest news of free sources and the stored news of the last hours, with escalation flags. Defaults to the instrument of the current chart. Without a chart, name one. "+
 			"missing names each source without a new answer. The answer does not wait for GDELT, so GDELT is in missing only when its last finished read failed. "+
 			"leftOut counts the other news of the period.",
 			map[string]any{"instrument": text, "hours": limit(336, 12), "maxItems": limit(30, 15),
 				"about": map[string]string{"type": "string", "description": "At most 10 words of the question, as Hormuz tanker. News with these words come before other older news."}}),
-		def("truthsocial_posts", "Recent Trump Truth Social posts.", map[string]any{"hours": limit(336, 24)}),
+		def("truthsocial_posts", "Recent Trump Truth Social posts."+kept, map[string]any{"hours": limit(336, 24)}),
 		def("live_rates", "FXEmpire rates for comma-separated instrument slugs in one market.",
 			map[string]any{"market": map[string]any{"type": "string", "enum": rateMarkets()}, "slugs": text}, "market", "slugs"),
 		def(priceDistance, "The distance from one price to another: to minus from, and the same in percent of from. Use it for each distance between two prices, and calculate none yourself.",
@@ -292,11 +293,11 @@ func (g *ToolGateway) call(turn context.Context, name string, args json.RawMessa
 		result, err = saveDraft(ctx, g.DB, g.View, name, canonical)
 	} else {
 		result, err = g.read(ctx, name, a)
-		// execChatTool slices at 8000 UTF-16 units before the trust boundary.
+		// execChatTool slices before the trust boundary.
 		units := 0
 		for i, r := range result {
 			units += utf16.RuneLen(r)
-			if units > 8000 {
+			if units > resultUnits {
 				result = result[:i]
 				break
 			}
@@ -317,7 +318,10 @@ func (g *ToolGateway) call(turn context.Context, name string, args json.RawMessa
 	return toolOutput(result), false, nil
 }
 
-const toolUnavailable = "tool unavailable or invalid arguments"
+const (
+	toolUnavailable = "tool unavailable or invalid arguments"
+	resultUnits     = 8000 // the longest result in UTF-16 units
+)
 
 var errUnavailable = errors.New("unknown or unavailable chat tool")
 
@@ -351,9 +355,7 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 		if g.Articles == nil {
 			return "", errUnavailable
 		}
-		return fxEmpireArticles(a["hours"], a["maxItems"], func(hours, maxItems int) (string, error) {
-			return g.Articles(ctx, hours, maxItems)
-		})
+		return g.Articles(ctx, articleLimit(a["hours"], 72, 12), articleLimit(a["maxItems"], 20, 20))
 	case "sentinel_news":
 		if g.Sentinel == nil {
 			return "", errUnavailable
@@ -378,16 +380,11 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 		if g.Archive == nil {
 			return "", errUnavailable
 		}
-		now := time.Now()
 		data, err := g.Archive(ctx)
 		if err != nil {
 			return "", err
 		}
-		posts, err := truthSocialPosts(data, a["hours"], now)
-		if err != nil {
-			return "", err
-		}
-		result = posts
+		return choosePosts(data, articleLimit(a["hours"], postHours, 24), time.Now())
 	case "live_rates":
 		market, _ := a["market"].(string)
 		slugs, _ := a["slugs"].(string)

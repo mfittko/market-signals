@@ -97,6 +97,8 @@ The [follow-through watches](../platform/README.md#follow-through-watches) and t
 `botModelCalls` does not cover these calls. With the filter on, one new tradeable flip makes one filter decision, with at most one
 fallback call. If the flip changes during the decision, the hook decides once more. Each billed call writes one `model_spend` row
 with the call site `alert_filter`. When the spend of the day reaches `llmDailyCapUsd`, Go makes no OpenAI call.
+For a flip of an Alpaca instrument, Go already stops at
+[80% of this value](../platform/README.md#signal-alerts-of-alpaca), and the message goes out unfiltered unless `claude-code` answers.
 `claude-code` calls cost 0, so the cap does not stop them. If a configured `claude-code` provider answers, its answer
 decides the alert and can suppress it. Otherwise the alert goes out with a `filter error:` reason.
 

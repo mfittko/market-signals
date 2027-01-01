@@ -42,8 +42,9 @@ type Notify struct {
 	Location *time.Location
 }
 
-// FlipHook records fresh flips and volume impulses of watched pairs. It reads
-// candles from the store only, so a pair whose last closed bar is not stored yet waits for a later cycle. Skips
+// FlipHook records fresh flips and volume impulses of the watched pairs of oanda. It reads
+// candles from the store only, so a pair whose last closed bar is not stored yet waits for a later cycle. A pair of
+// Alpaca waits only once its last stored bar is more than freshBars bars older than that bar, see closedWindow. Skips
 // are logged and return nil. After a store or judge error of one pair the later pairs still run, and the hook returns
 // the joined errors with their pair names. An ended context starts no further pair.
 //
@@ -51,7 +52,42 @@ type Notify struct {
 // With n, n.Judge decides each new tradeable flip outside the write lock, and one transaction writes the flip,
 // its snapshot, the impulse and the delivery rows of both events, so nothing is pending before the verdict.
 func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
-	return scheduler.Hook{Name: "flips", Run: func(ctx context.Context, c scheduler.Cycle) error {
+	return flipHook("flips", scheduler.Watched, d, log, n)
+}
+
+// alpacaEnd is the end of AlpacaFlipHook after the in-phase minute of the next bucket. The next cycle can start 14 s later,
+// which leaves time for the last write. A regular cycle passes its own deadline 1 s earlier, so health still reports that.
+const alpacaEnd = 36 * time.Second
+
+// AlpacaFlipHook is FlipHook for the watched pairs of Alpaca, which have no volume impulse. It returns at once for a
+// catch-up bucket, whose end is not after the tick time of the cycle, because the current bucket of oanda waits for it.
+// In a cycle with a deadline it also ends before the next cycle can start, however late its own cycle started.
+func AlpacaFlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
+	h := flipHook("alpaca_flips", scheduler.WatchedAlpaca, d, log, n)
+	run := h.Run
+	h.Run = func(ctx context.Context, c scheduler.Cycle) error {
+		if !c.End.After(c.At) {
+			log.Info("alpaca_flips skips a catch-up bucket", "granularity", c.Granularity, "bucket", c.Bucket)
+			return nil
+		}
+		_, limited := ctx.Deadline()
+		if next, ok := scheduler.InPhase(c.Bucket+1, c.Minutes); ok && limited {
+			end := next.Add(alpacaEnd)
+			if !end.After(time.Now()) {
+				log.Info("alpaca_flips has no time left before the next cycle", "granularity", c.Granularity, "bucket", c.Bucket)
+				return nil
+			}
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, end)
+			defer cancel()
+		}
+		return run(ctx, c)
+	}
+	return h
+}
+
+func flipHook(name string, watched func(vals map[string]any, gran string) []string, d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
+	return scheduler.Hook{Name: name, Run: func(ctx context.Context, c scheduler.Cycle) error {
 		if n != nil && (n.Judge == nil || n.Location == nil) {
 			return errors.New("flip hook notify needs a judge and a location")
 		}
@@ -66,7 +102,7 @@ func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 		}
 		fresh := FreshBars(snap.Values)
 		var errs []error
-		for _, inst := range scheduler.Watched(snap.Values, c.Granularity) {
+		for _, inst := range watched(snap.Values, c.Granularity) {
 			if err := ctx.Err(); err != nil {
 				errs = append(errs, fmt.Errorf("%s|%s: %w", inst, c.Granularity, err))
 				break
@@ -150,6 +186,8 @@ func recordPass(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, ins
 	var c *flipCandidate
 	inserted := false
 	err := db.Write(ctx, d, func(tx *sql.Tx) error {
+		// The removal of an instrument deletes its bars with it, so one that went away during the judge has no window here
+		// and gets no row.
 		values, cs, err := closedWindow(ctx, tx, log, inst, gran, bar, start)
 		if err != nil || cs == nil {
 			return err
@@ -181,6 +219,9 @@ func recordPass(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, ins
 				return err
 			}
 			inserted = true
+		}
+		if settings.NoSignals(inst) {
+			return nil // the volume of one exchange does not describe the market, and each opening would be an impulse
 		}
 		if n == nil {
 			return recordMutedImpulse(ctx, tx, inst, gran, values, cs)
@@ -220,7 +261,8 @@ func judgeFlip(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, inst
 }
 
 // closedWindow loads the settings and the pair's closed bars through the cycle's last bar. It returns no bars while
-// the last closed bar is not stored yet.
+// the last closed bar is not stored yet. After the close of a session no newer bar comes, so the last stored bar of an
+// Alpaca pair can also be up to freshBars bars older than the last closed bar. A later cycle then still handles its flip.
 func closedWindow(ctx context.Context, tx *sql.Tx, log *slog.Logger, inst, gran string, bar time.Duration, start time.Time) (map[string]any, []marketdata.Candle, error) {
 	// The settings can change between pairs and during a judge. Read them again in each transaction.
 	snap, err := settings.Load(ctx, tx)
@@ -232,7 +274,11 @@ func closedWindow(ctx context.Context, tx *sql.Tx, log *slog.Logger, inst, gran 
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(cs) == 0 || !cs[len(cs)-1].Time.Add(2*bar).After(start) {
+	oldest := time.Duration(1) // in whole bars before start; a product with freshBars can overflow
+	if settings.NoSignals(inst) {
+		oldest += time.Duration(FreshBars(snap.Values))
+	}
+	if len(cs) == 0 || start.Sub(cs[len(cs)-1].Time)/bar > oldest {
 		log.Debug("flip hook skips a pair without its last closed bar", "instrument", inst, "granularity", gran, "bars", len(cs))
 		return nil, nil, nil
 	}
@@ -255,7 +301,8 @@ func WindowFlips(cs []marketdata.Candle, fresh int) ([]indicator.Flip, bool, err
 	return flips, n > 0 && len(cs)-1-flips[n-1].Index <= fresh, nil
 }
 
-// freshFlip returns the last flip of a full window when it is at most fresh bars old, or nil.
+// freshFlip returns the last flip of a full window when it is at most fresh bars old, or nil. The bars of an instrument with
+// sessions have gaps, so its flip must also be that new in time: a flip of the last session is no news in the next one.
 func freshFlip(ctx context.Context, tx *sql.Tx, inst, gran string, bar time.Duration, fresh int, values map[string]any, cs []marketdata.Candle) (*flipCandidate, error) {
 	flips, ok, err := WindowFlips(cs, fresh)
 	if err != nil || !ok {
@@ -263,6 +310,9 @@ func freshFlip(ctx context.Context, tx *sql.Tx, inst, gran string, bar time.Dura
 	}
 	c := &flipCandidate{f: flips[len(flips)-1], winRate: indicator.WinRate(flips)}
 	c.at = cs[c.f.Index].Time
+	if settings.NoSignals(inst) && cs[len(cs)-1].Time.Sub(c.at)/bar > time.Duration(fresh) {
+		return nil, nil
+	}
 	through := cs
 	if c.f.Index != len(cs)-1 {
 		if through, err = marketdata.Through(ctx, tx, inst, gran, c.at, marketdata.SignalWindow); err != nil {

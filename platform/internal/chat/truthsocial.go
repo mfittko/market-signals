@@ -3,6 +3,7 @@ package chat
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"math"
 	"regexp"
 	"slices"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/mfittko/market-signals/platform/internal/news"
 )
 
 type truthPost struct {
@@ -20,8 +23,42 @@ type truthPost struct {
 	Engagement   map[string]float64 `json:"engagement"`
 }
 
+const (
+	postHours = 336 // the longest period of a question
+	postStamp = "2006-01-02T15:04:05.000Z"
+)
+
+// ReadPosts returns the posts of the last 14 days in the archive JSON. An archive without one is an error, so a changed
+// form of it does not replace the last good posts.
+func ReadPosts(archive []byte, now time.Time) ([]byte, error) {
+	posts, err := truthSocialPosts(archive, postHours, now)
+	if err == nil && len(posts) == 0 {
+		err = errors.New("no posts")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(posts)
+}
+
+// choosePosts keeps the posts of the last hours in the JSON of a news.Kept.
+func choosePosts(data []byte, hours int, now time.Time) (string, error) {
+	var kept news.Kept
+	if err := json.Unmarshal(data, &kept); err != nil {
+		return "", err
+	}
+	var posts []truthPost
+	if err := json.Unmarshal(kept.Items, &posts); err != nil {
+		return "", err
+	}
+	since := now.Add(-time.Duration(hours) * time.Hour).UTC().Format(postStamp)
+	posts = slices.DeleteFunc(posts, func(p truthPost) bool { return p.CreatedAtISO < since })
+	out, err := withItems(kept, posts)
+	return string(out), err
+}
+
 // truthSocialPosts returns the unique posts of the archive JSON from the last hours, newest first.
-func truthSocialPosts(archive []byte, hours any, now time.Time) ([]truthPost, error) {
+func truthSocialPosts(archive []byte, hours int, now time.Time) ([]truthPost, error) {
 	var raw any
 	if err := json.Unmarshal(archive, &raw); err != nil {
 		return nil, err
@@ -30,15 +67,8 @@ func truthSocialPosts(archive []byte, hours any, now time.Time) ([]truthPost, er
 		raw = wrapper["posts"]
 	}
 	rows, _ := raw.([]any)
-	lookback, _ := hours.(float64)
-	if h, ok := hours.(int); ok {
-		lookback = float64(h)
-	}
-	if lookback < 1 || lookback > 336 || math.Trunc(lookback) != lookback {
-		lookback = 24
-	}
 	end := now.UnixMilli()
-	start := end - int64(lookback)*time.Hour.Milliseconds()
+	start := end - int64(hours)*time.Hour.Milliseconds()
 	posts := []truthPost{}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -67,7 +97,7 @@ func truthSocialPosts(archive []byte, hours any, now time.Time) ([]truthPost, er
 		}
 		post := truthPost{
 			ID:           id,
-			CreatedAtISO: created.UTC().Format("2006-01-02T15:04:05.000Z"),
+			CreatedAtISO: created.UTC().Format(postStamp),
 			Text:         text,
 			Engagement: map[string]float64{
 				"replies":    postCount(cmp.Or(p["replies_count"], p["replies"])),

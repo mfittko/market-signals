@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -85,7 +86,7 @@ func memoryServer(t *testing.T, sources ...marketdata.Source) func(path string) 
 	return func(path string) (int, string) { return call("GET", "instruments/"+path) }
 }
 
-func memoryAPI(t *testing.T, sources ...marketdata.Source) func(method, path string) (int, string) {
+func memoryInstruments(t *testing.T) *sql.DB {
 	d := testutil.RowDB(func(q string, args []driver.NamedValue) []driver.Value {
 		switch {
 		case strings.Contains(q, "SELECT symbol FROM instruments"):
@@ -96,6 +97,11 @@ func memoryAPI(t *testing.T, sources ...marketdata.Source) func(method, path str
 		return nil
 	})
 	t.Cleanup(func() { d.Close() })
+	return d
+}
+
+func memoryAPI(t *testing.T, sources ...marketdata.Source) func(method, path string) (int, string) {
+	d := memoryInstruments(t)
 	h := New(Config{Feeds: marketdata.NewFeeds(d, sources...)}, queue.NewDB(d), slog.New(slog.DiscardHandler)).Handler()
 	return func(method, path string) (int, string) {
 		w := httptest.NewRecorder()

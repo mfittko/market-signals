@@ -15,14 +15,11 @@ import (
 // Test hook for the rule routes.
 var ruleNow = time.Now
 
-var errNoAlerts = errors.New("Alerts for this instrument are not available yet, because the program does not store its bars. Choose another instrument.")
-
-// parseRule reads a new or changed rule of a route or a card. It refuses a market without stored bars, where the rule
-// would never fire.
+// parseRule reads a new or changed rule of a route or a card. It refuses an instrument whose rules no cycle evaluates.
 func parseRule(raw []byte) (domain.Rule, error) {
 	rule, err := domain.ParseRule(raw)
 	if err == nil && settings.NoSignals(rule.Instrument) {
-		err = errNoAlerts
+		err = settings.ErrNoSignals
 	}
 	return rule, err
 }

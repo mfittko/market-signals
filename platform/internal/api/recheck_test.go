@@ -18,6 +18,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/golden"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/prompt"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
@@ -358,6 +359,44 @@ func TestRecheckRoute(t *testing.T) {
 	slices.Sort(hours)
 	if !slices.Equal(hours, []int{7, 8}) {
 		t.Fatalf("signal hours %v", hours)
+	}
+}
+
+func TestARecheckOfAlpacaNamesTheKindAndOutlivesNoRemoval(t *testing.T) {
+	model := &fakeModel{reply: `{"verdict":"valid","reason":"holds"}`}
+	gw := chatReply(nil)
+	gw.HTTP.Transport = model
+	hs, d := recheckServer(t, []runtime.FilterProvider{{Name: "openai", Chat: gw}})
+	storedStock(t, d, "SPY", "etf")
+	storedStock(t, d, "AAPL", "stock")
+	recheck := func(inst string) (int, map[string]any) {
+		return call(t, "POST", hs.URL+recheckURL, "", fmt.Sprintf(`{"instrument":%q,"granularity":"M5","tz":"UTC"}`, inst), nil)
+	}
+	for _, inst := range []string{"WTICO/USD", "ALP/SPY", "ALP/AAPL"} {
+		mustExec(t, d, `INSERT INTO signals (instrument, granularity, time, kind, signal, price) VALUES (?,'M5','2026-10-06T15:00:00.000000Z','supertrend-flip','buy',79)`, inst)
+		if code, got := recheck(inst); code != 200 {
+			t.Fatalf("%s: %d %v", inst, code, got)
+		}
+	}
+	model.onlyTheNoteDiffers(t)
+
+	gw.HTTP.Transport = speechStub(func(r *http.Request) *http.Response { // the operator removes the fund while the model answers
+		if err := db.Write(r.Context(), d, func(tx *sql.Tx) error { return marketdata.RemoveAlpacaMarket(r.Context(), tx, "SPY") }); err != nil {
+			t.Error(err)
+		}
+		res, err := model.RoundTrip(r)
+		if err != nil {
+			t.Error(err)
+		}
+		return res
+	})
+	if code, got := recheck("ALP/SPY"); code != 404 || got["error"] != "the signal was removed with its instrument" {
+		t.Errorf("after the removal: %d %v", code, got)
+	}
+	for _, row := range rechecks(t, d) {
+		if row["instrument"] == "ALP/SPY" {
+			t.Errorf("the removal left %v", row)
+		}
 	}
 }
 
