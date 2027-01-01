@@ -717,7 +717,7 @@ for (const width of [1440, 390]) {
     late.resolve();
     await page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).waitFor();
     const [top, nav, after] = await place();
-    if (width === 390) assert.ok(Math.abs(after - before) > 30,`the late rows move the card by ${after - before} px, too little to check its place`);
+    if (width === 390) assert.ok(Math.abs(after - before) > 30, `the late rows move the card by ${after - before} px, too little to check its place`);
     assert.ok(top >= nav && top < (width === 390 ? 56 : 100), `the card starts at ${top}, with the menu end at ${nav}`); // the page keeps 52 px free for the menu on a phone and 96 px from 560 px
 
     const sent = patchesOf(page);
@@ -4768,7 +4768,7 @@ for (const [width, height] of [[390, 844], [1440, 900]]) {
   }, GO_SETTINGS, size);
 
   await scenario('without the list of instruments the alert table shows the watched ones with working boxes', width, async ({ open, context }) => {
-    let answer;
+    let answer = (route) => route.fallback();
     await context.route('**/api/v1/desk', (route) => answer(route));
     const page = await open('/settings#theme');
     for (const [gran, next] of [['M1', (route) => route.fulfill({ status: 500, json: { error: 'store down' } })], ['M15', () => {}], ['H1', (route) => route.fulfill({ status: 200, body: 'not JSON' })]]) {

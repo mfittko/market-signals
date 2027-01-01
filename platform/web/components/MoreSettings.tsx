@@ -42,7 +42,7 @@ export function WatchersCard({ reload }: { reload: Reload }) {
   const rows = useRef(new Set<string>()); // a row stays after its last box is cleared, so that box keeps the focus
   const watched = got ?? new Set<string>();
   // an Alpaca instrument has a row only while it is watched, so the table stays short
-  for (const sym of [...(symbols ?? []).filter((s) => !noSignals(s)),...[...watched].map((c) => c.split('|')[0])]) rows.current.add(sym);
+  for (const sym of [...(symbols ?? []).filter((s) => !noSignals(s)), ...[...watched].map((c) => c.split('|')[0])]) rows.current.add(sym);
   const all = [...rows.current].sort();
   // only Alpaca has alerts in M30 here, and it has none in H1
   const grans = all.some(noSignals) ? ['M1', 'M5', 'M15', 'M30', 'H1'] : GRANS;
