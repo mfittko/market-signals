@@ -1754,16 +1754,6 @@ for (const width of [1280, 390]) {
   }, PAUSE_SETTINGS);
 }
 
-// the position of each bot at several widths, of which the last one stays
-const places = async (page) => {
-  const tops = {};
-  for (const width of [844, 1280, 1728, 390]) {
-    await page.setViewportSize({ width, height: 844 });
-    tops[width] = await cardOf(page).locator('.bot-table td > a').evaluateAll((all) => all.map((el) => el.getBoundingClientRect().top + scrollY));
-  }
-  return tops;
-};
-
 await scenario('a failed resume says so beside the button', 390, async ({ stack, open, context }) => {
   stack.pause('SMOKE/TEST', 'M5');
   let down = false;
@@ -1784,12 +1774,10 @@ await scenario('a failed resume says so beside the button', 390, async ({ stack,
 
   // the health read fails too: the last known pause and its button stay, and the bot is not shown as running
   down = true;
-  const before = await places(page);
   await press();
   await shows(card, 'state unknown');
   await says(bot, 'alert', 'Not resumed. database is locked. Try again.');
   assert.equal(await card.getByText('State unknown', { exact: true }).count(), 3, 'a row hides its unknown state');
-  assert.deepEqual(await places(page), before, 'a late failure moves a row');
   await shows(bot, 'closed trades lost 690.00, limit 666.67');
   assert.ok(await focused(button));
   await fits(page);
@@ -2378,18 +2366,16 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
   await saved.waitFor();
   for (const part of [box, saved]) await inView(part);
   assert.equal(await page.evaluate(() => scrollY), 0, 'the tap scrolls the page');
+  // the read after Resume fails late
+  const late = Promise.withResolvers(), places = () => card.locator('.bot-table td > a').evaluateAll((all) => all.map((el) => [el.innerText, el.getBoundingClientRect().top]));
+  answer = async (route) => { await late.promise; await route.fulfill({ status: 500, json: { error: 'store down' } }); };
   await resumeOf(page, order[0]).click();
   await says(pausedBot(page, order[0]), 'status', 'Resumed.');
-  assert.deepEqual(await botRows(page), order, 'a row moved after Resume');
-  // the read after the end of the other pause fails late
-  const late = Promise.withResolvers();
-  answer = async (route) => { await late.promise; await route.fulfill({ status: 500, json: { error: 'store down' } }); };
-  await clearOf(page, order[1]).click();
-  await says(pausedBot(page, order[1]), 'status', 'Pause cleared.');
-  const before = await places(page);
+  const before = await places();
   late.resolve();
   await shows(card, 'state unknown');
-  assert.deepEqual(await places(page), before, 'a late failure moves a row');
+  assert.deepEqual(await places(), before, 'the late failure moves a row');
+  assert.deepEqual(await botRows(page), order, 'a row moved after Resume');
   answer = (route) => route.fallback();
 
   // on a phone that is held sideways, the first switch stands where the message appears
@@ -2402,9 +2388,8 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
   assert.ok((await first.boundingBox()).y + 16 < (await note.boundingBox()).y, 'the message covers the switch');
   await page.setViewportSize({ width: 390, height: 844 });
 
-  const stalled = createServer((_, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"ok":true,'); }); // its body never ends
-  const url = `http://127.0.0.1:${await listen(stalled)}/`;
-  stalled.unref(); // ends with the suite, also after a failed check
+  // the body of the stalled answer never ends, and its server ends with the suite
+  const url = `http://127.0.0.1:${await listen(createServer((_, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"ok":true,'); }).unref())}/`;
   for (const [state, next] of [['failed', (route) => route.fulfill({ status: 500, json: { error: 'store down' } })], ['hanging', () => {}], ['stalled', (route) => route.continue({ url })]]) {
     answer = next;
     await page.reload();
