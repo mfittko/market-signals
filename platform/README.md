@@ -1803,7 +1803,9 @@ A store that already holds more than 20 pairs, or a pair of a missing instrument
   the filter through breakers of its own, so its failed calls leave the filter of OANDA open. The flips that do not fit
   into this time wait for the next cycle. A flip whose filter call is cut off at the end of this time is sent without the
   filter, with a reason that starts with `filter error:`, and only the flips after it wait for the next cycle. A flip that
-  is too old then is not stored.
+  is too old then is not stored. In M1, the filter and the message of a waiting flip have only about 10 seconds in the next
+  cycle, and a later message ends `failed` with `stale` while the signal stays stored (see
+  [Alert delays](../docs/job-owners.md#alert-delays)).
 - After a stop or a long cycle, the cycle runner catches up on the older buckets. The `alpaca_flips` hook skips them, because
   the current bucket of OANDA waits for them. The current bucket then handles only the last flip of a pair, and only while
   it is fresh. An older flip and an earlier one of two flips give no message and are not stored. The same applies to a flip
