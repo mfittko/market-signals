@@ -11,6 +11,7 @@ export const PAGES: Record<string, CopilotPage> = {
   '/portfolio': { page: 'portfolio', title: 'Portfolio', sees: 'balance, positions and closed trades', questions: ['How did the last trades go?', 'Worst bot in the last trades?', 'Explain the last trade'] },
   '/evaluation': { page: 'evaluation', title: 'Evaluation', sees: 'paper account, positions and closed trades', questions: ['How many trades won?', 'Best pair in the last trades?', 'Are these enough trades to judge?'] },
   '/positions': { page: 'position', title: 'Position', sees: 'paper account, all open positions and closed trades', questions: ['Which positions are open?', 'Which stop is the closest?', 'How did the last trades end?'] },
+  '/bots': { page: 'bots', title: 'Bots', sees: 'system state, model spend and bots', questions: ['Which bots are on?', 'Which bots are paused?', 'How much of the daily cap is used?'] },
   '/strategies': { page: 'strategies', title: 'Strategies', sees: 'active versions and their use', questions: ['Which strategies are in use?', 'Which strategies are unused?', 'What changed last?'] },
   '/runs': { page: 'runs', title: 'Runs', sees: 'newest runs with proposal and check result', questions: ['What did the last runs propose?', 'Which runs were rejected?', 'Did any run fail?'] },
   '/runs/coverage': { page: 'coverage', title: 'Missed decisions', sees: 'newest runs with proposal and check result', questions: ['Did any of the newest runs fail?', 'When did each agent run last?', 'How long did the last runs take?'] },

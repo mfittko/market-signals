@@ -187,7 +187,7 @@ func TestModelStepsRejectBeforeDispatch(t *testing.T) {
 
 // Each script holds the arguments of the open_page calls of one answer, one call for each model step.
 func TestModelStepsOpenPage(t *testing.T) {
-	const names = "page: unknown, expected one of: desk, instrument, portfolio, evaluation, strategies, runs, run, coverage, alerts, catalogue, settings"
+	const names = "page: unknown, expected one of: desk, instrument, portfolio, evaluation, bots, strategies, runs, run, coverage, alerts, catalogue, settings"
 	const second = "this answer already opened a page"
 	for name, tc := range map[string]struct {
 		script []string
@@ -276,7 +276,7 @@ func TestModelStepsOpenPage(t *testing.T) {
 func TestModelStepsRunAction(t *testing.T) {
 	const good, done = `{"action":"switch_alert_rule","rule":3,"on":false}`, `{"changed":"rule 3"}`
 	const second = "this answer already made one change"
-	const unknown = "action: unknown, expected one of: start_check, activate_strategy, switch_alert_rule, delete_alert_rule, switch_bot, switch_pair_messages"
+	const unknown = "action: unknown, expected one of: start_check, switch_bot, activate_strategy, switch_alert_rule, delete_alert_rule, switch_pair_messages"
 	for name, tc := range map[string]struct {
 		script [][]string
 		want   []string // the start of each tool result

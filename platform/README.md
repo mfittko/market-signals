@@ -149,10 +149,10 @@ You supply the rest:
    of each instrument that has signals, and a first strategy on the Strategies page.
    A new copy watches BCO/USD M5. The Desk shows only instruments with a bot or agent until you press "Show all instruments".
    The search box "Find an instrument" also finds an instrument without a bot or agent.
-5. The first bot, with "Add bot" in the card "Paper bots" on the Settings page, and an agent, with "Add agent for M5" in
+5. The first bot, with "Add bot" on the page Bots, and an agent, with "Add agent for M5" in
    the card "Agents" on the page of an instrument. Both start switched off. Before you switch the bot on, choose its
-   strategy and tick its pair under "Signal alerts per instrument".
-6. The switch for paid bot decisions, "Switch on" beside "Paid decisions" in the card "Paper bots". It is off by default
+   strategy and tick its pair under "Signal alerts per instrument" in the tab Alerts of Settings.
+6. The switch for paid bot decisions, "Switch on" beside "Paid decisions" on the page Bots. It is off by default
    and asks for the operator token.
 
 No further switch starts the jobs. With a restored store, read
@@ -385,8 +385,8 @@ Each change of a console page meets this standard, phones that are held sideways
 3. The sizes hold in each design:
    - No text is smaller than 12 px, also in a chart and in a tooltip. `web/lib/contrast.test.mjs` reads each text size.
    - Buttons, tabs, selects, text fields and the title lines of folded sections are at least 40 px high. The search box,
-     the market and size buttons, the select and the star of a list row of the Desk, the tabs of Settings and the links of
-     the menu are at least 44 px high, and the title lines of raw data (`.json`) at least 24 px. The smoke test measures
+     the market and size buttons, the select and the star of a list row of the Desk, the tabs of Settings, the links of
+     the menu and the row "Paper bots" and "Strategies" are at least 44 px high, and the title lines of raw data (`.json`) at least 24 px. The smoke test measures
      them. Text areas, checkboxes, links in the text, buttons that look like a link and the row buttons in the table of
      versions have no smallest height. The star of a tile keeps its own smallest size of 28 by 28 px.
    - Something that can be pressed is never a pill. In Standard, the bot link and the label "Signal alerts" on the
@@ -493,7 +493,7 @@ has no effect. The command that copied `data/settings.json` into the store exist
   `POST /api/v1/operator/paper/reset-balance` with the same token closes every open Go paper position and starts the
   account again at its starting balance. The Portfolio page offers it as `Reset paper balance`. The refusals are in
   [Balance reset](../docs/job-owners.md#balance-reset).
-- `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the Settings page always switches
+- `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the page Bots always switches
   each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
   button "Add bot" stores a new bot that is off, and offers no instrument without signals, such as an Alpaca fund. Each
   bot links to its decisions on the Evaluation page and to its strategy. A stored key without a schema entry, such as a
@@ -939,7 +939,7 @@ messages.
 
 ## Page data of the copilot
 
-`POST /api/v1/chat` takes the name of the page in `page`, which is required. The names are `desk`, `settings`, `instrument`,
+`POST /api/v1/chat` takes the name of the page in `page`, which is required. The names are `desk`, `bots`, `settings`, `instrument`,
 `portfolio`, `evaluation`, `position`, `strategies`, `runs`, `run`, `coverage`, `alerts` and `catalogue`. `id` is the
 number of the run as text on `run`, and optionally the name of the open strategy on `strategies`. `instrument` and
 `granularity` belong to `instrument`, both or neither. Every other name, id, chart or field answers 400 before a
@@ -949,7 +949,7 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
 
 | Page | Data |
 |---|---|
-| `desk`, `settings` | faults, number of online workers, queued runs, model spend and cap of today, kill switch, state of each bot; on `desk` also the instruments that are not hidden |
+| `desk`, `bots`, `settings` | faults, number of online workers, queued runs, model spend and cap of today, kill switch, state of each bot; on `desk` also the instruments that are not hidden |
 | `portfolio`, `evaluation`, `position` | figures of the paper account, its open positions and newest closed trades, open positions of the agents |
 | `strategies` | each strategy with its active version and its use, and the active text of the open one |
 | `runs`, `coverage` | newest runs with agent, status, proposal and check result |
@@ -1381,7 +1381,8 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
   "verdict", "reason", "at", "promptVersion"}`. It answers 400 for a missing field, a `tz` of `Local` or an
   unknown zone, and an impulse signal; 404 when the view has no flip or `?signal=` names none; and 502 when the model call fails.
 - Links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. A Pushover message
-  leaves out a loopback link. The bot pause notice links to `/settings#bots`. The drawdown halt notice
+  leaves out a loopback link. The bot pause notice links to `/settings#bots`, the old address of
+  the bots, which the console changes to `/bots`. The drawdown halt notice
   and the notice of the stop at equity 0 or lower link to `/portfolio`. When `consoleUrl` cannot be read, all three use
   the default address, so the pause and each halt still take effect. The notice of an Alpaca stop links to
   `/portfolio/alpaca`.
@@ -1434,7 +1435,7 @@ rules. The program has two sources: `oanda` and `alpaca`, see [Prices of Alpaca]
   fault in health, and each sweep judges by its newest stored bar whether it is stale.
 - `settings.NoSignals` names the instruments of the new sources by their prefix. `settings.WriteTx` refuses a new watched pair, a
   new default pair and a bot on them with `settings.ErrNoSignals`. This covers the settings routes and the cards of the
-  copilot, and the Settings page shows the text. The instrument page offers no signal alerts, no agent and no prediction there,
+  copilot, and the pages Bots and Settings show the text. The instrument page offers no signal alerts, no agent and no prediction there,
   and says so. The Settings page lists such an instrument in the table of signal alerts only while a pair of it is stored.
   `noSignals` in `web/lib/api.ts` holds the same prefixes. A pair or a bot that an older store still holds
   starts no cycle, and it can be removed or switched off. A bot without a `bots` map and with an empty `bot.watchers` trades every watched pair, so it cannot be switched on
@@ -2051,7 +2052,7 @@ trade belongs to the version in the snapshot of the bot decision that opened it.
 unlinked trade stays unattributed. The select `Instrument and timeframe` picks the instrument and timeframe of the
 cards below it, and the page address keeps the choice. The page shows the pair of its address also when that pair has no
 bot. The link "Last decision" or "Decisions" in the header of an instrument page, and "Decisions" below the name of a
-bot on the Settings page, open the card `Bot decisions` of that pair. It lists no bar without a decision. The cards of
+bot on the page Bots, open the card `Bot decisions` of that pair. It lists no bar without a decision. The cards of
 a pair are `Baselines`, `Bot decisions`, `Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
 show Go proposals alongside halts and resets. When the ledger refused a decision, its entry shows the stored reason
 after `Not carried out:`, for example `max 3 concurrent positions`.

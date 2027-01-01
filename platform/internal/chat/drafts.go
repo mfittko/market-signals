@@ -101,7 +101,7 @@ func saveDraft(ctx context.Context, d *sql.DB, view Thread, name string, args []
 		}
 		result = map[string]any{
 			"id": id, "name": a.Name, "version": version,
-			"note": "draft saved — NOT active; the operator activates it in the card Versions of the Strategies page, or on a card that you propose with activate_strategy in a new message, and assigns the strategy to a bot in the tab Bots of Settings",
+			"note": "draft saved — NOT active; the operator activates it in the card Versions of the Strategies page, or on a card that you propose with activate_strategy in a new message, and assigns the strategy to a bot on the page Bots",
 		}
 	default:
 		return "", errors.New("unknown draft tool")

@@ -63,6 +63,7 @@ export async function api(path: string, init?: RequestInit, schema?: z.ZodType):
     askLogin(body.code);
     throw Object.assign(new Error(body.error ? `${body.error}${body.hint ? `: ${body.hint}` : ''}` : `request failed (${res.status})`), { status: res.status, code: body.code, body });
   }
+  if (!isJson) init?.signal?.throwIfAborted(); // a body that stalls until the limit of the caller is no empty answer
   return schema ? checkContract(schema, path, res.headers.get('X-MS-Contract'), body, isJson) : body;
 }
 

@@ -7,11 +7,19 @@ import type { Ref } from 'react';
 const LINKS: [string, string, string[]][] = [
   ['/', 'Desk', ['', 'instruments']],
   ['/portfolio', 'Portfolio', ['portfolio', 'evaluation', 'positions']],
-  ['/strategies', 'Strategies', ['strategies']],
+  ['/bots', 'Bots', ['bots', 'strategies']],
   ['/runs', 'Runs', ['runs']],
   ['/alerts', 'Alerts', ['alerts']],
   ['/settings', 'Settings', ['settings']],
 ];
+
+// The two parts of the place Bots, on the page of each part.
+export function BotsRow() {
+  const path = usePathname();
+  return <nav className="settings-tabs" aria-label="Bots">
+    {[['/bots', 'Paper bots'], ['/strategies', 'Strategies']].map(([href, label]) => <Link key={href} href={href} aria-current={path === href ? 'page' : undefined}>{label}</Link>)}
+  </nav>;
+}
 
 // The style sheet shows the button of the copilot as a word in the menu or, in a small window, as a round bubble.
 export function MainNav({ button, open, covered, onToggle }: { button: Ref<HTMLButtonElement>; open: boolean; covered: boolean; onToggle: () => void }) {
