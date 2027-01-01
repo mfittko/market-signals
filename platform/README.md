@@ -493,7 +493,8 @@ The answer also holds hidden instruments, and the Desk leaves them out (see [Hid
 2. With an answer in this time, the list changes once. The matches of the api come first, then the matches that only the Desk
    itself finds, for example a part inside a word. In "Standard" the favourites keep their own section.
 3. Without an answer in this time, the matches of the Desk show. A later answer adds its other matches at the end, in
-   "Standard" at the end of each section.
+   "Standard" at the end of each section. When other instruments show and no favourite does, the section "Favourites" then
+   appears below them.
 4. After a failure or 2 seconds without an answer, the matches of the Desk stay, and the line above them also says "Other words
    could not be searched."
 

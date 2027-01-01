@@ -189,6 +189,8 @@ export default function Desk() {
   others.sort((a, b) => Number(!!pausedGran(b.symbol)) - Number(!!pausedGran(a.symbol)));
   const listed = rowsOf(mergeMatches([...rowsOf(favs).filter(found), ...others].map((r) => r.symbol), answer));
   const favRows = listed.filter((r) => favs.includes(r.symbol)), shown = listed.filter((r) => !favs.includes(r.symbol));
+  // the first favourite of a late answer must not move the instruments that already show
+  const favsLast = answer.late && others.length > 0 && !rowsOf(favs).some(found);
 
   const href = (r: DeskRow, tileGran?: string) => { const g = pausedGran(r.symbol) ?? tileGran; return `/instruments/${r.slug}${g ? `?granularity=${encodeURIComponent(g)}` : ''}`; };
   // shortcut: in a tile it is a button inside the card link; preventDefault keeps the click from navigating. Split the card into link + actions if more buttons arrive.
@@ -251,6 +253,10 @@ export default function Desk() {
   const show = (list: DeskRow[]) => (size === LIST ? <ul className="lines" role="list">{list.map(line)}</ul>
     : <div className="inst-grid" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(${SIZES[size].min}px, 100%), 1fr))` }}>{list.map(tile)}</div>);
   const matches = favRows.length + shown.length;
+  const favSection = favRows.length > 0 && <section aria-label="Favourites" style={favsLast ? { marginTop: 20 } : { marginBottom: 20 }}>
+    <h2 className="small muted" style={{ margin: '0 0 8px' }}>Favourites</h2>
+    {show(favRows)}
+  </section>;
 
   // they stand above the tiles or, on a phone, below them; globals.css hides the other copy
   const controls = <>
@@ -304,10 +310,7 @@ export default function Desk() {
       {!!swingLines?.length && <section aria-label="Swing trades" className="small" style={{ marginBottom: 16 }}>{swingLines}</section>}
       {!rows ? loading : <>
         {foundLine(matches)}
-        {favRows.length > 0 && <section aria-label="Favourites" style={{ marginBottom: 20 }}>
-          <h2 className="small muted" style={{ margin: '0 0 8px' }}>Favourites</h2>
-          {show(favRows)}
-        </section>}
+        {!favsLast && favSection}
         <div className="filters">
           <div className="seg" role="group" aria-label="Market" data-copilot="Market">
             {markets.map((m) => <button key={m} value={m} disabled={locked} aria-pressed={market === m} onClick={() => setMarket(m)}>{m}</button>)}
@@ -324,6 +327,7 @@ export default function Desk() {
               document.querySelector<HTMLButtonElement>('.filters button')?.focus(); // this button goes away
             }}>Show all instruments</button></p>}</div></Card>
         )}
+        {favsLast && favSection}
         <div className="controls below">{controls}</div>
       </>}
     </main>

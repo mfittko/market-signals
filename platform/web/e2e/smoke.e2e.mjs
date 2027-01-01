@@ -3793,6 +3793,15 @@ Object.assign(PAGE_CHECKS, {
     expect(await first() === place, `the first instrument moved from ${place} to ${await first()}`);
     await s.pass(5000);
     expect(await s.changes() === JSON.stringify([s.before, own, want]), `the lists were ${await s.changes()}`);
+    // the first favourite comes with the answer, so its section stands below the instrument that already shows
+    const silver = await s.type('silver');
+    await s.pass(300);
+    await s.shows(' | Silver', '1 match', 'without an answer and without a favourite');
+    const alone = await first();
+    await s.pass(500);
+    await silver.fulfill(symbolsOf('XAU/USD', 'XAG/USD'));
+    await s.shows('Gold | Silver', '2 matches', 'after 1 second with the first favourite');
+    expect(await first() === alone, `the first instrument moved from ${alone} to ${await first()}`);
   },
   'the Desk says that no instrument matches only after the answer of the search': async (page) => {
     const s = await heldSearch(page), none = 'No instrument matches.';
