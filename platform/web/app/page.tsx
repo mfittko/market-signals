@@ -8,7 +8,7 @@ import { priceStopped, systemStatus } from '@/lib/health-text';
 import { mergeMatches, useInstrumentSearch, withoutShareKind } from '@/lib/instrument-search';
 import { useLive, useNow } from '@/lib/live';
 import { liveTitle, useLivePrice, type Tick } from '@/lib/live-price';
-import { oldTrade } from '@/lib/time';
+import { oldPrice, oldTrade } from '@/lib/time';
 import { BotBadge, useActiveBots } from '@/lib/bots';
 import { shownLook } from '@/lib/theme';
 import { DeskSplit, type PaperPosition } from '@/components/DeskSplit';
@@ -27,18 +27,18 @@ const save = (k: string, v: string) => { try { localStorage.setItem(k, v); } cat
 
 const tone = (dir: number) => (dir > 0 ? 'good-t' : dir < 0 ? 'bad-t' : '');
 
-// An old last trade is grey and shows its time, a newer price has the time in its tooltip.
+// An old last trade and the last price of a closed market are grey and show their time, a newer price has the time in its tooltip.
 function priceLook(symbol: string, p: Tick) {
-  const old = oldTrade(symbol, p.time, Date.now());
+  const old = p.closed ? oldPrice(p.time, Infinity) : oldTrade(symbol, p.time, Date.now());
   return {
-    look: old ? 'muted old' : tone(p.dir), title: old ? undefined : liveTitle(p),
-    text: old ? <>{p.mid} <span className="small">{old}</span></> : p.mid,
+    look: old ? 'muted old' : tone(p.dir), title: old && !p.closed ? undefined : liveTitle(p),
+    text: old ? <>{p.mid} <span className="small">{old}</span>{p.closed && <span className="sr-only"> Market closed</span>}</> : p.mid,
   };
 }
 
 function ListPrice({ r }: { r: DeskRow }) {
-  const { ref, p, closed } = useLivePrice(r.slug);
-  const shown = p && priceLook(r.symbol, p);
+  const { ref, p, closed, last } = useLivePrice(r.slug), price = p ?? last;
+  const shown = price && priceLook(r.symbol, price);
   return <span ref={ref} className={shown ? `num mid ${shown.look}` : 'mid muted'} title={shown?.title}>{shown ? shown.text : closed ? 'Market closed' : '–'}</span>;
 }
 
@@ -46,11 +46,11 @@ const lastSignal = (r: DeskRow) => (r.lastSignal ? <>Last signal <strong>{r.last
 
 // Symbol, latest tick and candle strip of one card. The same tick moves the strip's forming candle, so price and strip agree.
 function LiveRow({ r, gran, height }: { r: DeskRow; gran: string; height: number }) {
-  const { ref, near, p, closed } = useLivePrice(r.slug);
-  const shown = p && priceLook(r.symbol, p);
+  const { ref, near, p, closed, last } = useLivePrice(r.slug), price = p ?? last;
+  const shown = price && priceLook(r.symbol, price);
   return <>
     <div ref={ref} className="row small live"><span className="muted">{r.symbol}</span>
-      {closed && <span className="muted">Market closed</span>}
+      {closed && !shown && <span className="muted">Market closed</span>}
       {shown && <span className={`num price ${shown.look}`} title={shown.title}>{shown.text}</span>}</div>
     <MiniCandles slug={r.slug} gran={gran} near={near} height={height} price={p} />
   </>;

@@ -3443,7 +3443,7 @@ const prepareCandles = async (context, slug, fund) => {
     if (granularity === 'H1') return refuses(400, 'no_timeframe', 'the kind etf has no timeframe H1; choose M1, M5, M15 or M30')(route);
     return route.fulfill({ json: { source: 'provider', symbol: 'ALP/SPY', granularity, fetchedAt: '2026-12-30T01:00:00Z', candles: FUND_BARS, supertrend: [], signals: [], quote: { last: FUND_BARS.at(-1).close } } });
   });
-  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: { ...FUND_PRICE, time: new Date().toISOString() } } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
+  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: { ...FUND_PRICE, time: new Date().toISOString() } } : { status: 502, json: { error: 'the market is closed', code: 'market_closed', last: { mid: FUND_BARS.at(-1).close, time: '2026-12-29T21:00:00Z' } } }));
 };
 const prepareDesk = async (context, funds) => {
   await context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: {

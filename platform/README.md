@@ -444,7 +444,8 @@ storage, "Standard" shows. `web/components/DeskSplit.tsx` draws the list from th
   position or an agent position that needs attention. For the copilot it is the filter "Only with a bot or agent".
 - A [search](#search-for-an-instrument) covers all instruments, also by category and group. Enter waits for the answer of the
   api or its failure, at most 2 seconds, and then opens the first match. Any click on the page ends this wait.
-- An OANDA price or an Alpaca trade that is more than 15 minutes old is grey and shows its weekday and time.
+- An OANDA price or an Alpaca trade that is more than 15 minutes old is grey and shows its weekday and time. The
+  last price of a [closed market](#price-sources) looks the same.
 - From 1180 px of page width, without the copilot, the categories stand beside the list. A narrower page has a select. Below
   700 px the facts of an instrument stand below its name.
 
@@ -1658,9 +1659,13 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 - In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and the page then shows no spread. A
   price without a time is refused. A price, also a failed one, is asked again only after `SourceInfo.QuoteEvery`, at least
   3 s. The console polls every 2 s, so the next poll gets a slow answer. On the Desk, only an instrument whose price is on
-  the screen or at most 200 px above or below it asks for its price. While the market is closed, no request leaves, and the
+  the screen or at most 200 px above or below it asks for its price. While the market is closed, no request for a price leaves, and the
   price route answers 502 with the code `market_closed`. The page then shows "market closed" with the time of the last
-  candle, and the Desk tile shows "Market closed" in the place of the price.
+  candle. The field `last` of this answer holds the last price: `mid` is the close of the newest complete M5 bar, and `time`
+  is the end of this bar. It comes from the same bars as the M5 chart of a Desk tile, so the polls share its reads. `last`
+  is absent while no bar is there, for example during the first read. The Desk shows `last` in grey with its weekday and
+  time, and the tooltip says "Market closed, last price" with the full time. Without `last`, it shows "Market closed" in
+  small grey letters. The last price moves no candle, and the live price replaces it when the market opens.
 - The live and price routes wait at most 0.9 s in all for a source. After this wait, the price route answers 502 with `timeout`,
   and the live route shows the last good window, if any. The read goes on, and the next poll gets its result. At most 4
   window reads of all new sources run at the same time, apart from the 4 places for the tiles of `oanda`.
@@ -1789,7 +1794,8 @@ The price `mid` of an Alpaca instrument is always the last trade, and `time` is 
 or the bid is above the ask. An answer without a trade is a `bad_answer`. When the last trade is older than 15 minutes during
 the session, the Desk shows the price in grey with the weekday and time of the trade, and the page says for example
 "last trade Wed 21:58" in place of "live · updated". With "Split", an OANDA price that is more than 15 minutes old is also
-grey with its weekday and time. For each other price, the tooltip on the Desk says "Live price" with the time of the price.
+grey with its weekday and time. For each other price of an open market, the tooltip on the Desk says
+"Live price" with the time of the price.
 
 | Route | Answer |
 |---|---|

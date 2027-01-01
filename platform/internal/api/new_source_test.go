@@ -5,12 +5,14 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -155,6 +157,45 @@ func TestAnUnwatchedFundIsReadOnlyWhenABarIsDue(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestTheAnswerOfAClosedMarketHoldsItsLastPrice(t *testing.T) {
+	const closed = `{"code":"market_closed","error":"the market is closed"`
+	synctest.Test(t, func(t *testing.T) {
+		source, broken := &clockSource{id: marketdata.SourceAlpaca}, &clockSource{id: marketdata.SourceAlpaca}
+		source.hold.Store(int64(2 * time.Second))
+		broken.empty.Store(true)
+		get, without := memoryServer(t, source), memoryServer(t, broken)
+		sleepUntil(22, 0, 10)
+		check := func(get func(string) (int, string), want string) {
+			t.Helper()
+			if code, body := get("alp-spy/price"); code != 502 || strings.TrimSpace(body) != closed+want {
+				t.Fatalf("at %s: %d %s, want %s", time.Now().UTC(), code, body, closed+want)
+			}
+		}
+		check(get, "}") // the first read of the bars is slower than the route
+		check(without, "}")
+		time.Sleep(2 * time.Second)
+		check(without, "}")
+		for time.Until(firstDay(38, 29, 0)) > 0 { // the next session starts at 14:30
+			check(get, `,"last":{"mid":`+lastClose(t, get)+`,"time":"2000-01-03T21:00:00Z"}}`)
+			time.Sleep(time.Minute)
+		}
+		if bars, quotes := source.bars.Load(), source.quotes.Load(); bars != 1 || quotes != 0 {
+			t.Errorf("%d reads of the bars and %d of the price, want 1 and 0", bars, quotes)
+		}
+	})
+}
+
+// lastClose is the close of the newest bar that a small chart gets.
+func lastClose(t *testing.T, get func(path string) (int, string)) string {
+	t.Helper()
+	_, body := get("alp-spy/live?granularity=M5&tile=1")
+	var a liveAnswer
+	if err := json.Unmarshal([]byte(body), &a); err != nil || len(a.Candles) == 0 {
+		t.Fatalf("no bars: %.200s", body)
+	}
+	return strconv.FormatFloat(a.Candles[len(a.Candles)-1].Close, 'f', -1, 64)
 }
 
 func TestAHangingSourceHoldsUpNoMarketOfOanda(t *testing.T) {
