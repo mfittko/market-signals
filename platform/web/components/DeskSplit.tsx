@@ -78,6 +78,8 @@ export function DeskSplit(d: Props) {
   const need = needCount(all, loneCount), needText = `${need} need${need === 1 ? 's' : ''} you`;
   const pick = (id: string) => { setChosen(id); d.search(''); };
   const only = (on: boolean) => { setMine(on); d.search(''); };
+  // the button that calls this goes away, so the focus moves to a control that stays
+  const showAll = () => { pick('all'); setMine(false); document.querySelector<HTMLInputElement>('.split-title [type=checkbox]')?.focus(); };
   const openFirst = () => {
     const text = d.typed.trim().toLowerCase(), first = text && findItems(all, text)[0];
     if (text) d.search(d.typed); // now, without the wait of the box
@@ -131,7 +133,7 @@ export function DeskSplit(d: Props) {
         {/* a search has an entry of its own, because a choice of the entry that is already selected fires no change */}
         <select className="category" aria-label="Category" value={query ? '' : view.id} onChange={(e) => pick(e.target.value)}>{query && <option value="" hidden>All instruments</option>}{views.map((v) => <option key={v.id} value={v.id}>{v.sub && '\u2003'}{v.name}{d.rows && ` (${of(v).length})`}</option>)}</select>
         {d.finder(openFirst)}
-        {need > 0 && (query || view.id !== 'all' || mine) && <button type="button" className="ghost" onClick={() => { pick('all'); setMine(false); }}>{needText}</button>}
+        {need > 0 && (query || view.id !== 'all' || mine) && <button type="button" className="ghost" onClick={showAll}>{needText}</button>}
         {display.bars > 0 && d.candles(`${display.bars} bars, ${spanText(d.gran, display.bars)}`)}
         {/* the width of the page shows one of the two forms */}
         <div className="seg" role="group" aria-label="View">{DISPLAYS.map((v) => <button key={v.id} type="button" aria-pressed={v === display} onClick={() => show(v.id)}>{v.name}</button>)}</div>
@@ -145,7 +147,7 @@ export function DeskSplit(d: Props) {
       {sections.filter((s) => s !== needy).map((s) => section(s, lines(s.items.map(item))))}
       {!sections.length && list.length > 0 && lines(list.map(item))}
       {d.rows && !query && !sections.length && !list.length && <div className="empty">{!rows.length ? d.noRows : mine && d.bots?.size === 0 && !all.some(isMine) ? 'You have no favourites and no bots yet.' : 'No instruments match these filters.'}
-        {rows.length > 0 && <p><button type="button" onClick={() => { pick('all'); setMine(false); document.querySelector<HTMLInputElement>('.split-title [type=checkbox]')?.focus(); /* this button goes away */ }}>Show all instruments</button></p>}</div>}
+        {rows.length > 0 && <p><button type="button" onClick={showAll}>Show all instruments</button></p>}</div>}
     </div>
   </main>;
 }

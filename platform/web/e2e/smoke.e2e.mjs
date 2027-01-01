@@ -3423,8 +3423,9 @@ const LIST_CHECKS = {
     }
     await page.setViewportSize(VIEWPORTS.phone);
     await select.selectOption('crypto');
-    await page.getByRole('button', { name: '3 need you', exact: true }).click();
+    await page.getByRole('button', { name: '3 need you', exact: true }).press('Enter');
     expect(await title.textContent() === 'All instruments' && !await mineBox(page).isChecked() && (await splitNames(page)).length === 64, 'the counter does not open all instruments');
+    expect(await mineBox(page).evaluate((el) => el === document.activeElement), 'the counter goes away and loses the focus');
   },
   'the Desk "Split" says that nothing needs the operator only after five good reads, and keeps the known price faults after a failed read of the health': async (page) => {
     const state = splitState(), notice = page.locator('.split-notice');
@@ -3587,7 +3588,7 @@ const LIST_CHECKS = {
     }
   },
   'the search of the Desk "Split" covers categories and groups, and Enter opens the first match at once': async (page, view) => {
-    const box = searchBox(page), select = page.locator('.category'),nowhere = 'No instrument matches.';
+    const box = searchBox(page), select = page.locator('.category'), nowhere = 'No instrument matches.';
     await openSplit(page, splitState());
     await seesText(page, CALM);
     const finds = async (text, line, first) => {
@@ -3673,7 +3674,7 @@ for (const view of ['rows', 'slim']) for (const [label, check] of Object.entries
 
 const viewSelect = (page) => page.getByRole('combobox', { name: 'View', exact: true }), viewButton = (page, name) => page.getByRole('group', { name: 'View', exact: true }).getByRole('button', { name, exact: true });
 const frames = (page) => page.getByRole('combobox', { name: 'Candle resolution', exact: true });
-// the views of the list with the pressed one in brackets, and the select, whichever shows
+// the view that the visible form of the control shows
 const viewOf = async (page) => (await viewSelect(page).isVisible() ? viewSelect(page).evaluate((el) => el.value) : page.getByRole('group', { name: 'View', exact: true }).locator('[aria-pressed=true]').evaluate((el) => el.textContent.toLowerCase()));
 // Runs in the page: each row whose first name or price is cut or covered, and a page that scrolls sideways.
 const rowFaults = () => {
@@ -3707,6 +3708,8 @@ Object.assign(PAGE_CHECKS, {
     await page.reload({ waitUntil: 'load' });
     await page.locator('.seg [aria-pressed=true]').getByText('L', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     expect(await size() === 'L', `"Standard" has the size ${await size()}`);
+    await page.getByRole('checkbox', { name: /^Only with a bot or agent/ }).uncheck();
+    await page.getByRole('img', { name: /^M5 candles, last 48: / }).first().waitFor({ timeout: SETTLE_CAP_MS }); // of the 480 bars of the answer
     await script.dispose();
     for (const value of ['Rows', 'toString', '', 'L']) {
       await page.evaluate((v) => localStorage.setItem('ms-desk-view', v), value);
@@ -3721,14 +3724,19 @@ Object.assign(PAGE_CHECKS, {
     await shows('slim', 'after a choice with blocked storage');
   },
   'the view control of the Desk "Split" shows words on a wide page and a select on a narrow one, and keeps its place in each view': async (page) => {
-    await openSplit(page, splitState());
-    await seesText(page, CALM);
-    for (const open of [false, true]) {
+    const state = splitState(), counter = page.getByRole('button', { name: '1 needs you', exact: true });
+    state['/portfolio'].portfolio.positions = [paper('XAU/USD')];
+    await openSplit(page, state);
+    await seesText(page, 'Needs you 1');
+    // a category also shows the counter in the head of a page below 1180 px, where the head has the least free width
+    for (const [open, category] of [[false, 'all'], [false, 'crypto'], [true, 'crypto'], [true, 'all']]) {
       if (open) await openCopilot(page);
-      for (const viewport of [...SPLIT_SIZES, { width: 1100, height: 900 }, { width: 1099, height: 900 }]) {
+      await page.locator(`.split-views [value=${category}]`).evaluate((el) => el.click());
+      for (const viewport of [...SPLIT_SIZES, ...[1179, 1100, 1099, 850, 844, 800, 740, 700].map((width) => ({ width, height: 900 })), { width: 740, height: 340 }]) {
         if (open && viewport.width < 1024) continue; // there the copilot covers the page
         await page.setViewportSize(viewport);
-        const width = await page.locator('.page').evaluate((el) => el.clientWidth), when = `${width} px, copilot ${open}`, places = [];
+        const width = await page.locator('.page').evaluate((el) => el.clientWidth), when = `${width} by ${viewport.height} px, ${category}, copilot ${open}`, places = [];
+        expect(await counter.isVisible() === (category !== 'all' && width < 1180), `${when}: the counter`);
         for (const view of ['Rows', 'Slim']) {
           const words = viewButton(page, view), select = viewSelect(page), control = width >= 1100 ? words : select;
           expect(await words.isVisible() === width >= 1100 && await select.isVisible() === width < 1100, `${when}: the control has the wrong form`);

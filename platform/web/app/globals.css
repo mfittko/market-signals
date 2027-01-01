@@ -270,6 +270,9 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 }
 @container page (max-width: 1179px) { .split-title h2 { display: none; } }
 @container page (max-width: 1099px) { .split-title .seg, .bars-note { display: none; } } @container page (min-width: 1100px) { .view-select { display: none; } }
+@container page (min-width: 700px) and (max-width: 899px) { /* beside the counter the category and the search give way, so that the head stays in one row */
+  .split-title:has(> .ghost) > :is(.category, .find) { flex: 1 1 80px; } .split-title:has(> .ghost) > .category { flex-grow: 2; max-width: 180px; } .split-title > .ghost { padding-inline: 8px; }
+}
 @container page (max-width: 699px) {
   /* the controls stand in a second row, and the view control at its right side */
   .split-title { gap: 4px 10px; } .split-title > :is(.category, .find) { flex: 1 1 0; } .split-title:has(> .ghost) .category { flex-grow: 2; } .split-title > .ghost { padding-inline: 8px; } .split-title::after { content: ''; flex-basis: 100%; order: 1; } .split-title > label { order: 2; } .split-title .view-select { margin-left: auto; }

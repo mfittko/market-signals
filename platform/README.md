@@ -449,7 +449,7 @@ instrument in each of them, and the classes `.slim` and `.rows` in `web/app/glob
 - "Candles" holds for "Standard" and "Split" (`ms-desk-gran`). In "Rows", a row and Enter in the search open the instrument in
   this timeframe. "Slim" has no "Candles", and its links name no timeframe. The timeframe of a paused bot comes first.
 - Only a row at most 200 px outside the screen asks for candles. `MiniCandles` keeps the newest 96 bars of an answer for the
-  page, so a change of the view within 29 seconds sends no request.
+  page, so a change of the view within 29 seconds sends no request for an instrument with a stored answer.
 
 A new commodity or index needs its group in `GROUPS` in `web/lib/desk-order.ts`. A unit test compares the groups with
 `config/candle-symbols.json`.
