@@ -169,9 +169,10 @@ scheduled() {
   [ -d "$root" ] || die "scheduled backup: backupDir does not exist: $root"
   # /bin/pwd returns the on-disk case; the builtin keeps the typed case, which a case-insensitive disk would let past
   main="$(cd "$MAIN" && /bin/pwd -P)"
-  # macOS can refuse a launchd job the real path of this folder; the builtin then gives the written path without its ..
+  # macOS can refuse a launchd job the real path of this folder; the builtin then gives the written path without its ..,
+  # but keeps exactly two leading slashes
   real="$(cd "$root" 2>/dev/null && { /bin/pwd -P 2>/dev/null || pwd; })" || real="$root"
-  case "$real/" in "$main"/* | "$MAIN"/*) die "scheduled backup: backupDir is inside the checkout $MAIN: $root" ;; esac
+  case "$real/" in "$main"/* | "$MAIN"/* | /"$main"/* | /"$MAIN"/*) die "scheduled backup: backupDir is inside the checkout $MAIN: $root" ;; esac
   [ -w "$root" ] || die "scheduled backup: backupDir is not writable: $root"
   # the live stack always has its console file; a scheduled backup without it would look healthy and miss the console data
   [ -f "$MAIN/platform/.dev/ms.db" ] || die "scheduled backup: the console file $MAIN/platform/.dev/ms.db is missing"

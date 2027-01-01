@@ -297,7 +297,7 @@ test('scheduled refuses a backupDir inside the checkout also when its real path 
       writeFileSync(join(data, 'settings.json'), JSON.stringify({ backupDir }));
       return run('/bin/pwd() { [ "$PWD" = "$MAIN" ] || { echo "pwd: .: Operation not permitted" >&2; return 1; }; command /bin/pwd "$@"; }; scheduled');
     };
-    for (const root of [main, inside, join(realpathSync(main), 'tmp', 'backups'), `${outside}/../main/tmp/backups`]) {
+    for (const root of [main, inside, `/${inside}`, join(realpathSync(main), 'tmp', 'backups'), `${outside}/../main/tmp/backups`]) {
       const r = scheduled(root);
       assert.equal(r.status, 1, `${root}: ${r.stdout}`);
       assert.match(r.stderr, /^error: scheduled backup: backupDir is inside the checkout .*\n$/);
