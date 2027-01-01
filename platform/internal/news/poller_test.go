@@ -480,6 +480,118 @@ func TestAStopEndsTheReadsAndNothingIsStoredLater(t *testing.T) {
 	})
 }
 
+func TestASlowSourceAnswersFromTheMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var took time.Duration
+		var items []byte
+		var failure error
+		var reads atomic.Int32
+		p := &Poller{Log: slog.New(slog.DiscardHandler), Slow: map[string]func(context.Context) ([]byte, error){
+			"slow": func(ctx context.Context) ([]byte, error) {
+				read := reads.Add(1)
+				took, items, failure := took, items, failure // of the start of this read
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(took):
+				}
+				if read == 7 {
+					panic("changed form")
+				}
+				return items, failure
+			},
+		}}
+		start := time.Now()
+		ask := func(step string, wait time.Duration, want string, wantReads int32) {
+			t.Helper()
+			asked := time.Now()
+			kept, err := p.Kept(t.Context(), "slow")
+			data, _ := json.Marshal(kept)
+			synctest.Wait() // a running read has its copy of the next values now
+			if err != nil || string(data) != want || time.Since(asked) != wait || reads.Load() != wantReads {
+				t.Errorf("%s: %s after %v and %d reads (%v), want %s after %v and %d", step, data, time.Since(asked), reads.Load(), err, want, wait, wantReads)
+			}
+		}
+		answer := func(missing, items string, at time.Duration) string {
+			return fmt.Sprintf(`{"missing":[%s],"lastRead":%q,"items":[%s]}`, missing, start.Add(at).UTC().Format(time.RFC3339), items)
+		}
+		const none = `{"missing":["slow"],"items":[]}`
+		ask("before the start", 0, none, 0)
+		ctx, stop := context.WithCancel(t.Context())
+		p.run = ctx
+		took, items = 5*time.Second, []byte(`["a"]`)
+		go p.pollSlow(ctx)
+		synctest.Wait()
+		ask("during the first read", earlyLimit, none, 1)
+		time.Sleep(2 * time.Second)
+		ask("after the late read", 0, answer("", `"a"`, 0), 1)
+		time.Sleep(4 * time.Minute)
+		ask("before 5 minutes", 0, answer("", `"a"`, 0), 1)
+		time.Sleep(time.Minute) // 5:05.5 after the start
+		second := time.Since(start)
+		items = []byte(`["b"]`)
+		ask("during a later read", earlyLimit, answer(`"slow"`, `"a"`, 0), 2)
+		time.Sleep(2 * time.Second)
+		ask("after the later read", 0, answer("", `"b"`, second), 2)
+		time.Sleep(6 * time.Minute)
+		took, failure = time.Second, errors.New("HTTP 503")
+		ask("a failed read", time.Second, answer(`"slow"`, `"b"`, second), 3)
+		time.Sleep(6 * time.Minute)
+		took, items, failure = never, nil, nil
+		ask("a hanging read", earlyLimit, answer(`"slow"`, `"b"`, second), 4)
+		time.Sleep(slowTimeout)
+		ask("after the limit of a read", 0, answer(`"slow"`, `"b"`, second), 4)
+		time.Sleep(6 * time.Minute)
+		took = time.Second
+		fifth := time.Since(start)
+		ask("an unchanged source", time.Second, answer("", `"b"`, fifth), 5)
+		time.Sleep(time.Until(start.Add(2*slowEvery + 2*time.Second))) // the poll after 30 minutes finds a latest read
+		ask("after the poll", 0, answer("", `"b"`, 2*slowEvery), 6)
+		time.Sleep(6 * time.Minute)
+		ask("a panic", time.Second, answer(`"slow"`, `"b"`, 2*slowEvery), 7)
+		time.Sleep(6 * time.Minute)
+		took = never
+		p.startSlow("slow")
+		synctest.Wait()
+		stopped := time.Now()
+		stop()
+		p.wg.Wait()
+		if time.Since(stopped) != 0 {
+			t.Errorf("the read ended %v after the stop", time.Since(stopped))
+		}
+	})
+}
+
+func TestAHangingSlowSourceDoesNotStopThePoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newQuestions(t, func(*http.Request, string) (time.Duration, bool) { return 0, true })
+		q.DB = testutil.DB(t)
+		if _, _, err := settings.Write(t.Context(), q.DB, settings.FromAPI, map[string]any{"watchers": "A/USD"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		var hanging atomic.Int32
+		q.Slow = map[string]func(context.Context) ([]byte, error){"slow": func(ctx context.Context) ([]byte, error) {
+			hanging.Add(1)
+			defer hanging.Add(-1)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		q.run = nil
+		ctx, stop := context.WithCancel(t.Context())
+		returned := make(chan struct{})
+		go func() { q.Run(ctx); close(returned) }()
+		time.Sleep(pollEvery + time.Second)
+		if n := q.count("yahoo"); n != 1 || hanging.Load() != 1 {
+			t.Errorf("%d polls during %d hanging reads, want 1 and 1", n, hanging.Load())
+		}
+		stop()
+		<-returned
+		if hanging.Load() != 0 {
+			t.Error("Run returned before its slow read")
+		}
+	})
+}
+
 func TestAQuestionDuringThePollAsksEachSourceOnce(t *testing.T) {
 	f := newFakePoll(t, "A/USD", queriesFor("A/USD"))
 	var both sync.WaitGroup

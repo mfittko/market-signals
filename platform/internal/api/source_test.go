@@ -171,8 +171,8 @@ func TestEveryReaderAsksOnlyTheSourceOfTheInstrument(t *testing.T) {
 				if n := oanda.Load(); (n > 0) != (c.symbol == "XAU/USD" && c.off == "") {
 					t.Errorf("%s: %d requests to oanda", name, n)
 				}
-				forming := name == "forming bar" || name == "prediction" // only oanda has one
-				if n := fund.calls.Load(); (n > 0) != (c.symbol == spy.Symbol && c.known && !forming) {
+				// a prediction uses the unfinished bar only of oanda
+				if n := fund.calls.Load(); (n > 0) != (c.symbol == spy.Symbol && c.known && name != "prediction") {
 					t.Errorf("%s: %d requests to the source of the fund", name, n)
 				}
 			}

@@ -235,9 +235,9 @@ func TestInstrumentChangeUnderAFallbackWatchedBotIsRefused(t *testing.T) {
 	}
 }
 
-func TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot(t *testing.T) {
-	if !strings.Contains(settings.ErrNoSignals.Error(), "The chart and the price work without them.") {
-		t.Error("the refusal names no recovery")
+func TestAnInstrumentOfAlpacaGetsNoBotAndIsNoDefaultPair(t *testing.T) {
+	if settings.ErrNoSignals.Error() != "This is not available yet for Alpaca instruments. Signal alerts, the chart and the price work." {
+		t.Errorf("the refusal is %q", settings.ErrNoSignals)
 	}
 	bots := func(pair string, entry map[string]any) map[string]any {
 		return map[string]any{"bots": map[string]any{pair: entry}}
@@ -256,7 +256,6 @@ func TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot(t *testing.T) {
 	}
 	before := load(t, pool)
 	for name, patch := range map[string]map[string]any{
-		"a watched pair":              {"watchers": "WTICO/USD|M5, ALP/SPY|M5"},
 		"a pair of all exchanges":     {"watchers": "ALA/SPY|M5"},
 		"small letters and spaces":    {"watchers": "WTICO/USD|M5, alp / spy"},
 		"a bot that is off":           {"bot": bots("ALP/SPY|M5", off)},
@@ -294,7 +293,7 @@ func TestAMarketWithoutSignalsIsNotWatchedAndGetsNoBot(t *testing.T) {
 		{map[string]any{"watchers": "WTICO/USD|M5"}, nil},
 		{flat(true, ""), nil},
 		{map[string]any{"bot": nil}, nil},
-		{map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5"}, settings.ErrNoSignals},
+		{map[string]any{"watchers": "WTICO/USD|M5,ALP/SPY|M5"}, settings.AlpacaMissing},
 	} {
 		if err := write(step.patch); !errors.Is(err, step.want) {
 			t.Errorf("%v: %v, want %v", step.patch, err, step.want)

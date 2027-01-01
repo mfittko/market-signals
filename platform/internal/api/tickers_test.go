@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -137,7 +138,7 @@ func TestAStockIsStoredOnlyAfterTheConfirmationAndWorksAsAFund(t *testing.T) {
 		sleepUntil(15, 0, 10)
 		for _, frame := range []string{"M1", "M5", "M15", "M30"} {
 			for _, tile := range []string{"", "&tile=1"} {
-				if got := want(t, s, "GET", "/api/v1/instruments/alp-aapl/live?granularity="+frame+tile, "", "200"); !strings.Contains(got, `"close":501`) {
+				if got := want(t, s, "GET", "/api/v1/instruments/alp-aapl/live?granularity="+frame+tile, "", "200"); !strings.Contains(got, `"close":501`) || strings.Contains(got, `"complete":false`) != (tile == "") {
 					t.Errorf("%s%s: %.200s", frame, tile, got)
 				}
 			}
@@ -155,11 +156,11 @@ func TestAStockIsStoredOnlyAfterTheConfirmationAndWorksAsAFund(t *testing.T) {
 
 		rule := fmt.Sprintf(`{"version":1,"instrument":"ALP/AAPL","timeframe":"M5","conditions":[%s],"expiresAt":%q}`, closeBelow, time.Now().Add(24*time.Hour).Format(time.RFC3339Nano))
 		for _, c := range []struct{ name, method, path, body, code, text string }{
-			{"a watched pair", "PATCH", "settings", `{"baseRevision":1,"watchers":"ALP/AAPL|M5"}`, "409 market_without_signals", settings.ErrNoSignals.Error()},
+			{"a watched pair in H1", "PATCH", "settings", `{"baseRevision":1,"watchers":"ALP/AAPL|H1"}`, "400 alpaca_timeframe", "Choose M1, M5, M15 or M30."},
 			{"a bot", "PATCH", "settings", `{"baseRevision":1,"bot":{"bots":{"ALP/AAPL|M5":{"enabled":true}}}}`, "409 market_without_signals", settings.ErrNoSignals.Error()},
 			{"an agent", "POST", "agents", `{"id":"a","instrument":"ALP/AAPL","granularity":"M5","runtime":"llm"}`, "400", settings.ErrNoSignals.Error()},
 			{"a prediction", "POST", "predict", `{"instrument":"ALP/AAPL","granularity":"M5"}`, "400", settings.ErrNoSignals.Error()},
-			{"an alert rule", "POST", "alert-rules", rule, "400", errNoAlerts.Error()},
+			{"an alert rule", "POST", "alert-rules", rule, "400", settings.ErrNoSignals.Error()},
 		} {
 			if got := want(t, s, c.method, "/api/v1/"+c.path, c.body, c.code); !strings.Contains(got, c.text) {
 				t.Errorf("%s: %s", c.name, got)
@@ -223,7 +224,7 @@ func onlyATicker(t *testing.T) {
 	}
 	want(t, s, "GET", "/api/v1/instruments/alp-brkb/live?granularity=M5", "", "200")
 	if got, asked := storedFunds(t, d), n.requests(); !strings.Contains(got, "ALP/BRKB alpaca BRK.B stock") ||
-		!slices.Equal(asked, []string{"paper-api.alpaca.markets/v2/assets/AAPL", "paper-api.alpaca.markets/v2/assets/BRK.B", "data.alpaca.markets/v2/stocks/bars BRK.B"}) {
+		!slices.Equal(asked, []string{"paper-api.alpaca.markets/v2/assets/AAPL", "paper-api.alpaca.markets/v2/assets/BRK.B", "data.alpaca.markets/v2/stocks/bars BRK.B", "data.alpaca.markets/v2/stocks/bars BRK.B"}) { // M5 and M1, and no price on a Saturday
 		t.Errorf("stored %s, asked %v", got, asked)
 	}
 	for _, path := range []string{"/api/v1/sources/oanda/instruments", "/api/v1/sources/none/instruments"} {
@@ -319,45 +320,108 @@ func TestTheLimitOfAddedMarketsHoldsForTwoRequestsAtOnce(t *testing.T) {
 	want(t, s, "POST", addRoute, addBody("F", true), "200")
 }
 
-// The Desk polls each price every 2 seconds and each tile every 30 seconds. Here, the tile is asked with each price in the
-// first two minutes and every 10 seconds after them.
-func TestTwentyAlpacaMarketsKeepTheRequestLimit(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		n := newStocks()
-		get := memoryServer(t, marketdata.NewAlpacaSource(dataSourceKey, n, slog.New(slog.DiscardHandler)))
-		slugs := []string{"alp-spy", "alp-qqq", "alp-gld", "alp-uso"}
-		for i := range 16 {
-			slugs = append(slugs, "alp-t"+string(rune('a'+i)))
+// pairStore is the store of a keeper in memory for watched pairs of a new source.
+type pairStore struct {
+	marketdata.Store // nil, because only the pairs of oanda need its other methods
+	watchers         string
+	bars             map[string][]marketdata.Candle
+}
+
+func (s pairStore) Settings(context.Context) (map[string]any, error) {
+	return map[string]any{"watchers": s.watchers}, nil
+}
+func (pairStore) Pairs(context.Context) ([]string, error) { return nil, nil }
+func (s pairStore) Newest(ctx context.Context, inst, gran string) (time.Time, bool, error) {
+	last, err := s.Recent(ctx, inst, gran, 1)
+	if len(last) == 0 {
+		return time.Time{}, false, err
+	}
+	return last[0].Time, true, err
+}
+func (s pairStore) Recent(_ context.Context, inst, gran string, n int) ([]marketdata.Candle, error) {
+	bars := s.bars[inst+"|"+gran]
+	return bars[max(0, len(bars)-n):], nil
+}
+func (s pairStore) Upsert(_ context.Context, inst, gran string, rows []marketdata.Candle) (int, error) {
+	bars := s.bars[inst+"|"+gran]
+	for _, c := range rows {
+		if len(bars) == 0 || c.Time.After(bars[len(bars)-1].Time) {
+			bars = append(bars, c)
 		}
-		sleepUntil(15, 0, 20)   // the next window is due within the first minute
-		for poll := range 300 { // 10 minutes
-			paths := []string{"/price", "/live?granularity=M1&tile=1"}
-			if poll >= 60 && poll%5 != 0 {
-				paths = paths[:1]
-			}
-			for _, slug := range slugs {
-				for _, path := range paths {
-					if code, body := get(slug + path); code != 200 {
-						t.Fatalf("%s%s: %d %.200s", slug, path, code, body)
-					}
+	}
+	s.bars[inst+"|"+gran] = bars
+	return len(rows), nil
+}
+
+// The Desk polls each price every 2 seconds and each tile every 30 seconds. Here, the tile is asked with each price in the
+// first two minutes and every 10 seconds after them. One page is open in another timeframe, and the keeper keeps the pair of
+// each tile in M1, from several seconds of the minute on.
+func TestTwentyAlpacaMarketsKeepTheRequestLimit(t *testing.T) {
+	for _, second := range []int{4, 20, 50} {
+		t.Run(fmt.Sprintf("from second %d on", second), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) { twentyMarkets(t, second) })
+		})
+	}
+}
+
+func twentyMarkets(t *testing.T, second int) {
+	n, log := newStocks(), slog.New(slog.DiscardHandler)
+	source := marketdata.NewAlpacaSource(dataSourceKey, n, log)
+	get := memoryServer(t, source)
+	slugs := []string{"alp-spy", "alp-qqq", "alp-gld", "alp-uso"}
+	for i := range 16 {
+		slugs = append(slugs, "alp-t"+string(rune('a'+i)))
+	}
+	store := pairStore{bars: map[string][]marketdata.Candle{}}
+	for _, slug := range slugs {
+		store.watchers += strings.ToUpper(strings.Replace(slug, "-", "/", 1)) + "|M1,"
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	var sweeps sync.WaitGroup
+	sleepUntil(15, 0, second) // the next window is due within the first minute
+	sweeps.Go(func() {
+		(&marketdata.Keeper{Store: store, Feeds: marketdata.NewFeeds(memoryInstruments(t), source), Log: log}).Run(ctx)
+	})
+	for poll := range 300 { // 10 minutes
+		if code, body := get("alp-spy/live?granularity=M5"); code != 200 {
+			t.Fatalf("the open page: %d %.200s", code, body)
+		}
+		paths := []string{"/price", "/live?granularity=M1&tile=1"}
+		if poll >= 60 && poll%5 != 0 {
+			paths = paths[:1]
+		}
+		for _, slug := range slugs {
+			for _, path := range paths {
+				if code, body := get(slug + path); code != 200 {
+					t.Fatalf("%s%s: %d %.200s", slug, path, code, body)
 				}
 			}
-			time.Sleep(2 * time.Second)
 		}
-		most := 0 // in any 60 seconds
-		for i, first := range n.at {
-			j := i
-			for j < len(n.at) && n.at[j].Sub(first) < time.Minute {
-				j++
-			}
-			most = max(most, j-i)
+		time.Sleep(2 * time.Second)
+	}
+	stop()
+	sweeps.Wait()
+	most := 0 // in any 60 seconds
+	for i, first := range n.at {
+		j := i
+		for j < len(n.at) && n.at[j].Sub(first) < time.Minute {
+			j++
 		}
-		t.Logf("at most %d requests in a minute, %d in 10 minutes", most, len(n.at))
-		if most >= 200 || most < 120 { // 20 markets with 6 prices each are the least
-			t.Errorf("%d requests in a minute, want 120 to 199", most)
+		most = max(most, j-i)
+	}
+	t.Logf("at most %d requests in a minute, %d in 10 minutes", most, len(n.at))
+	if most >= 200 || most < 140 { // 20 markets with 6 prices and a request of the keeper each are the least
+		t.Errorf("%d requests in a minute, want 140 to 199", most)
+	}
+	for pair, bars := range store.bars {
+		if last := bars[len(bars)-1].Time; time.Since(last) > 3*time.Minute {
+			t.Errorf("the newest bar of %s is from %s", pair, last)
 		}
-	})
+	}
+	if len(store.bars) != 20 {
+		t.Errorf("the keeper stored the bars of %d pairs, want 20", len(store.bars))
+	}
 }
 
 func TestAFaultyStockLeavesTheSourceUsable(t *testing.T) {
@@ -428,7 +492,7 @@ func TestASymbolThatIsUsedAgainShowsNothingOfTheOldMarket(t *testing.T) {
 		time.Sleep(11 * time.Second) // the next price is due
 		n.delay = time.Second        // a price and a window of the old market still load during the removal
 		var reads sync.WaitGroup
-		for _, path := range []string{"live?granularity=M15", "price"} {
+		for _, path := range []string{"live?granularity=M15&tile=1", "price"} { // a page would first wait for the price
 			reads.Go(func() { send(s, "GET", at+path, "") })
 		}
 		synctest.Wait()
@@ -443,6 +507,14 @@ func TestASymbolThatIsUsedAgainShowsNothingOfTheOldMarket(t *testing.T) {
 				}
 			}
 			time.Sleep(6 * time.Second) // the old reads have ended, and the first new price is still kept
+		}
+		synctest.Wait()
+		n.delay = 0
+		time.Sleep(10 * time.Second) // a new price is due
+		for _, frame := range []string{"M5", "M15"} {
+			if got := want(t, s, "GET", at+"live?granularity="+frame, "", "200"); !strings.Contains(got, `"open":21,"high":21,"low":20.5,"close":20.5,"volume":0,"complete":false`) {
+				t.Errorf("%s has no unfinished bar of the new market", frame)
+			}
 		}
 	})
 }

@@ -151,16 +151,19 @@ func TestGranularitiesMatchNode(t *testing.T) {
 	}
 }
 
-// An older store can hold a pair whose bars the program does not store. It starts no cycle.
-func TestAPairWithoutSignalsStartsNoCycle(t *testing.T) {
-	vals := map[string]any{"watchers": "ALP/SPY|M5,ALA/SPY|M30,alp/qqq|M15,WTICO/USD|M5"}
+// The pairs of Alpaca have an own list. An older store can hold a pair that has no signals, which starts no cycle.
+func TestThePairsOfAlpacaAreNotAmongThoseOfOanda(t *testing.T) {
+	vals := map[string]any{"watchers": "ALP/SPY|M5,ALP/AAPL|M30,ALP/QQQ|H1,ALA/SPY|H4,alp/qqq|M15,WTICO/USD|M5"}
 	if got := Watched(vals, "M5"); !slices.Equal(got, []string{"WTICO/USD"}) {
 		t.Errorf("Watched M5 = %v", got)
 	}
-	if got := Granularities(vals); !slices.Equal(got, []string{"M5"}) {
+	if got := WatchedAlpaca(vals, "M5"); !slices.Equal(got, []string{"ALP/SPY"}) {
+		t.Errorf("WatchedAlpaca M5 = %v", got)
+	}
+	if got := Granularities(vals); !slices.Equal(got, []string{"M30", "M5"}) {
 		t.Errorf("Granularities = %v", got)
 	}
-	if got := Granularities(map[string]any{"instrument": "ALP/SPY"}); len(got) != 0 {
+	if got := Granularities(map[string]any{"instrument": "ALA/SPY"}); len(got) != 0 {
 		t.Errorf("Granularities of the default pair = %v", got)
 	}
 }

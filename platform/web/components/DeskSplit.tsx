@@ -1,12 +1,13 @@
 'use client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { money, noSignals, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { BotBadge, type Grans } from '@/lib/bots';
 import { ATTENTION, findItems, isMine, marksOf, needCount, PAPER, rankItems, readText, sectionsOf, shortName, viewsOf, type Mark, type Ranked, type View } from '@/lib/desk-order';
 import { barMs } from '@/lib/forming-bar';
 import { priceStopped } from '@/lib/health-text';
+import { mergeMatches, type useInstrumentSearch } from '@/lib/instrument-search';
 import { liveTitle, useLivePrice } from '@/lib/live-price';
 import { oldPrice, oldTrade, timeMs, when } from '@/lib/time';
 import { MiniCandles } from '@/components/MiniCandles';
@@ -47,7 +48,7 @@ const agentText = (a: DeskRow['agents'][number]) => `${a.name}, ${a.granularity}
 type Props = {
   rows: DeskRow[] | null; favs: string[]; bots: Map<string, Grans> | null; isActive: (r: DeskRow) => boolean | undefined; pausedGran: (symbol: string) => string | undefined;
   faults: Health['degraded']; agentPositions: ShadowPosition[]; paperPositions: PaperPosition[]; now: number; lost: boolean; healthy: boolean; reads: [string, boolean | undefined][];
-  typed: string; query: string; search: (text: string) => void; finder: (onEnter: () => void, hint?: string) => ReactNode; foundLine: (matches: number) => ReactNode;
+  search: ReturnType<typeof useInstrumentSearch>; finder: (hint?: string) => ReactNode; foundLine: (matches: number) => ReactNode;
   href: (r: DeskRow, gran?: string) => string; star: (r: DeskRow) => ReactNode; warnings: (r: DeskRow, look: string, short?: string) => ReactNode;
   load: (key: string) => string | null; save: (key: string, value: string) => void; gran: string; candles: (note: string) => ReactNode;
   equity?: number; readAt: number; swingLines?: ReactNode[]; noRows: string;
@@ -62,7 +63,7 @@ export function DeskSplit(d: Props) {
   const display = DISPLAYS.find((v) => v.id === displayId) ?? ROWS;
   const show = (id: string) => { setDisplayId(id); d.save(DISPLAY_KEY, id); };
   const href = (r: DeskRow) => d.href(r, display.bars ? d.gran : undefined); // the chart opens in the timeframe that the list shows
-  const rows = d.rows ?? [], { query } = d;
+  const rows = d.rows ?? [], { found, clear, opened } = d.search, { query } = found;
   const attention = d.agentPositions.filter((p) => p.needsAttention);
   const all = rankItems(rows.map((row) => {
     const { symbol } = row, at = row.lastSignal && row.lastSignalAt ? timeMs(row.lastSignalAt) : 0;
@@ -77,19 +78,15 @@ export function DeskSplit(d: Props) {
 
   const views = viewsOf(rows), view = views.find((v) => v.id === chosen) ?? views[0];
   const of = (v: View) => all.filter((i) => v.has(i.row) && (!mine || isMine(i)));
-  const list = query ? findItems(all, query) : of(view);
+  const list = query ? mergeMatches(findItems(all, query).map((i) => i.row.symbol), found).flatMap((s) => all.filter((i) => i.row.symbol === s)) : of(view);
   const sections = query || view.id !== 'all' ? [] : sectionsOf(list, loneCount);
   const need = needCount(all, loneCount), needText = `${need} need${need === 1 ? 's' : ''} you`;
   const counter = need > 0 && (!!query || view.id !== 'all' || mine);
-  const pick = (id: string) => { setChosen(id); d.search(''); };
-  const only = (on: boolean) => { setMine(on); d.search(''); };
+  const pick = (id: string) => { setChosen(id); clear(); };
+  const only = (on: boolean) => { setMine(on); clear(); };
   // the button that calls this goes away, so the focus moves to a control that stays
   const showAll = () => { pick('all'); setMine(false); document.querySelector<HTMLInputElement>('.split-title [type=checkbox]')?.focus(); };
-  const openFirst = () => {
-    const text = d.typed.trim().toLowerCase(), first = text && findItems(all, text)[0];
-    if (text) d.search(d.typed); // now, without the wait of the box
-    if (first) router.push(href(first.row));
-  };
+  useEffect(() => { if (opened && list[0]) router.push(href(list[0].row)); }, [opened]); // only for Enter, so a later read opens nothing
 
   const item = (i: Ranked, heading?: ReactNode) => {
     const r = i.row, agents = r.agents.filter((a) => a.enabled).length, side = r.lastSignal === 'buy' ? 'Buy' : 'Sell', paused = d.pausedGran(r.symbol), papers = d.paperPositions.filter((p) => p.instrument === r.symbol);
@@ -120,8 +117,9 @@ export function DeskSplit(d: Props) {
   const items = (list: Ranked[]) => list.map((i) => item(i));
   // the role stays in the markup, because WebKit hides a list without bullets from VoiceOver
   // the key starts each row anew in another view, so a row that was near the screen only in "Slim" asks for no candles in "Rows"
-  const lines = (content: ReactNode, look = display.id) => <ul key={look} className={`split-lines ${look}`} role="list">{content}</ul>;
-  const wall = (content: ReactNode) => <ul key={display.id} className={`wall ${display.id}`} role="list">{content}</ul>;
+  const byLine = query ? ' by-line' : ''; // a late match of a search changes nothing that already shows
+  const lines = (content: ReactNode, look = display.id) => <ul key={look} className={`split-lines ${look}${byLine}`} role="list">{content}</ul>;
+  const wall = (content: ReactNode) => <ul key={display.id} className={`wall ${display.id}${byLine}`} role="list">{content}</ul>;
   const folded = list.filter((i) => i.folded).length;
   const needs = (list: Ranked[]) => {
     const paper = lonePaper.map((p) => <li key={`paper ${p.id}`} className="split-row"><Link href="/portfolio"><strong>{p.instrument}</strong><span className="split-facts small">{paperText(p)}</span></Link></li>);
@@ -155,7 +153,7 @@ export function DeskSplit(d: Props) {
       <div className="split-title"><h2>{query ? 'All instruments' : `${view.name}${mine ? ', only mine' : ''}`}</h2>
         {/* a search has an entry of its own, because a choice of the entry that is already selected fires no change */}
         <select className="category" aria-label="Category" value={query ? '' : view.id} onChange={(e) => pick(e.target.value)}>{query && <option value="" hidden>All instruments</option>}{views.map((v) => <option key={v.id} value={v.id}>{v.sub && '\u2003'}{v.name}{d.rows && ` (${of(v).length})`}</option>)}</select>
-        {d.finder(openFirst, counter ? 'Find' : undefined) /* beside the counter a narrow head has no room for the long hint */}
+        {d.finder(counter ? 'Find' : undefined) /* beside the counter a narrow head has no room for the long hint */}
         {counter && <button type="button" className="ghost" onClick={showAll}>{needText}</button>}
         {display.bars > 0 && d.candles(`${display.bars} bars, ${spanText(d.gran, display.bars)}`)}
         {/* the width of the page shows one of the two forms */}

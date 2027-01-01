@@ -1,11 +1,15 @@
 package chat
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/news"
 )
 
 func TestTruthSocialPostsMatchesNode(t *testing.T) {
@@ -22,7 +26,7 @@ func TestTruthSocialPostsMatchesNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, archive := range [][]byte{recording, fixture.Posts} {
-		posts, err := truthSocialPosts(archive, nil, fixture.Now)
+		posts, err := truthSocialPosts(archive, 24, fixture.Now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +45,6 @@ func TestTruthSocialPostsMatchesNode(t *testing.T) {
 }
 
 func TestTruthSocialPostsLookback(t *testing.T) {
-	now := time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		hours any
 		want  int
@@ -49,22 +52,27 @@ func TestTruthSocialPostsLookback(t *testing.T) {
 		{1, 1}, {float64(336), 336}, {12.0, 12},
 		{nil, 24}, {0, 24}, {-1, 24}, {337, 24}, {1.5, 24}, {"1", 24}, {true, 24},
 	} {
-		start := now.Add(-time.Duration(tc.want) * time.Hour)
-		archive := []byte(`[{"id":0,"created_at":"` + start.Format(time.RFC3339) + `","text":"start"}]`)
-		for _, offset := range []time.Duration{0, time.Millisecond} {
-			posts, err := truthSocialPosts(archive, tc.hours, now.Add(offset))
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now().Add(-time.Duration(tc.want) * time.Hour)
+			posts, err := ReadPosts([]byte(`[{"id":0,"created_at":"`+start.UTC().Format(time.RFC3339)+`","text":"start"}]`), time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if posts == nil || (len(posts) == 1) != (offset == 0) {
-				t.Errorf("hours=%#v offset=%v: got %#v", tc.hours, offset, posts)
-			}
-		}
+			g := &ToolGateway{Archive: func(context.Context) ([]byte, error) {
+				return json.Marshal(news.Kept{Missing: []string{}, LastRead: "then", Items: posts})
+			}}
+			args, _ := json.Marshal(map[string]any{"hours": tc.hours})
+			checkTool(t, g, "truthsocial_posts", string(args), `{"missing":[],"lastRead":"then","items":`+string(posts)+`}`)
+			time.Sleep(time.Millisecond)
+			checkTool(t, g, "truthsocial_posts", string(args), `{"missing":[],"lastRead":"then","items":[]}`)
+		})
 	}
 }
 
-func TestTruthSocialPostsMalformedArchive(t *testing.T) {
-	if _, err := truthSocialPosts([]byte("["), nil, time.Time{}); err == nil {
-		t.Fatal("expected invalid JSON error")
+func TestReadPostsRefusesAnArchiveWithoutPosts(t *testing.T) {
+	for _, archive := range []string{"[", "[]", "{}", `[{"id":1,"created_at":"2026-07-01T11:59:59Z","text":"too old"}]`} {
+		if out, err := ReadPosts([]byte(archive), time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC)); err == nil {
+			t.Errorf("%s gives %s", archive, out)
+		}
 	}
 }

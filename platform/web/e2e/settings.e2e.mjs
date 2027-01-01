@@ -103,9 +103,10 @@ async function startStack(goSettings) {
       store.prepare("UPDATE settings SET value = json_quote(json_extract(value, '$') || ', ' || ?) WHERE key = 'watchers'").run(pair);
       store.close();
     },
-    addFund() { // as the route of the first funds stores it, which needs a key
+    addAlpaca(ticker, kind) { // as the routes of the card "Alpaca prices" store it, which need a key
       const store = new DatabaseSync(db);
-      store.exec("PRAGMA busy_timeout = 5000; INSERT INTO instruments (symbol, name, market, source, provider_symbol, kind) VALUES ('ALP/SPY', 'S&P 500 fund (SPY, Alpaca, one exchange)', 'funds', 'alpaca', 'SPY', 'etf')");
+      store.exec('PRAGMA busy_timeout = 5000');
+      store.prepare("INSERT INTO instruments (symbol, name, market, source, provider_symbol, kind) VALUES ('ALP/' || ?1, ?1, ?2, 'alpaca', ?1, ?3)").run(ticker, kind === 'etf' ? 'funds' : 'stocks', kind);
       store.close();
     },
     halt(halted) {
@@ -3066,8 +3067,8 @@ const NO_KEY = ['off', 'no_key', 'No Alpaca key is connected.'];
 const REFUSED = ['fault', 'key_refused', 'Alpaca refused the key. Connect a new key of the test account.'];
 const WORKS = ['ok', null, 'Prices of one exchange (IEX), without delay. One exchange shows only a small part of the trades.'];
 const SILENT = ['fault', 'timeout', 'Alpaca gives no usable answer right now. The program tries again within one minute.'];
-const ADDED = 'Charts and prices work now. Signal alerts for these instruments are not available yet.';
-const NO_SIGNALS = 'Signals for this instrument are not available yet, because the program does not store its bars. The chart and the price work without them.';
+const ADDED = 'Charts and prices work now. For signal alerts, tick "Signal alerts" on the page of an instrument.';
+const NO_SIGNALS = 'This is not available yet for Alpaca instruments. Signal alerts, the chart and the price work.';
 const stockOf = (ticker, name = 'Apple Inc. Common Stock') => ({ symbol: `ALP/${ticker.replace('.', '')}`, name: `${name} (${ticker}, Alpaca, one exchange)`, ticker });
 // The prepared answers of the card "Alpaca prices". add answers a click, and without it the click stores the funds. sent
 // holds the requests for one ticker, and each one takes the next entry of answers, or else the change is stored.
@@ -3201,13 +3202,40 @@ await scenario('after a lost answer to the click the card shows the added funds 
   }
 });
 
-await scenario('the Settings page offers no signals and no bot of a fund, and a stored pair or bot can only be removed or switched off', 390, async ({ stack, open }) => {
-  stack.addFund();
+const ON_ITS_PAGE = 'To add an Alpaca instrument, open it on the Desk and tick "Signal alerts".';
+await scenario('the table of the signal alerts holds a fund or a stock only while it is watched, and no bot of it can be switched on', 390, async ({ stack, open }) => {
   const page = await open('/settings#alerts');
   await ready(pairBox(page, 'SMOKE/TEST M5')); // not watched, so its row comes from the list of all instruments
-  assert.equal(await pairBox(page, 'ALP/SPY M5').count(), 0, 'the table offers the fund');
+  await lacks(watchersOf(page), ON_ITS_PAGE);
+  for (const { ticker } of FUNDS) stack.addAlpaca(ticker, 'etf');
+  for (let i = 0; i < 16; i++) stack.addAlpaca(`T${i}`, 'stock');
+  const rows = () => watchersOf(page).getByRole('row').filter({ hasText: 'ALP/' }).locator('td:first-child').allTextContents();
+  await page.reload();
+  await shows(watchersOf(page), ON_ITS_PAGE);
+  await ready(pairBox(page, 'SMOKE/TEST M5'));
+  assert.deepEqual(await rows(), [], 'the table offers an Alpaca instrument');
+  const columns = () => watchersOf(page).getByRole('columnheader').allTextContents();
+  assert.deepEqual(await columns(), ['Instrument', 'M1', 'M5', 'M15', 'H1']);
 
-  stack.watch('ALP/SPY|M5');
+  stack.watch('ALP/SPY|M5, ALP/T3|M30');
+  await page.reload();
+  await ticked(pairBox(page, 'ALP/T3 M30'), true);
+  assert.deepEqual(await rows(), ['ALP/SPY', 'ALP/T3']);
+  assert.deepEqual(await columns(), ['Instrument', 'M1', 'M5', 'M15', 'M30', 'H1']);
+  for (const [symbol, m30, h1] of [['ALP/SPY', 1, 0], ['ALP/T3', 1, 0], ['SMOKE/TEST', 0, 1]]) {
+    assert.deepEqual([await pairBox(page, `${symbol} M30`).count(), await pairBox(page, `${symbol} H1`).count()], [m30, h1], `the boxes of ${symbol} for M30 and H1`);
+  }
+  for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
+    await page.setViewportSize({ width, height });
+    await pairBox(page, 'ALP/SPY M5').scrollIntoViewIfNeeded();
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      await fits(page);
+      assert.equal(await watchersOf(page).locator('.scroll').evaluate((el) => el.scrollWidth <= el.clientWidth), true, `the table scrolls sideways at ${width} px`);
+      await page.screenshot({ path: join(OUT, `settings-alpaca-table-${width}-${colorScheme}.png`) });
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 900 });
   stack.enableBot('ALP/SPY|M5');
   await page.goto(BASE + '/bots');
   await ready(fieldOf(page, 'Instrument'));
@@ -3223,10 +3251,10 @@ await scenario('the Settings page offers no signals and no bot of a fund, and a 
 
   await page.goto(BASE + '/settings#alerts');
   await ticked(pairBox(page, 'ALP/SPY M5'), true);
-  await pairBox(page, 'ALP/SPY M15').click();
-  await says(watchersOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
-  await pairBox(page, 'ALP/SPY M5').click();
-  await says(watchersOf(page), 'status', 'Signal alerts for ALP/SPY M5 are off.');
+  for (const pair of ['ALP/SPY M5', 'ALP/T3 M30']) {
+    await pairBox(page, pair).click();
+    await says(watchersOf(page), 'status', `Signal alerts for ${pair} are off.`);
+  }
   assert.equal((await stack.stored()).settings.watchers, BOTS_OFF.watchers);
   await fits(page);
 
@@ -3250,13 +3278,14 @@ const FUND_BARS = Array.from({ length: 60 }, (_, i) => {
 });
 const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
 const FUND_FRAMES = ['M1', 'M5', 'M15', 'M30'];
-// The routes of a fund at the address of the seeded instrument, because the console server knows only that address.
+// The routes of a fund at the address of the seeded instrument, because the console server knows only that address. fund can
+// name another instrument with its symbol, name and market.
 const prepareFund = async (context, fund) => {
   const at = '**/api/v1/instruments/smoke-test';
   await context.route(`${at}?*`, (route) => {
     const granularity = new URL(route.request().url()).searchParams.get('granularity') ?? 'M5';
     return route.fulfill({ json: {
-      symbol: 'ALP/SPY', slug: 'smoke-test', name: FUNDS[2].name, market: 'funds', granularity, granularities: FUND_FRAMES.map((g) => ({ granularity: g, candles: 0, last: null })), candles: [], signals: [], trades: [], agents: [],
+      symbol: fund.symbol ?? 'ALP/SPY', slug: 'smoke-test', name: fund.name ?? FUNDS[2].name, market: fund.market ?? 'funds', granularity, granularities: FUND_FRAMES.map((g) => ({ granularity: g, candles: 0, last: null })), candles: [], signals: [], trades: [], agents: [],
       botState: { configured: false, enabled: false, halted: false, strategyName: null, strategyRef: null, openPosition: null }, botDecisions: {} } });
   });
   await context.route(at, (route) => route.fallback({ url: `${route.request().url()}?granularity=M5` }));
@@ -3284,14 +3313,14 @@ const prepareDesk = async (context, funds) => {
 };
 const resolution = (page) => page.getByRole('combobox', { name: 'Candle resolution', exact: true });
 const showAll = (page) => page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
-const NOT_OFFERED = 'Signal alerts, agents and predictions are not available yet for this instrument.';
+const NOT_OFFERED = 'Bots, agents, predictions and alert rules are not available yet for this instrument.';
 
-await scenario('the page of a fund offers no signal alerts, no agent and no prediction, and another page offers all three', 1280, async ({ open, context }) => {
+await scenario('the page of a fund offers signal alerts, but no agent and no prediction, and another page offers all three', 1280, async ({ open, context }) => {
   const asked = new Set();
   context.on('request', (r) => { const [, part] = /\/api\/v1\/(predictions|predict|strategies|agents|runs)\b/.exec(r.url()) ?? []; if (part) asked.add(part); });
   const page = await open('/instruments/smoke-test');
-  const offers = [alertsBox(page), page.getByRole('button', { name: 'Predict now', exact: true }), page.getByRole('group', { name: 'Agents', exact: true })];
-  for (const offer of offers) await offer.waitFor();
+  const offers = [page.getByRole('button', { name: 'Predict now', exact: true }), page.getByRole('group', { name: 'Agents', exact: true })];
+  for (const offer of [alertsBox(page), ...offers]) await offer.waitFor();
   await lacks(page.locator('main'), NOT_OFFERED);
   assert.deepEqual([...asked].sort(), ['predictions', 'strategies']);
 
@@ -3301,9 +3330,51 @@ await scenario('the page of a fund offers no signal alerts, no agent and no pred
   await shows(page.locator('main'), NOT_OFFERED);
   await page.locator('.chart-aside').getByText(/spread 0\.04$/).waitFor();
   await page.waitForLoadState('networkidle').catch(() => {}); // the price polls every 2 s, so a slow machine may never be idle
+  await ready(alertsBox(page));
   for (const offer of offers) assert.equal(await offer.count(), 0, `the page of a fund offers ${offer}`);
   assert.deepEqual([...asked], [], 'the page of a fund asks for a part that it does not offer');
 }, { ...BOTS_OFF, TYPESAFE_API_KEY: 'invented', predictionEnabled: '1' });
+
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
+  await scenario(`the signal alerts of a fund and of a stock are switched on and off on their pages at a height of ${height} px`, width, async ({ stack, open, context }) => {
+    const fund = { open: true };
+    await prepareFund(context, fund);
+    for (const shown of [{}, { ...stockOf('AAPL'), market: 'stocks' }]) {
+      Object.assign(fund, shown);
+      const symbol = fund.symbol ?? 'ALP/SPY';
+      const page = await open('/instruments/smoke-test');
+      await page.setViewportSize({ width, height });
+      // the tab is older than the removal of the instrument
+      await ready(alertsBox(page));
+      await alertsBox(page).click();
+      await says(alertsOf(page), 'alert', 'Not saved. This Alpaca instrument does not exist or was removed. Add it again in Settings, tab Providers.');
+      await ticked(alertsBox(page), false);
+      await fits(page);
+      stack.addAlpaca(symbol.slice(4), fund.symbol ? 'stock' : 'etf');
+      for (const on of [true, false]) {
+        await ready(alertsBox(page));
+        await alertsBox(page).click();
+        await says(alertsOf(page), 'status', `Saved. Signal alerts for ${symbol} M5 are ${on ? 'on' : 'off'}.`);
+        await ticked(alertsBox(page), on);
+        assert.equal((await stack.stored()).settings.watchers, BOTS_OFF.watchers + (on ? `, ${symbol}|M5` : ''));
+        for (const colorScheme of ['light', 'dark']) {
+          await page.emulateMedia({ colorScheme });
+          await fits(page);
+          if (on) await page.screenshot({ path: join(OUT, `settings-alpaca-alerts-${symbol.slice(4)}-${width}-${colorScheme}.png`) });
+        }
+      }
+      await page.close();
+    }
+    stack.watch(['A', 'B', 'C', 'D', 'E'].flatMap((t) => FUND_FRAMES.map((g) => `ALP/${t}|${g}`)).join(', '));
+    const page = await open('/instruments/smoke-test');
+    await page.setViewportSize({ width, height });
+    await ready(alertsBox(page));
+    await alertsBox(page).click();
+    await says(alertsOf(page), 'alert', 'Not saved. 20 pairs of Alpaca instruments are watched already, which is the limit. Stop watching another Alpaca pair first.');
+    await ticked(alertsBox(page), false);
+    await fits(page);
+  }, BOTS_OFF);
+}
 
 await scenario('the Settings page and the page of a fund show why an alert rule is refused', 390, async ({ stack, open, context }) => {
   const rule = { version: 1, instrument: 'ALP/SPY', timeframe: 'M5', conditions: [{ kind: 'close_beyond', dir: 'below', level: 500, threshold: 0 }], cooldownBars: 5, mode: 'once', expiresAt: new Date(Date.now() + 86400_000).toISOString() };
@@ -3311,7 +3382,7 @@ await scenario('the Settings page and the page of a fund show why an alert rule 
   const answer = await fetch(`${stack.url}/alert-rules`, { method: 'POST', body: JSON.stringify(rule) });
   const { error } = await answer.json();
   assert.equal(answer.status, 400);
-  assert.match(error, /Choose another instrument\.$/);
+  assert.equal(error, NO_SIGNALS);
   await prepareFund(context, { open: true });
   const frames = [{ type: 'turn', id: 'go:message:e2e' }, { type: 'card', id: 'card:e2e', action: 'draft_alert_rule', object: 'ALP/SPY M5', old: null, new: rule, notes: [], watched: false }, { type: 'done', reply: 'The card shows it.' }];
   await context.route('**/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
@@ -3684,7 +3755,7 @@ await scenario('the button for the first funds stays beside four stocks, and the
 }, BOTS_OFF);
 
 const IN_USE = 'This instrument cannot be removed now. ALP/BRKB, Paper bot M5: Switch the bot off.';
-for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
   await scenario(`the ticker field, the list and both dialogs are readable at a height of ${height} px`, width, async ({ open, context }) => {
     await prepareAlpaca(context, CONNECTED);
     const fake = await prepareSources(context, WORKS);
@@ -3867,7 +3938,7 @@ await scenario('a tile asks no more for a timeframe that its market does not hav
   await page.getByRole('img', { name: /^M15 candles, last / }).waitFor();
 });
 
-for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [1728, 1000]]) {
   await scenario(`the card Alpaca prices is readable at a height of ${height} px`, width, async ({ open, context }) => {
     await prepareAlpaca(context, CONNECTED);
     const fake = await prepareSources(context, NO_KEY);
@@ -3892,7 +3963,8 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await says(pricesOf(page), 'status', ADDED);
     await picture('added');
     const [key, prices] = [await alpacaOf(page).boundingBox(), await pricesOf(page).boundingBox()];
-    assert.ok(key.y < prices.y, 'the prices stand above the key');
+    // a wide page has two columns
+    assert.ok(key.y < prices.y || (key.y === prices.y && key.x < prices.x), 'the prices stand before the key');
   });
 }
 

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -151,10 +152,10 @@ func TestThePageAndTheTileOfAFundKeepTheRequestLimit(t *testing.T) {
 			name         string
 			hour         int
 			bars, prices int
-			last         string
+			last, open   string // the newest finished bar, and the unfinished bar of the page
 		}{
-			{"in a session", 15, 1, 10, "2000-01-03T14:55:00"},
-			{"at night", 22, 1, 0, "2000-01-03T20:55:00"},
+			{"in a session", 15, 3, 10, "2000-01-03T14:55:00", "2000-01-03T15:00:00"}, // one M5 window, and for the page M1 at 15:00:10 and 15:01:06
+			{"at night", 22, 2, 0, "2000-01-03T20:55:00", ""},
 		} {
 			service := &dataService{status: 200}
 			get := memoryServer(t, dataSource(service))
@@ -162,8 +163,12 @@ func TestThePageAndTheTileOfAFundKeepTheRequestLimit(t *testing.T) {
 			for range 50 { // 100 seconds
 				for _, path := range []string{"alp-spy/live?granularity=M5", "alp-spy/live?granularity=M5&tile=1"} {
 					code, body := get(path)
+					last, complete := c.last, true
+					if c.open != "" && !strings.Contains(path, "tile") {
+						last, complete = c.open, false
+					}
 					var a liveAnswer
-					if err := json.Unmarshal([]byte(body), &a); err != nil || code != 200 || len(a.Candles) != liveWindow || !strings.HasPrefix(a.Candles[liveWindow-1].Time, c.last) {
+					if err := json.Unmarshal([]byte(body), &a); err != nil || code != 200 || len(a.Candles) != liveWindow || !strings.HasPrefix(a.Candles[liveWindow-1].Time, last) || a.Candles[liveWindow-1].Complete != complete {
 						t.Fatalf("%s %s: %d %.300s", c.name, path, code, body)
 					}
 					for _, candle := range a.Candles {
@@ -187,9 +192,9 @@ func TestThePageAndTheTileOfAFundKeepTheRequestLimit(t *testing.T) {
 }
 
 func TestQuickChangesOfTheTimeframeKeepTheRequestLimit(t *testing.T) {
-	for _, c := range []struct{ status, code, bars int }{
-		{200, 200, 4}, // one window for each timeframe
-		{503, 503, 1}, // the first fault starts the pause of one minute
+	for _, c := range []struct{ status, code, bars, prices int }{
+		{200, 200, 4, 5}, // one window for each timeframe, and a price every 10 seconds
+		{503, 503, 1, 1}, // the first fault starts the pause of one minute
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			service := &dataService{status: c.status}
@@ -203,8 +208,8 @@ func TestQuickChangesOfTheTimeframeKeepTheRequestLimit(t *testing.T) {
 					time.Sleep(time.Second)
 				}
 			}
-			if bars, prices := service.count(); bars != c.bars || prices != 0 {
-				t.Errorf("status %d: %d windows and %d prices, want %d and 0", c.status, bars, prices, c.bars)
+			if bars, prices := service.count(); bars != c.bars || prices != c.prices {
+				t.Errorf("status %d: %d windows and %d prices, want %d and %d", c.status, bars, prices, c.bars, c.prices)
 			}
 		})
 	}
@@ -452,11 +457,78 @@ func TestOneClickAddsTheFourFunds(t *testing.T) {
 	hideMarks(t, "the log", log.String())
 }
 
-func TestTheSettingsRouteRefusesAWatchedFund(t *testing.T) {
-	_, s := offlineServer(t)
-	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest("PATCH", "http://localhost/api/v1/settings", strings.NewReader(`{"watchers":"WTICO/USD|M5, ALP/SPY|M5","baseRevision":0}`)))
-	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"market_without_signals"`) || !strings.Contains(w.Body.String(), settings.ErrNoSignals.Error()) {
-		t.Errorf("got %d %s", w.Code, w.Body)
+func TestTheSettingsRouteLimitsTheWatchedPairsOfAlpaca(t *testing.T) {
+	d := testutil.DB(t)
+	s := stockServer(d, newStocks(), io.Discard)
+	for _, ticker := range []string{"T0", "T1", "T2", "T3", "T4", "NEW", "NEW0", "NEW1"} {
+		storedStock(t, d, ticker, "stock")
 	}
+	// one pair of oanda, n pairs of Alpaca in all four timeframes, and the others
+	pairs := func(n int, others ...string) string {
+		list := []string{"WTICO/USD|H1"}
+		for i := range n {
+			list = append(list, fmt.Sprintf("ALP/T%d|%s", i/4, []string{"M1", "M5", "M15", "M30"}[i%4]))
+		}
+		return strings.Join(append(list, others...), ",")
+	}
+	revision := func() int64 {
+		snap, err := settings.Load(t.Context(), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snap.Revision
+	}
+	body := func(base int64, watchers string) string {
+		return fmt.Sprintf(`{"baseRevision":%d,"watchers":%q}`, base, watchers)
+	}
+	const limit = "409 alpaca_pair_limit"
+	patch := func(watchers, code, recovery string) {
+		t.Helper()
+		before := revision()
+		if got := want(t, s, "PATCH", "/api/v1/settings", body(before, watchers), code); !strings.Contains(got, recovery) || (revision() == before) != (code != "200") {
+			t.Errorf("%s: no recovery in %s, or revision %d after %d", watchers, got, revision(), before)
+		}
+	}
+	patch(pairs(20), "200", "")
+	patch(pairs(20, "ALP/NEW|M5"), limit, "Stop watching another Alpaca pair first.")
+	patch(pairs(1, "ALP/NEW|H1"), "400 alpaca_timeframe", "Choose M1, M5, M15 or M30.")
+	patch(pairs(1, "ALA/NEW|M5"), "409 market_without_signals", settings.ErrNoSignals.Error())
+	patch(pairs(19), "200", "")
+
+	// two tabs add another pair at once
+	base, codes := revision(), make([]string, 2)
+	var both sync.WaitGroup
+	for i := range codes {
+		both.Go(func() {
+			codes[i] = answer(send(s, "PATCH", "/api/v1/settings", body(base, pairs(19, fmt.Sprintf("ALP/NEW%d|M5", i)))))
+		})
+	}
+	both.Wait()
+	if slices.Sort(codes); !slices.Equal(codes, []string{"200", "409 stale_base_revision"}) {
+		t.Errorf("two requests at once: %q", codes)
+	}
+	patch(pairs(19, "ALP/NEW0|M5", "ALP/NEW1|M5"), limit, "Stop watching another Alpaca pair first.")
+
+	// a store with more pairs, and with pairs of the missing T5 and T6, can remove one, and it can add one of oanda
+	testutil.StoreSettings(t, d, map[string]any{"watchers": pairs(25)})
+	patch(pairs(24), "200", "")
+	patch(pairs(23, "ALP/NEW|M5"), limit, "Stop watching another Alpaca pair first.")
+	patch(pairs(24, "XAU/USD|M5"), "200", "")
+
+	// an old tab adds a pair of an instrument that another tab removed, which changed no setting and so no revision
+	const missing, again = "409 alpaca_instrument_missing", "Add it again in Settings, tab Providers."
+	patch(pairs(1), "200", "")
+	base = revision()
+	want(t, s, "DELETE", addRoute+"/NEW", "", "200")
+	if got := want(t, s, "PATCH", "/api/v1/settings", body(base, pairs(1, "ALP/NEW|M30")), missing); !strings.Contains(got, again) || revision() != base {
+		t.Errorf("an old tab: no recovery in %s, or revision %d after %d", got, revision(), base)
+	}
+	patch(pairs(1, "ALP/t0|M5"), missing, again)
+	storedStock(t, d, "NEW", "stock")
+	patch(pairs(1, "ALP/NEW|M30"), "200", "")
+
+	// an enabled flat bot without a list trades every watched pair
+	testutil.StoreSettings(t, d, map[string]any{"watchers": pairs(1), "bot": map[string]any{"enabled": true}})
+	patch(pairs(1, "ALP/NEW|M5"), "409 market_without_signals", "Name the pairs of the bot in bot.watchers or switch it off first.")
+	patch(pairs(1, "ALP/NEW|H1"), "400 alpaca_timeframe", "Choose M1, M5, M15 or M30.")
 }

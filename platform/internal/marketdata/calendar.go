@@ -148,6 +148,13 @@ func inSession(kind string, bar time.Duration, t time.Time) bool {
 	return marketOpen(kind, t) && marketOpen(kind, t.Add(bar-1))
 }
 
+// SessionOpen returns the open of the session that holds the whole bar of a fund or a stock that starts at start. It is
+// false when no session does.
+func SessionOpen(bar time.Duration, start time.Time) (open time.Time, ok bool) {
+	open, _, _ = session(start)
+	return open, inSession("etf", bar, start)
+}
+
 // ErrNoTimeframe marks a timeframe that the kind of an instrument never has.
 var ErrNoTimeframe = errors.New("has no timeframe")
 

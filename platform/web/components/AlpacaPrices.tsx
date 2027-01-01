@@ -180,7 +180,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
         <div role="alert">{note && !note.ok && <p ref={result} className="msg err">{note.text}</p>}</div>
         <div role="status">
           {note?.ok && <p ref={result} className="msg ok">{note.text}</p>}
-          {works && markets.length > 0 && <p>Charts and prices work now. Signal alerts for these instruments are not available yet.</p>}
+          {works && markets.length > 0 && <p>Charts and prices work now. For signal alerts, tick &quot;Signal alerts&quot; on the page of an instrument.</p>}
         </div>
         {markets.length > 0 && <ul className="source-funds">{markets.map((m) => (
           <li key={m.symbol}>
@@ -190,7 +190,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
       </Card>
       <ConfirmDialog ref={confirm} title="Add this instrument?" confirmLabel="Add" busy={!!busy} onConfirm={() => { if (asset) void change(asset.ticker, true, () => post({ ticker: asset.ticker, confirm: true })); }}
         fields={<dl className="kv">{Object.entries({ Ticker: asset?.ticker, Name: asset?.name, Exchange: asset?.exchange }).map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>}>
-        You get its chart and its price. Signals and orders are not available for it.
+        You get its chart and its price. For signal alerts, tick &quot;Signal alerts&quot; on its page. Orders are not available for it.
       </ConfirmDialog>
       <ConfirmDialog ref={remove} title="Remove this instrument?" confirmLabel="Remove" busy={!!busy}
         onConfirm={() => { if (leaving) void change(leaving.ticker, false, () => api(`/sources/alpaca/instruments/${encodeURIComponent(leaving.ticker)}`, { method: 'DELETE', signal: AbortSignal.timeout(LIMIT_MS) })); }}>
