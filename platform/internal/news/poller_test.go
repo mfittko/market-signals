@@ -545,7 +545,8 @@ func TestTheSecondReadStoresLateItemsWithoutCopies(t *testing.T) {
 		} else if source == "gdelt" {
 			seen := pollNow.Add(-2 * time.Hour).Format("20060102T150405Z")
 			fmt.Fprintf(w, `{"articles":[{"title":"Gas falls","url":"https://n.example/gas-copy","seendate":%[1]q},
-				{"title":"Coal story","url":"https://n.example/f","seendate":%[1]q}]}`, seen)
+				{"title":"Coal story","url":"https://n.example/f","seendate":%[1]q},
+				{"title":"Steel jumps","url":"https://n.example/h","seendate":%[1]q}]}`, seen)
 		} else if source == "yahoo" && second.Load() {
 			fmt.Fprint(w, "<rss>"+item("Oil rises", "copy", time.Hour)+item("Late story", "c", 3*time.Hour)+item("Daily report", "d", time.Hour)+"</rss>")
 		}
@@ -554,7 +555,9 @@ func TestTheSecondReadStoresLateItemsWithoutCopies(t *testing.T) {
 	s.Now = func() time.Time { return now }
 	p := &Poller{DB: d, Sources: s, Queries: map[string]Query{"A/USD": {Query: "oil", YahooSymbol: "CL=F"}}, Log: slog.New(slog.DiscardHandler),
 		Now: s.Now, run: t.Context()}
-	if _, err := Store(t.Context(), d, "A/USD", []Item{{Source: "yahoo", Title: "Daily report", URL: "https://n.example/b", Time: pollNow.Add(-13 * time.Hour)}}, pollNow); err != nil {
+	outside := []Item{{Source: "yahoo", Title: "Daily report", URL: "https://n.example/b", Time: pollNow.Add(-13 * time.Hour)},
+		{Source: "yahoo", Title: "Steel jumps", URL: "https://n.example/g", Time: pollNow.Add(24 * time.Hour)}}
+	if _, err := Store(t.Context(), d, "A/USD", outside, pollNow); err != nil {
 		t.Fatal(err)
 	}
 	<-p.start("A/USD").done
@@ -566,7 +569,7 @@ func TestTheSecondReadStoresLateItemsWithoutCopies(t *testing.T) {
 		got = append(got, strings.Join(strings.Split(row, "|")[:2], "|"))
 	}
 	want := []string{"google-news|Oil rises - Reuters", "yahoo|Daily report", "yahoo|Late story", "yahoo|Daily report",
-		"google-news|Gas falls - Reuters", "gdelt|Coal story", "poll-marker|poll marker: A/USD"}
+		"google-news|Gas falls - Reuters", "gdelt|Coal story", "yahoo|Steel jumps", "gdelt|Steel jumps", "poll-marker|poll marker: A/USD"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("rows %q, want %q", got, want)
 	}

@@ -145,7 +145,7 @@ func (p *Poller) fetch(ctx context.Context, instrument string, r *read) {
 // put stores the items, and after the last ones the poll marker. It leaves out the copies of a stored headline, which can
 // have another link: the sources have different windows, so merge does not see every copy.
 func (p *Poller) put(ctx context.Context, instrument string, items []Item, at time.Time, last bool) error {
-	stored, err := p.headlines(ctx, instrument, at.Add(-window))
+	stored, err := p.headlines(ctx, instrument, at)
 	if err != nil {
 		return err
 	}
@@ -158,9 +158,11 @@ func (p *Poller) put(ctx context.Context, instrument string, items []Item, at ti
 	return marker(ctx, p.DB, instrument, at)
 }
 
-// headlines are the normalized titles of the stored items of instrument with a time since start.
-func (p *Poller) headlines(ctx context.Context, instrument string, start time.Time) (map[string]bool, error) {
-	rows, err := p.DB.QueryContext(ctx, `SELECT title FROM news WHERE instrument = ? AND time >= ?`, instrument, db.TS(start))
+// headlines are the normalized titles of the stored items of instrument with a time in the window that ends at the time
+// at. Latest hides an item with a later time, so that item must not keep a copy with the correct time out.
+func (p *Poller) headlines(ctx context.Context, instrument string, at time.Time) (map[string]bool, error) {
+	rows, err := p.DB.QueryContext(ctx, `SELECT title FROM news WHERE instrument = ? AND time >= ? AND time <= ?`,
+		instrument, db.TS(at.Add(-window)), db.TS(at))
 	if err != nil {
 		return nil, err
 	}
