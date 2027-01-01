@@ -770,6 +770,11 @@ func TestStreamReadsEachFormOfAStream(t *testing.T) {
 			map[string]any{"role": "assistant", "content": "Let me look.", "tool_calls": []any{call("a", "first", `{"x":1}`), call("b", "second", `{"y":2}`)}}, []string{"Let me look."}},
 		"calls without an index": {[]string{toolPart(`{"id":"a","function":{"name":"first","arguments":"{}"}}`), toolPart(`{"id":"b","function":{"name":"second","arguments":"{"}}`), toolPart(`{"id":"b","function":{"arguments":"}"}}`), ended},
 			map[string]any{"role": "assistant", "tool_calls": []any{call("a", "first", "{}"), call("b", "second", "{}")}}, nil},
+		"fields that the provider adds to a call": {[]string{
+			toolPart(`{"index":0,"id":"a","type":"function","function":{"name":"first","arguments":"","strict":true},"extra_content":{"google":{"thought_signature":"c2ln"}}}`),
+			toolPart(`{"index":0,"function":{"arguments":"{}"},"extra_content":null,"late":12345678901234567890}`), finish("tool_calls"), ended},
+			map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "a", "type": "function", "late": json.RawMessage("12345678901234567890"),
+				"extra_content": json.RawMessage(`{"google":{"thought_signature":"c2ln"}}`), "function": map[string]any{"name": "first", "arguments": "{}", "strict": json.RawMessage("true")}}}}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g, _, rec := recorded(fixed(chunks(t, false, c.lines...).URL), nil)
@@ -803,6 +808,9 @@ func TestStreamCountsTheMessageAndNotTheStream(t *testing.T) {
 func TestStreamRefusesABrokenOrRefusedAnswer(t *testing.T) {
 	big := strings.Repeat("x", 3<<20)
 	openCall := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"first","arguments":"{}"}}]}}]}`
+	extra := func(name string) string {
+		return `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","` + name + `":"` + big + `"}]}}]}`
+	}
 	many := make([]string, 4200)
 	for i := range many {
 		many[i] = fmt.Sprintf(`{"index":%d}`, i)
@@ -819,6 +827,7 @@ func TestStreamRefusesABrokenOrRefusedAnswer(t *testing.T) {
 		"an error after the reason":  {[]string{words("The price"), finish("stop"), `data: {"error":{"message":"overloaded"}}`}, true},
 		"a line above the limit":     {[]string{words(big + big), ended}, true},
 		"a message above the limit":  {[]string{words(big), words(big), ended}, true},
+		"fields above the limit":     {[]string{extra("one"), extra("two"), ended}, true},
 		"too many calls":             {[]string{`data: {"choices":[{"delta":{"tool_calls":[` + strings.Join(many, ",") + `]}}]}`, ended}, true},
 		"length":                     {[]string{words("The price"), finish("length"), tokens, ended}, false},
 		"content_filter":             {[]string{words("The price"), finish("content_filter"), tokens, ended}, false},
@@ -849,6 +858,38 @@ func TestStreamRefusesABrokenOrRefusedAnswer(t *testing.T) {
 				t.Errorf("err %v, log %s", err, &log)
 			}
 		})
+	}
+}
+
+// Five lost connections open the breaker, and each one is recorded. After a finish reason, the answer is complete.
+func TestAStreamThatLosesItsConnection(t *testing.T) {
+	var hits atomic.Int32
+	text := words("The price")
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, text+"\n\n")
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer s.Close()
+	g, _, rec := recorded(fixed(s.URL), nil)
+	var want []runtime.SpendCall
+	for range 5 {
+		msg, parts, err := stream(g)
+		if reason(t, err) != runtime.ReasonProvider || msg != nil || !slices.Equal(parts, []string{"The price"}) {
+			t.Fatalf("message %v, parts %q, err %v", msg, parts, err)
+		}
+		want = append(want, spent(s.URL, 0, 700, true)...)
+	}
+	if _, _, err := stream(g); reason(t, err) != runtime.ReasonBreakerOpen || hits.Load() != 5 || !slices.Equal(rec.all(), want) {
+		t.Fatalf("%d requests, err %v, records %+v", hits.Load(), err, rec.all())
+	}
+
+	text += "\n\n" + finish("stop")
+	g, _, rec = recorded(fixed(s.URL), nil)
+	if msg, _, err := stream(g); err != nil || msg["content"] != "The price" || !slices.Equal(rec.all(), want[:1]) {
+		t.Fatalf("message %v, err %v, records %+v", msg, err, rec.all())
 	}
 }
 

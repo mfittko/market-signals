@@ -6,6 +6,7 @@ import { readChat, type Action, type Change, type Draft, type Fill, type Progres
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, askLogin, type ApiError } from '@/lib/api';
+import { t } from '@/lib/text';
 import { ActionCard } from '@/components/ActionCard';
 import { ConfirmDialog, Loading, returnFocus } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
@@ -221,6 +222,11 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     return () => clearInterval(t);
   }, [busy]);
 
+  // Before the text of the last answer goes away. The focus on one of its links would otherwise fall to the page.
+  const keepFocus = () => {
+    if (log.current?.querySelector('.bubble:last-child .bubble-t')?.contains(document.activeElement)) log.current.focus({ preventScroll: true });
+  };
+
   // Adds a question, typed or spoken, with its empty answer. `at` is the page that the copilot sees. `show` applies an event of the answer.
   const begin = (message: string, at: Omit<Target, 'label'>, signal: AbortSignal) => {
     const n = ++asked.current, draftId = `draft:${n}`, questionId = `question:${n}`;
@@ -242,10 +248,11 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
         if (ev.state === 'running') tools.push(ev);
         else tools[tools.findIndex((t) => t.name === ev.name && t.state === 'running')] = ev; // calls can end in another order
         content = ''; // text before a call is no answer
+        keepFocus();
         update({ content, tools: [...tools] });
       } else if (ev.type === 'delta') {
         content += ev.text;
-        update({ content });
+        update({ content: content.trim() && content }); // white space alone keeps the line with the seconds
       } else if (ev.type === 'change') {
         update({ change: ev });
         dispatchEvent(new Event(RULES_CHANGED));
@@ -287,6 +294,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     const ctl = new AbortController();
     abort.current = ctl;
     const { draftId, update, show } = begin(message, { page: view.page, id: view.id ?? '' }, ctl.signal);
+    let written = false; // the operator saw text of this answer, also before a call
     try {
       const res = await fetch('/api/v1/chat', {
         method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' },
@@ -297,13 +305,15 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
         askLogin(b.code);
         throw new Error(b.error || `chat failed (${res.status})`);
       }
-      const { reply, card } = await readChat(res.body, ctl.signal, show);
+      const { reply, card } = await readChat(res.body, ctl.signal, (ev) => { written ||= ev.type === 'delta' && !!ev.text.trim(); show(ev); });
       ctl.signal.throwIfAborted();
+      keepFocus();
       update({ content: reply, card });
     } catch (err) {
       if (ctl.signal.aborted) return;
       ctl.abort();
-      setError(`${failure(err)} Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.`);
+      keepFocus();
+      setError(written ? t('The answer broke off, so its text was removed. Ask again.') : `${failure(err)} Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.`);
       // the way back from an opened page, the Undo of a change and the lines about fields stay
       setMsgs(ms => ms.filter(m => m.id !== draftId || m.opened || m.change || m.fills).map(m => m.id === draftId ? { ...m, content: '', tools: [] } : m));
     } finally { if (abort.current === ctl) setBusy(false); }

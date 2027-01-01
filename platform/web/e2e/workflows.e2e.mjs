@@ -224,7 +224,11 @@ scenario('the text of an answer shows while it is written, disappears with a cal
   });
   const announced = (words) => page.evaluate((w) => window.announced.filter((t) => t.includes(w)).length, words);
   await ask(page, 'What is new?');
-  await chats.send(0, { type: 'turn', id: 'go:message:1' }, part('Let me '), part('look.'));
+  await chats.send(0, { type: 'turn', id: 'go:message:1' }, part('\n'));
+  await expect(log.getByText('Delivery unconfirmed')).toHaveCount(0, { timeout: WAIT_MS });
+  await expect(last.getByText(/^Thinking… \d+s$/), 'white space alone').toBeVisible();
+  await expect(log).toHaveAttribute('aria-busy', 'false');
+  await chats.send(0, part('Let me '), part('look.'));
   await expect(text('Let me look.')).toBeVisible({ timeout: WAIT_MS });
   await expect(log).toHaveAttribute('aria-busy', 'true');
   await chats.send(0, { type: 'tool', name: 'sentinel_news', state: 'running' });
@@ -247,14 +251,40 @@ scenario('the text of an answer shows while it is written, disappears with a cal
   await chats.send(1, { type: 'turn', id: 'go:message:3' }, opening('runs', '', 'Runs'), part('Gold is'));
   await expect(text('Gold is')).toBeVisible({ timeout: WAIT_MS });
   await chats.send(1, { type: 'error', error: 'chat failed' });
-  await see(copilot(page).getByRole('alert').filter({ hasText: 'chat failed' }), 'chat failed', 'console.log');
+  const alert = copilot(page).getByRole('alert');
+  await expect(alert).toHaveText('The answer broke off, so its text was removed. Ask again.', { timeout: WAIT_MS });
   await expect(text('Gold is')).toHaveCount(0);
   await expect(last).toContainText('Opened Runs');
   await expect(log).toHaveAttribute('aria-busy', 'false');
+
+  // the focus on a link of the text goes to the conversation when a call, the complete answer or an error takes the link away
+  const source = '[Source](https://example.com/)', link = last.getByRole('link', { name: 'Source', exact: true });
+  const loses = async (n, event) => {
+    await chats.send(n, part(source));
+    await link.focus({ timeout: WAIT_MS });
+    await chats.send(n, event);
+    await expect(log, `the focus after ${event.type}`).toBeFocused();
+  };
+  await ask(page, 'And the source?');
+  await loses(2, { type: 'tool', name: 'sentinel_news', state: 'running' });
+  await expect(link).toHaveCount(0);
+  await loses(2, { type: 'done', reply: source });
+  await expect(link).toBeVisible();
+  await ask(page, 'And another one?');
+  await loses(3, { type: 'error', error: 'chat failed' });
+
+  // text before a call counts too, and without any text the reason of the error stays
+  await ask(page, 'And silver?');
+  await chats.send(4, part('Let me look.'), { type: 'tool', name: 'sentinel_news', state: 'running' }, { type: 'error', error: 'chat failed' });
+  await expect(alert).toHaveText('The answer broke off, so its text was removed. Ask again.', { timeout: WAIT_MS });
+  await ask(page, 'And copper?');
+  await chats.send(5, part('\n'), { type: 'error', error: 'chat failed' });
+  await expect(alert).toHaveText('chat failed Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.', { timeout: WAIT_MS });
 });
 
 scenario('the conversation follows the text of an answer only while the operator is at its end', async (page) => {
   const chats = await holdChats(page), log = conversation(page), lines = (n) => ({ type: 'delta', text: 'A line of the answer.\n\n'.repeat(n) });
+  const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))); // the scroll event has run
   for (const [width, height, scroller] of [[1440, 900, '.chat-log'], [844, 340, '.copilot-body']]) {
     const what = (when) => `${width} by ${height} px, ${when}`, box = page.locator('.copilot ' + scroller);
     const top = () => box.evaluate((el) => el.scrollTop), shown = (n) => expect(log.locator('.bubble').last().getByText('A line of the answer.', { exact: true })).toHaveCount(n, { timeout: WAIT_MS });
@@ -272,11 +302,11 @@ scenario('the conversation follows the text of an answer only while the operator
     await box.hover();
     await page.mouse.wheel(0, -200);
     await expect.poll(below, { message: what('scrolled up') }).toBeGreaterThan(100);
-    await page.waitForTimeout(300); // the wheel can move on for some frames
-    const before = await top();
+    let before;
+    await expect.poll(async () => { before = await top(); await frames(); return await top() === before; }, { message: what('the wheel has stopped') }).toBe(true);
     await chats.send(0, lines(10));
     await shown(60);
-    await page.waitForTimeout(100);
+    await frames();
     expect(await top(), what('while the operator reads above')).toBe(before);
     await chats.send(0, { type: 'done', reply: 'A line of the answer.\n\n'.repeat(61) });
     await shown(61);
@@ -287,7 +317,7 @@ scenario('the conversation follows the text of an answer only while the operator
     await shown(40);
     expect(await below(), what('at the end again')).toBeLessThanOrEqual(1);
     await box.evaluate((el) => el.scrollTo({ top: 0 }));
-    await page.waitForTimeout(100);
+    await frames();
     await chats.send(1, { type: 'done', reply: 'Done.' });
     await expect(log.getByText('Done.', { exact: true })).toBeAttached();
     expect(await top(), what('at the start')).toBe(0);

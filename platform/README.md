@@ -1134,9 +1134,11 @@ With an OpenAI or OpenAI-compatible model, the text of a typed answer shows whil
 
 - The gateway sends `stream` and `stream_options.include_usage` and passes each part of the text on as a `delta` event. It
   collects the parts to one message, and the checks see this message. So no tool call runs from an incomplete answer.
+  Fields that a provider adds to a tool call, for example `extra_content`, go back to it unchanged in the next round.
 - When a tool call follows, the panel removes the text before it. The stored answer is the text of the last round.
 - A stream is complete with `[DONE]` or with a finish reason. For a broken, cut, filtered or refused answer, the panel
-  removes the text and shows the error, and nothing is stored. The deadline of 120 seconds covers the complete stream.
+  removes the text and says that the answer broke off, and nothing is stored. When no text was visible, it shows the
+  error. The deadline of 120 seconds covers the complete stream.
 - When the provider answers a stream request with HTTP 400, the gateway sends the same request once more without the stream.
   Only the second request can write a row in `model_spend`. A provider that answers with plain JSON works too.
 - The token counts come from the last chunk. Without them, and for a stopped or broken stream, the call is recorded as

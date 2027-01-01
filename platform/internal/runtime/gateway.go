@@ -440,23 +440,51 @@ func startsObject(in *bufio.Reader) bool {
 	}
 }
 
+// callPart is one part of a tool call in a stream. The extra fields are those that only the provider knows.
+type callPart struct {
+	Index    int
+	ID, Type string
+	Function struct{ Name, Arguments string }
+
+	extra, extraFunction map[string]json.RawMessage
+}
+
+func (p *callPart) UnmarshalJSON(data []byte) error {
+	type known callPart
+	var function struct{ Function map[string]json.RawMessage }
+	if err := errors.Join(json.Unmarshal(data, (*known)(p)), json.Unmarshal(data, &p.extra), json.Unmarshal(data, &function)); err != nil {
+		return err
+	}
+	p.extraFunction = function.Function
+	for _, name := range []string{"index", "id", "type", "function"} {
+		delete(p.extra, name)
+	}
+	delete(p.extraFunction, "name")
+	delete(p.extraFunction, "arguments")
+	return nil
+}
+
 // readStream collects a stream of chunks to the body of a plain reply and gives each part of the text to part. The
 // stream is complete with [DONE] or with a finish reason. counted is that of send, and warn logs an error of the provider.
 func readStream(ctx context.Context, in io.Reader, part func(string) bool, warn func([]byte)) (body chatBody, counted bool, err error) {
-	type callPart struct {
-		Index    int
-		ID, Type string
-		Function struct{ Name, Arguments string }
-	}
 	type call struct {
 		callPart
-		arguments strings.Builder
+		arguments        strings.Builder
+		fields, function map[string]any // as the next request sends them back
 	}
 	var content, refusal strings.Builder
 	var calls []*call
 	var finish json.RawMessage
 	role, size, done := "assistant", 0, false
 	message := map[string]any{}
+	keep := func(to map[string]any, extra map[string]json.RawMessage) {
+		for name, value := range extra {
+			if string(value) != "null" {
+				size += len(name) + len(value)
+				to[name] = value
+			}
+		}
+	}
 	lines := bufio.NewScanner(in)
 	lines.Buffer(nil, maxReply)
 	for !done && lines.Scan() {
@@ -512,11 +540,13 @@ func readStream(ctx context.Context, in io.Reader, part func(string) bool, warn 
 				at--
 			}
 			if at < 0 {
-				at, calls = len(calls), append(calls, &call{callPart: p})
+				at, calls = len(calls), append(calls, &call{callPart: p, fields: map[string]any{}, function: map[string]any{}})
 				size += 1 << 10 // so that calls without arguments have a limit too
 			}
 			size += len(p.ID) + len(p.Function.Name) + len(p.Function.Arguments)
 			calls[at].arguments.WriteString(p.Function.Arguments)
+			keep(calls[at].fields, p.extra)
+			keep(calls[at].function, p.extraFunction)
 		}
 		if size > maxReply {
 			return body, false, errors.New("the chat reply is too long")
@@ -541,8 +571,9 @@ func readStream(ctx context.Context, in io.Reader, part func(string) bool, warn 
 	slices.SortStableFunc(calls, func(a, b *call) int { return a.Index - b.Index })
 	var list []any
 	for _, c := range calls {
-		list = append(list, map[string]any{"id": c.ID, "type": cmp.Or(c.Type, "function"),
-			"function": map[string]any{"name": c.Function.Name, "arguments": c.arguments.String()}})
+		c.function["name"], c.function["arguments"] = c.Function.Name, c.arguments.String()
+		c.fields["id"], c.fields["type"], c.fields["function"] = c.ID, cmp.Or(c.Type, "function"), c.function
+		list = append(list, c.fields)
 	}
 	if list != nil {
 		message["tool_calls"] = list
