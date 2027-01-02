@@ -224,6 +224,7 @@ func TestReplayRefusesBadPlans(t *testing.T) {
 		{"hold zero", strings.Replace(base, `"holdMinutes":120`, `"holdMinutes":0`, 1), "holdMinutes", "1 to 1380"},
 		{"hold too long", strings.Replace(base, `"holdMinutes":120`, `"holdMinutes":1381`, 1), "holdMinutes", "1 to 1380"},
 		{"missing decision", strings.Replace(base, `,"decision":"2025-03-07T15:00:00Z"`, ``, 1), "decision", "RFC 3339"},
+		{"malformed decision", strings.Replace(base, `"decision":"2025-03-07T15:00:00Z"`, `"decision":"2025-03-07"`, 1), "decision", "RFC 3339"},
 		{"wrong instrument", strings.Replace(base, `"WTICO/USD"`, `"BCO/USD"`, 1), "instrument", "WTICO/USD"},
 	} {
 		_, err := Sessions(spec, []byte(c.plan), bytes.NewReader(data))
@@ -243,6 +244,10 @@ func TestReplayRefusesNonObjectPlan(t *testing.T) {
 			t.Errorf("plan %s: err %v does not name the plan and the recovery", plan, err)
 		}
 	}
+	_, err := Sessions(spec, []byte("{"), bytes.NewReader(data))
+	if err == nil || !strings.Contains(err.Error(), "plan") || !strings.Contains(err.Error(), "unexpected end of JSON input") || !strings.Contains(err.Error(), "correct the plan file") {
+		t.Errorf("plan { : err %v does not name the plan and the recovery", err)
+	}
 }
 
 func TestReplayZeroSessionsIsValid(t *testing.T) {
@@ -250,6 +255,19 @@ func TestReplayZeroSessionsIsValid(t *testing.T) {
 	res := runReplay(t, bars, planFor(nyDecision(2025, 3, 7, 10, 0), 10, 69.65, 70.7))
 	if res.ExaminedDates != 1 || len(res.Sessions) != 0 || res.Excluded["closed"] != 1 || res.Excluded == nil || res.Excluded["quote"] != 0 {
 		t.Fatalf("got %+v, want one examined date, zero sessions, one closed and zero counts", res)
+	}
+}
+
+func TestReplayDecisionBeforeFirstBarExaminesNoDate(t *testing.T) {
+	bars := nyBars(2025, 3, 6, 10, 1, 10, 11)
+	res := runReplay(t, bars, planFor(nyDecision(2025, 3, 6, 9, 0), 10, 69.65, 70.7))
+	if res.ExaminedDates != 0 || len(res.Sessions) != 0 {
+		t.Fatalf("examined %d, sessions %+v; want 0 examined dates and no sessions", res.ExaminedDates, res.Sessions)
+	}
+	for _, code := range []string{"closed", "no_entry", "quote", "gap", "short"} {
+		if n, ok := res.Excluded[code]; !ok || n != 0 {
+			t.Errorf("excluded %s = %d (present %v), want 0", code, n, ok)
+		}
 	}
 }
 

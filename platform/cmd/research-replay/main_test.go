@@ -98,6 +98,7 @@ func TestReplayCommandErrorPaths(t *testing.T) {
 		code int
 	}{
 		{"missing required flag", []string{"--spec", specPath, "--plan", planPath}, 2},
+		{"unknown flag", []string{"--bogus"}, 2},
 		{"extra argument", append(args(specPath, planPath, dataPath), "extra"), 2},
 		{"unreadable spec: missing path", args(missing, planPath, dataPath), 1},
 		{"unreadable plan: missing path", args(specPath, missing, dataPath), 1},
