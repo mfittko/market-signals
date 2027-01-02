@@ -347,23 +347,31 @@ test('stored returns the text unchanged in English and in an unknown language', 
 
 test('stored rejects invalid formats and translations, and falls back to the input', async () => {
   const added = {
+    'control %s': ['vale %s', 'gut %s', 'bien %s'],
     'star %*d': ['estrella %d', 'Stern %d', 'étoile %d'],
     'indexed %[1]s': ['indexado %s', 'indiziert %s', 'indexé %s'],
     'trailing %': ['final %', 'Ende %', 'fin %'],
     'broken translation %s': ['roto %d', 'kaputt %d', 'cassé %d'],
     'empty translation %s': ['uno %s', '   ', 'un %s'],
     'wrong count %s': ['mal %s %s', 'falsch %s %s', 'mal %s %s'],
+    'rate %.2e': ['tasa %.2e', 'Satz %.2e', 'taux %.2e'],
+    'ratio %g': ['ratio %g', 'Verhältnis %g', 'ratio %g'],
   };
   Object.assign(apiJson, added);
   try {
     globalThis.document = { documentElement: { lang: 'de' } };
     const fresh = await import(`./text.ts?fault-${Date.now()}`);
+    assert.equal(fresh.stored('control x'), 'gut x');
     assert.equal(fresh.stored('star 7'), 'star 7');
     assert.equal(fresh.stored('indexed x'), 'indexed x');
     assert.equal(fresh.stored('trailing %'), 'trailing %');
     assert.equal(fresh.stored('broken translation x'), 'broken translation x');
     assert.equal(fresh.stored('empty translation x'), 'empty translation x');
     assert.equal(fresh.stored('wrong count x'), 'wrong count x');
+    assert.equal(fresh.stored('rate 1.23e+03'), 'Satz 1,23e+03');
+    assert.equal(fresh.stored('ratio 12.30'), 'Verhältnis 12,30');
+    assert.equal(fresh.stored('rate 12,e5'), 'rate 12,e5');
+    assert.equal(fresh.stored('ratio 12,e5'), 'ratio 12,e5');
   } finally {
     for (const key of Object.keys(added)) delete apiJson[key];
     delete globalThis.document;
