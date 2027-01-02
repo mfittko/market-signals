@@ -8,10 +8,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { webkit } from 'playwright';
@@ -49,7 +49,10 @@ async function startStack(goSettings) {
     HTTPS_PROXY: 'http://127.0.0.1:9', // a closed port, so no price or model provider is called
   };
   let log = '';
-  const child = spawn(BIN, [], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  // the api reads ../config/spreads.json; the other files stay missing, because their first content would change the scenarios
+  for (const name of ['config', 'api']) mkdirSync(join(dir, name));
+  copyFileSync(new URL('../../../config/spreads.json', import.meta.url), join(dir, 'config', 'spreads.json'));
+  const child = spawn(resolve(BIN), [], { cwd: join(dir, 'api'), env, stdio: ['ignore', 'ignore', 'pipe'] });
   child.stderr.on('data', (d) => { log += d; });
   const url = `http://127.0.0.1:${port}/api/v1`;
   const call = async (method, path, body) => {
@@ -2580,7 +2583,8 @@ const withSkips = async (route, stack, skips) => {
   for (const b of health.bots) if (skips[b.combo]) b.lastSkip = { bar: '2026-12-31T19:35:00Z', reason: skips[b.combo] };
   await route.fulfill({ json: health });
 };
-const skipLine = (page, pair) => cardOf(page).getByRole('row').filter({ has: page.getByRole('link', { name: pair.replace('|', ' '), exact: true }) }).locator('xpath=following-sibling::tr[1]').locator('.bot-skip');
+const fieldsRow = (page, pair) => cardOf(page).getByRole('row').filter({ has: page.getByRole('link', { name: pair.replace('|', ' '), exact: true }) }).locator('xpath=following-sibling::tr[1]');
+const skipLine = (page, pair) => fieldsRow(page, pair).locator('.bot-skip');
 const SKIP_WORDS = {
   'paid model calls are off': 'Paid decisions were off.',
   paused: 'The bot was paused after its loss limit.',
@@ -2641,6 +2645,116 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await line.waitFor({ state: 'hidden' });
     assert.deepEqual(await rowTops(), before, 'the failed read moves a row');
   }, PAUSE_SETTINGS, { viewport: { width, height } });
+}
+
+const PREVIEW = /\/api\/v1\/paper-preview\?/;
+const previewOf = (fields) => ({ at: '2027-01-02T12:00:00Z', equity: 10000, freeCash: 10000, openPositions: 0, maxPositions: 3, size: 1000, locked: 100, leverage: 10,
+  limit: 'trade', limitPct: 1, lockedOnInstrument: 0, lossPerPercent: 10, refusal: null, plan: null, ...fields });
+const refusedAs = (refusal, fields) => previewOf({ size: null, locked: null, limit: null, limitPct: null, lossPerPercent: null, refusal, ...fields });
+const tradeOf = (page, pair) => fieldsRow(page, pair).locator('.bot-trade');
+const saysTrade = async (page, pair, ...lines) => {
+  for (const line of lines) await shows(tradeOf(page, pair), line);
+  assert.equal((await tradeOf(page, pair).innerText()).trim(), lines.join('\n'), pair);
+};
+const UNREAD_TRADE = 'The largest trade could not be read. Reload the page to try again.';
+
+await scenario('a failed preview leaves the switch and the allocation usable', 390, async ({ stack, open, context }) => {
+  await context.route(PREVIEW, (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  const page = await open(), card = cardOf(page);
+  await saysTrade(page, 'WTICO/USD M5', UNREAD_TRADE);
+  await pressed(page, botBox(page, 'WTICO/USD M5'));
+  await says(card, 'status', 'The WTICO/USD M5 paper bot is off.');
+  await allocationOf(page, 'WTICO/USD M5').fill('30');
+  await pressed(page, saveAllocation(page, 'WTICO/USD M5'));
+  await says(card, 'status', 'The allocation of the WTICO/USD M5 paper bot is 30%.');
+  const { enabled, allocationPct } = (await stack.stored()).settings.bot.bots['WTICO/USD|M5'];
+  assert.deepEqual([enabled, allocationPct], [false, 30]);
+  await saysTrade(page, 'WTICO/USD M5', UNREAD_TRADE);
+});
+
+await scenario('each bot shows its largest trade, also while it is off, and a saved allocation shows the new one', 390, async ({ stack, open }) => {
+  const page = await open(), [wti, gold] = ['WTICO/USD M5', 'XAU/USD H1'];
+  const saves = async (pct) => {
+    await allocationOf(page, wti).fill(pct);
+    await pressed(page, saveAllocation(page, wti));
+  };
+  await ticked(botBox(page, wti), true);
+  await ticked(botBox(page, gold), false);
+  await saysTrade(page, wti, 'Largest trade now: 1,000.00', 'It locks 100.00, 1% of the account.', 'Each 1% against it loses 10.00.');
+  await saysTrade(page, gold, 'Largest trade now: 2,000.00', 'It locks 200.00, 2% of the account.', 'Each 1% against it loses 20.00.');
+  stack.holdPosition('WTICO/USD', 'M5');
+  await saves('1.5');
+  await saysTrade(page, wti, 'Largest trade now: 515.90', 'It locks 51.59. This instrument may lock 1.50% of the account, and 100.00 is locked already.', 'Each 1% against it loses 5.16.');
+  stack.halt(1);
+  await saves('1.5'); // the same value also reads again
+  await saysTrade(page, wti, 'No trade is possible now. The paper account is halted.');
+});
+
+await scenario('an older answer never replaces the largest trade after a saved allocation', 390, async ({ open, context }) => {
+  const first = Promise.withResolvers(), sent = Promise.withResolvers();
+  let reads = 0;
+  await context.route(PREVIEW, async (route) => {
+    if (!route.request().url().includes('WTICO')) return route.fallback();
+    const older = !reads++;
+    if (older) await first.promise;
+    await route.fulfill({ json: previewOf({ size: older ? 111 : 222 }) });
+    if (older) sent.resolve();
+  });
+  const page = await open(), pair = 'WTICO/USD M5';
+  await allocationOf(page, pair).fill('30');
+  await pressed(page, saveAllocation(page, pair));
+  await shows(tradeOf(page, pair), 'Largest trade now: 222.00');
+  first.resolve();
+  await sent.promise;
+  await delay(300); // only time can show that the older answer changes nothing
+  await shows(tradeOf(page, pair), 'Largest trade now: 222.00');
+  assert.equal(reads, 2);
+});
+
+// each form of the answer with its English lines
+const TRADES = [
+  [{ json: previewOf({ size: 123456.78, locked: 12345.68, lossPerPercent: 1234.57 }) }, 'Largest trade now: 123,456.78', 'It locks 12,345.68, 1% of the account.', 'Each 1% against it loses 1,234.57.'],
+  [{ json: previewOf({ size: 123456.78, locked: 12345.68, limit: 'instrument', limitPct: 12.5, lockedOnInstrument: 12345.67, lossPerPercent: 1234.57 }) },
+    'Largest trade now: 123,456.78', 'It locks 12,345.68. This instrument may lock 12.50% of the account, and 12,345.67 is locked already.', 'Each 1% against it loses 1,234.57.'],
+  [{ json: refusedAs('halted') }, 'No trade is possible now. The paper account is halted.'],
+  [{ json: refusedAs('positions', { openPositions: 3 }) }, 'No trade is possible now. 3 of 3 positions are open.'],
+  [{ json: refusedAs('instrument') }, 'No trade is possible now. This instrument has used its share of the account.'],
+  [{ json: refusedAs('trade') }, 'No trade is possible now. The account has no money left for a trade.'],
+  [{ json: previewOf({ size: 123456.78, locked: 12345.68, freeCash: 1234.5, lossPerPercent: null, refusal: 'cash' }) },
+    'The largest trade needs 12,345.68, and only 1,234.50 is free. The bot can still open a smaller one.'],
+  [{ status: 500, json: { error: 'store down' } }, UNREAD_TRADE],
+  [{ json: refusedAs('a refusal of a later api') }, UNREAD_TRADE],
+  [{ body: 'no json' }, UNREAD_TRADE],
+];
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
+  await scenario(`each answer about the largest trade has its own text and moves no row in four languages at a height of ${height} px`, width, async ({ open, context }) => {
+    let held, english;
+    await context.route(PREVIEW, async (route) => {
+      const { searchParams } = new URL(route.request().url());
+      const i = MANY.indexOf(`${searchParams.get('instrument')}|${searchParams.get('granularity')}`);
+      await held.promise;
+      await route.fulfill(TRADES[i % TRADES.length][0]);
+    });
+    for (const language of ['en', 'es', 'de', 'fr']) {
+      await context.addInitScript((value) => localStorage.setItem('ms-language', value), language); // the last script wins
+      held = Promise.withResolvers();
+      const page = await open(), card = cardOf(page);
+      await ready(strategyOf(page, 'SMOKE/TEST M15'));
+      await page.addStyleTag({ content: "body { font-family: Arial, 'Liberation Sans' !important; }" }); // the same widths on macOS and in CI
+      await tradeOf(page, 'SMOKE/TEST M15').waitFor({ state: 'attached' });
+      const places = () => card.locator('.bot-table td > a, .bot-trade').evaluateAll((all) => all.map((el) => { const q = el.getBoundingClientRect(); return [q.top + scrollY, q.height]; }));
+      const before = await places();
+      held.resolve();
+      await page.waitForFunction((n) => [...document.querySelectorAll('.bot-trade')].filter((el) => el.textContent).length === n, MANY.length);
+      assert.deepEqual(await places(), before, `${language}: an answer moves a row`);
+      assert.deepEqual(await card.locator('.bot-trade').evaluateAll((all) => all.filter((el) => el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight).map((el) => el.textContent)), [], `${language}: a text is cut`);
+      await fits(page);
+      const texts = await Promise.all(TRADES.map((_, i) => tradeOf(page, MANY[i].replace('|', ' ')).innerText()));
+      if (language === 'en') { english = texts; assert.deepEqual(texts, TRADES.map(([, ...lines]) => lines.join('\n'))); }
+      else assert.ok(texts.every((text, i) => text !== english[i] && !/\{|undefined/.test(text)), `${language}: ${texts}`);
+      await page.close();
+    }
+  }, MANY_BOTS, { viewport: { width, height } });
 }
 
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
@@ -2866,7 +2980,7 @@ for (const [width, height] of [[390, 844], [844, 340]]) {
     await says(card, 'alert', 'Another tab or client changed the settings.');
     await context.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
     await bot.click();
-    const failed = card.getByText(/could not be read/), reload = card.getByRole('button', { name: 'Reload', exact: true });
+    const failed = card.getByText(/^The settings could not be read/), reload = card.getByRole('button', { name: 'Reload', exact: true });
     await card.getByText('Not saved. store down', { exact: true }).waitFor();
     await reload.click();
     await shows(card, 'The settings could not be read again. Try Reload again.');

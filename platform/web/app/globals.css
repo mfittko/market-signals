@@ -112,6 +112,9 @@ select.unread { background: var(--surface-2); color: var(--muted); border-color:
 .bot-head td { border-bottom: 0; padding-bottom: 0; } .bot-head a { white-space: nowrap; }
 .bot-links { display: flex; gap: 12px; } .bot-links a { line-height: 44px; }
 .bot-skip { grid-column: 1 / -1; order: -1; overflow-wrap: anywhere; } /* directly below the links, over the full width */
+/* room for the longest answer in the longest language, so that no answer moves a row */
+.bot-trade { grid-column: 1 / -1; container: trade / inline-size; } .bot-trade > div { min-height: 6lh; }
+@container trade (min-width: 270px) { .bot-trade > div { min-height: 5lh; } } @container trade (min-width: 345px) { .bot-trade > div { min-height: 4lh; } } @container trade (min-width: 640px) { .bot-trade > div { min-height: 3lh; } }
 .msg { padding: 8px 10px; border-radius: var(--radius); font-size: 13px; }
 .msg.err { background: var(--bad-bg); color: var(--bad); } .msg.ok { background: var(--good-bg); color: var(--good); }
 dialog { width: min(440px, calc(100vw - 32px)); background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 16px; overflow-wrap: anywhere; }
