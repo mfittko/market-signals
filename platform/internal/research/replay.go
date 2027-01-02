@@ -48,6 +48,7 @@ type Result struct {
 	Excluded      map[string]int `json:"excluded"`
 	Sessions      []Session      `json:"sessions"`
 }
+
 type sessionRange struct {
 	date                       string
 	start, end, missingMinutes int
@@ -119,10 +120,12 @@ func cutAt(bid, ask []backtest.Candle, decision time.Time, bar time.Duration) ([
 	}
 	return bid[:n], ask[:n]
 }
+
 func nyDay(t time.Time) time.Time {
 	l := t.In(newYork)
 	return time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, newYork)
 }
+
 func ceilBar(t time.Time, bar time.Duration) time.Time {
 	tr := t.Truncate(bar)
 	if tr.Before(t) {
@@ -130,6 +133,7 @@ func ceilBar(t time.Time, bar time.Duration) time.Time {
 	}
 	return tr
 }
+
 func validQuote(bid, ask backtest.Candle) bool {
 	for _, c := range []backtest.Candle{bid, ask} {
 		for _, p := range []float64{c.Open, c.High, c.Low, c.Close} {
@@ -166,10 +170,10 @@ func selectSessions(s Spec, p Plan, bid, ask []backtest.Candle) ([]sessionRange,
 			dayEnd++
 		}
 		clock := time.Date(d.Year(), d.Month(), d.Day(), decNY.Hour(), decNY.Minute(), decNY.Second(), decNY.Nanosecond(), newYork)
-		threshold := clock.Add(delay)
+		expected := ceilBar(clock.Add(delay), bar)
 		entryPos := -1
-		for i := start; i < dayEnd; i++ {
-			if !bid[i].Time.Before(threshold) {
+		for i := start; i < len(bid); i++ {
+			if !bid[i].Time.Before(expected) {
 				entryPos = i
 				break
 			}
@@ -180,11 +184,15 @@ func selectSessions(s Spec, p Plan, bid, ask []backtest.Candle) ([]sessionRange,
 			continue
 		}
 		pre := 0
-		if expected := ceilBar(threshold, bar); bid[entryPos].Time.After(expected) {
+		if bid[entryPos].Time.After(expected) {
 			pre = int(bid[entryPos].Time.Sub(expected) / time.Minute)
 		}
 		if pre > maxGapMinutes {
-			excluded["no_entry"]++
+			if !bid[entryPos].Time.Before(expected.Add(time.Duration(p.HoldMinutes) * time.Minute)) {
+				excluded["closed"]++
+			} else {
+				excluded["no_entry"]++
+			}
 			continue
 		}
 		horizonEnd := bid[entryPos].Time.Add(time.Duration(p.HoldMinutes) * time.Minute)

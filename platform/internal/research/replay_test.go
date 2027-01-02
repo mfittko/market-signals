@@ -23,6 +23,7 @@ type testBar struct {
 func quoteBar(at time.Time) testBar {
 	return testBar{at.UTC(), [4]float64{80, 81, 79, 80}, [4]float64{80.05, 81.05, 79.05, 80.05}}
 }
+
 func nyBars(y int, m time.Month, d, startH, startMin, endH, endMin int) []testBar {
 	var out []testBar
 	end := time.Date(y, m, d, endH, endMin, 0, 0, newYork)
@@ -31,6 +32,7 @@ func nyBars(y int, m time.Month, d, startH, startMin, endH, endMin int) []testBa
 	}
 	return out
 }
+
 func testCSV(bars []testBar) []byte {
 	var b bytes.Buffer
 	b.WriteString(strings.Join(header, ",") + "\n")
@@ -41,17 +43,21 @@ func testCSV(bars []testBar) []byte {
 	}
 	return b.Bytes()
 }
+
 func testSpecJSON(data []byte) []byte {
 	sum := sha256.Sum256(data)
 	return []byte(fmt.Sprintf(`{"instrument":{"name":"WTICO/USD","quoteCurrency":"USD"},"feed":{"granularity":"M1","barSeconds":60,"barTime":{"rule":"synthetic","label":"assumed","source":"test"},"prices":{"rule":"synthetic","label":"assumed","source":"test"}},"dataset":{"path":"synthetic.csv","sha256":"%s","rows":%d,"first":"2025-01-01T00:00:00Z","last":"2025-01-01T00:00:00Z"},"experiment":{"id":"E0-test","strategy":{"supertrendPeriod":10,"supertrendMult":3,"stopAtr":1.5,"rr":2,"maxBars":200},"costs":{"spread":{"rule":"test","label":"assumed","source":"test"},"commission":{"value":0,"label":"assumed","source":"test"},"financingBasis":{"value":0.047,"label":"assumed","source":"test"},"financingMarkup":{"value":0.025,"label":"assumed","source":"test"},"financingRollover":{"rule":"test","label":"assumed","source":"test"}},"timing":{"decisionDelayMs":{"value":2212,"label":"measured","source":"test"}}}}`,
 		hex.EncodeToString(sum[:]), len(data)))
 }
+
 func nyDecision(y int, m time.Month, d, h, min int) string {
 	return time.Date(y, m, d, h, min, 0, 0, newYork).UTC().Format(time.RFC3339)
 }
+
 func planFor(decision string, hold int, stop, target float64) []byte {
 	return []byte(fmt.Sprintf(`{"instrument":"WTICO/USD","side":"long","entry":70,"stop":%g,"target":%g,"holdMinutes":%d,"decision":%q}`, stop, target, hold, decision))
 }
+
 func runReplay(t *testing.T, bars []testBar, plan []byte) Result {
 	t.Helper()
 	data := testCSV(bars)
@@ -61,6 +67,7 @@ func runReplay(t *testing.T, bars []testBar, plan []byte) Result {
 	}
 	return res
 }
+
 func TestReplayCutoffUsesTheBarEnd(t *testing.T) {
 	var bars []backtest.Candle
 	for m := 0; m <= 3; m++ {
@@ -77,6 +84,7 @@ func TestReplayCutoffUsesTheBarEnd(t *testing.T) {
 		}
 	}
 }
+
 func TestReplayClockUsesNewYorkSummerTime(t *testing.T) {
 	bars := append(nyBars(2025, 3, 7, 10, 1, 10, 11), nyBars(2025, 3, 10, 10, 1, 10, 11)...)
 	res := runReplay(t, bars, planFor(nyDecision(2025, 3, 11, 10, 0), 10, 69.65, 70.7))
@@ -92,6 +100,7 @@ func TestReplayClockUsesNewYorkSummerTime(t *testing.T) {
 		}
 	}
 }
+
 func TestReplayCountsEveryDateAndTheSumMatches(t *testing.T) {
 	var bars []testBar
 	bars = append(bars, nyBars(2025, 3, 6, 10, 1, 10, 11)...)
@@ -124,6 +133,7 @@ func TestReplayCountsEveryDateAndTheSumMatches(t *testing.T) {
 		}
 	}
 }
+
 func TestReplayIgnoresRowsAfterTheDecision(t *testing.T) {
 	bars := nyBars(2025, 3, 7, 10, 1, 10, 11)
 	dec := nyDecision(2025, 3, 8, 10, 0)
@@ -139,6 +149,7 @@ func TestReplayIgnoresRowsAfterTheDecision(t *testing.T) {
 		t.Fatalf("later rows changed the result: base %+v, extended %+v", base, ext)
 	}
 }
+
 func TestReplayIgnoresStopAndTarget(t *testing.T) {
 	first := nyBars(2025, 3, 6, 10, 1, 10, 3)
 	first[1].bid[2], first[1].ask[2] = 1, 1.05
@@ -153,6 +164,7 @@ func TestReplayIgnoresStopAndTarget(t *testing.T) {
 		t.Fatalf("stop and target changed the sessions: %+v vs %+v", a, b)
 	}
 }
+
 func TestReplayMissingMinuteLimits(t *testing.T) {
 	var bars []testBar
 	bars = append(bars, nyBars(2025, 3, 3, 10, 6, 10, 16)...)
@@ -171,6 +183,7 @@ func TestReplayMissingMinuteLimits(t *testing.T) {
 		}
 	}
 }
+
 func TestReplayBadQuotesGetQuoteAndDoNotStop(t *testing.T) {
 	var bars []testBar
 	nan := nyBars(2025, 3, 3, 10, 1, 10, 11)
@@ -188,6 +201,7 @@ func TestReplayBadQuotesGetQuoteAndDoNotStop(t *testing.T) {
 		t.Fatalf("excluded %v, sessions %+v; want three quote and 2025-03-06", res.Excluded, res.Sessions)
 	}
 }
+
 func TestReplayRefusesBadPlans(t *testing.T) {
 	bars := nyBars(2025, 3, 6, 10, 1, 10, 11)
 	data := testCSV(bars)
@@ -218,6 +232,7 @@ func TestReplayRefusesBadPlans(t *testing.T) {
 		}
 	}
 }
+
 func TestReplayRefusesNonObjectPlan(t *testing.T) {
 	bars := nyBars(2025, 3, 6, 10, 1, 10, 11)
 	data := testCSV(bars)
@@ -229,10 +244,62 @@ func TestReplayRefusesNonObjectPlan(t *testing.T) {
 		}
 	}
 }
+
 func TestReplayZeroSessionsIsValid(t *testing.T) {
 	bars := nyBars(2025, 3, 6, 8, 0, 9, 0)
 	res := runReplay(t, bars, planFor(nyDecision(2025, 3, 7, 10, 0), 10, 69.65, 70.7))
 	if res.ExaminedDates != 1 || len(res.Sessions) != 0 || res.Excluded["closed"] != 1 || res.Excluded == nil || res.Excluded["quote"] != 0 {
 		t.Fatalf("got %+v, want one examined date, zero sessions, one closed and zero counts", res)
+	}
+}
+
+func TestReplayClosedAndNoEntryUseTheHoldWindow(t *testing.T) {
+	bars := nyBars(2025, 1, 5, 18, 0, 18, 11)
+	dec := nyDecision(2025, 1, 6, 10, 0)
+	closed := runReplay(t, bars, planFor(dec, 10, 69.65, 70.7))
+	if closed.ExaminedDates != 1 || closed.Excluded["closed"] != 1 || closed.Excluded["no_entry"] != 0 || len(closed.Sessions) != 0 {
+		t.Fatalf("hold 10: examined %d, excluded %v, sessions %+v; want one closed date and no session", closed.ExaminedDates, closed.Excluded, closed.Sessions)
+	}
+	noEntry := runReplay(t, bars, planFor(dec, 600, 69.65, 70.7))
+	if noEntry.ExaminedDates != 1 || noEntry.Excluded["no_entry"] != 1 || noEntry.Excluded["closed"] != 0 || len(noEntry.Sessions) != 0 {
+		t.Fatalf("hold 600: examined %d, excluded %v, sessions %+v; want one no_entry date and no session", noEntry.ExaminedDates, noEntry.Excluded, noEntry.Sessions)
+	}
+}
+
+func TestReplayEntryBarOnNextDateAtMidnight(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		y     int
+		m     time.Month
+		d     int
+		entry time.Time
+	}{
+		{"winter", 2025, 1, 15, time.Date(2025, 1, 15, 5, 0, 0, 0, time.UTC)},
+		{"summer", 2025, 7, 16, time.Date(2025, 7, 16, 4, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			prev := time.Date(c.y, c.m, c.d, 0, 0, 0, 0, newYork).AddDate(0, 0, -1)
+			bars := nyBars(prev.Year(), prev.Month(), prev.Day(), 23, 58, 23, 59)
+			bars = append(bars, nyBars(c.y, c.m, c.d, 0, 0, 0, 10)...)
+			res := runReplay(t, bars, planFor(nyDecision(c.y, c.m, c.d, 23, 59), 10, 69.65, 70.7))
+			wantDate := prev.Format("2006-01-02")
+			if res.ExaminedDates != 1 || len(res.Sessions) != 1 {
+				t.Fatalf("examined %d, sessions %+v; want one examined date and one session", res.ExaminedDates, res.Sessions)
+			}
+			got := res.Sessions[0]
+			if got.Date != wantDate || !got.Entry.Equal(c.entry) || got.MissingMinutes != 0 {
+				t.Fatalf("session %+v, want date %s, entry %s and 0 missing minutes", got, wantDate, c.entry)
+			}
+		})
+	}
+}
+
+func TestReplayLastDateAtMidnightIgnoresBarsAfterDecision(t *testing.T) {
+	bars := nyBars(2025, 1, 14, 23, 58, 23, 59)
+	bars = append(bars, quoteBar(time.Date(2025, 1, 15, 23, 59, 0, 0, newYork)))
+	bars = append(bars, quoteBar(time.Date(2025, 1, 16, 0, 0, 0, 0, newYork)))
+	res := runReplay(t, bars, planFor(nyDecision(2025, 1, 15, 23, 59), 10, 69.65, 70.7))
+	if res.ExaminedDates != 1 || res.Excluded["closed"] != 1 || len(res.Sessions) != 0 {
+		t.Fatalf("examined %d, excluded %v, sessions %+v; want one closed date and no session", res.ExaminedDates, res.Excluded, res.Sessions)
 	}
 }

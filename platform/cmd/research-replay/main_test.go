@@ -63,6 +63,7 @@ func TestReplayCommandIsDeterministicAndRefusesBadFiles(t *testing.T) {
 		}
 	}
 }
+
 func TestReplayCommandErrorPaths(t *testing.T) {
 	fixture, err := os.ReadFile("../../internal/research/testdata/fixture.csv")
 	if err != nil {

@@ -20,6 +20,7 @@ const usage = "usage: research-replay --spec <spec.json> --plan <plan.json> --da
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
+
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("research-replay", flag.ContinueOnError)
 	fs.SetOutput(stderr)

@@ -69,7 +69,7 @@ Each session in `sessions` has:
 - **Cutoff.** A bar is used only when its end is at or before the decision time. A bar ends `barSeconds` after its open, which is 60 seconds for M1. The bars are cut at the decision time before any date is examined, so rows after the decision change no session and no count.
 - **Days.** Each New York calendar date from the date of the first bar to the day before the decision date is examined once. The decision date itself is never examined.
 - **Clock.** The decision time is converted to New York clock time on each date. The time zone data applies the summer time change.
-- **Entry bar.** The entry bar is the first bar that opens at or after the New York clock time plus the decision delay of the spec. In the E0 spec the delay is 2,212 ms: without a missing bar, a decision at 10:00:00 New York enters at the open of the 10:01 bar.
+- **Entry bar.** The expected bar opens at the New York clock time plus the decision delay of the spec, rounded up to the next bar. The entry bar is the first bar that opens at or after the expected bar, on the examined date or the next date, among the bars left by the cutoff. In the E0 spec the delay is 2,212 ms: without a missing bar, a decision at 10:00:00 New York enters at the open of the 10:01 bar. A session keeps the examined clock-time date, also when its entry bar opens on the next date.
 - **Horizon.** The holding time is `holdMinutes`, counted from the open of the entry bar. It is a whole number from 1 to 1,380, so it never reaches the same clock time on the next day.
 - **Missing minutes.** A pause of up to 5 missing one-minute bars is allowed at the start before the entry bar, between two bars of the horizon and at the end of the horizon. A pause of 5 is accepted and one of 6 is refused. The missing minutes of each accepted session are counted and shown.
 - **No look at the result.** A session is accepted or refused over its complete horizon, before any stop or target is applied. Two plans that differ only in stop and target give the same sessions and counts.
@@ -78,7 +78,7 @@ Each date that is not usable gets the first matching reason in this order:
 
 | Code | Meaning |
 |---|---|
-| `closed` | No bar on that date at or after the decision clock time plus the delay: a weekend, a holiday or a halt. |
+| `closed` | No bar opens at or after the expected bar, on that date or the next date, within the bars left by the cutoff. Also a first bar that opens at or after the expected bar plus `holdMinutes` when more than 5 one-minute bars are missing before it: a weekend, a holiday or a halt. |
 | `no_entry` | More than 5 one-minute bars are missing before the first bar. |
 | `quote` | A bar in the session has a price that is not a positive finite number, a high below its open or close, a low above its open or close, or an ask below its bid. |
 | `gap` | More than 5 one-minute bars are missing between two bars of the horizon, for example over the daily halt. |
