@@ -98,6 +98,15 @@ export const DesignCard = () => <Card title="Theme"><div className="form">
 </div></Card>;
 
 type Reload = () => Promise<boolean>;
+// Runs reset after each Reload. Not at the first display, because this effect can run after the operator has typed.
+function useReloaded(epoch: number, reset: () => void) {
+  const last = useRef(epoch);
+  useEffect(() => {
+    if (last.current === epoch) return;
+    last.current = epoch;
+    reset();
+  }, [epoch]);
+}
 // The result of a Go save, beside the control that saved. Both regions stay mounted, so a screen reader announces a change.
 // ownOnly: another note beside this one shows the shared read error.
 export function SaveNote({ saving: { note: saved, setNote, saves }, reload, card, ownOnly }: { saving: ReturnType<typeof useGoSave>; reload: Reload; card: RefObject<HTMLDivElement | null>; ownOnly?: boolean }) {
@@ -164,7 +173,7 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
   const baseline = () => ({ PUSHOVER_ENABLED: on(s.PUSHOVER_ENABLED) ? '1' : '0', PUSHOVER_USER: s.PUSHOVER_USER, PUSHOVER_TOKEN: s.PUSHOVER_TOKEN });
   const bl = useRef<Record<string, unknown>>(baseline());
   // Reload resets this card in place, because the no-trade gate in it keeps the focus and its message.
-  useEffect(() => { bl.current = baseline(); setUser(''); setToken(''); }, [epoch]);
+  useReloaded(epoch, () => { bl.current = baseline(); setUser(''); setToken(''); });
   const set = (k: keyof NotifyPrefs, v: boolean) => { const p = { ...prefs, [k]: v }; setPrefs(p); savePrefs(p); };
   const pushover = on(s.PUSHOVER_ENABLED), keys = pushoverKeys(s);
   const locked = !pushover && !keys; // not disabled, because the box keeps the focus after it is switched off without keys
@@ -270,7 +279,7 @@ export function FilterModelCard({ s, reload, epoch }: { s: StoredModel & { filte
   const card = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<FilterModel>(); // undefined shows the stored choice
   const [limit, setLimit] = useState<string>(); // undefined shows the stored limit
-  useEffect(() => { setDraft(undefined); setLimit(undefined); }, [epoch]);
+  useReloaded(epoch, () => { setDraft(undefined); setLimit(undefined); });
   const stored = s.filterModel ?? { provider: '', model: '' };
   const { provider, model } = draft ?? stored;
   const keyed = s.OPENAI_API_KEY === MASK;
