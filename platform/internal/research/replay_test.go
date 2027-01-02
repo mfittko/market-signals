@@ -284,6 +284,16 @@ func TestReplayClosedAndNoEntryUseTheHoldWindow(t *testing.T) {
 	}
 }
 
+func TestReplayHorizonAfterTheDecisionIsShort(t *testing.T) {
+	// 2025-03-09 has 23 hours in New York. The horizon from 2025-03-08 10:01 ends
+	// at 2025-03-09 10:01, and only one minute is missing at its end.
+	bars := nyBars(2025, 3, 8, 10, 1, 34, 0)
+	res := runReplay(t, bars, planFor(nyDecision(2025, 3, 9, 10, 0), 1380, 69.65, 70.7))
+	if res.ExaminedDates != 1 || res.Excluded["short"] != 1 || len(res.Sessions) != 0 {
+		t.Fatalf("examined %d, excluded %v, sessions %+v; want one short date and no session", res.ExaminedDates, res.Excluded, res.Sessions)
+	}
+}
+
 func TestReplayEntryBarOnNextDateAtMidnight(t *testing.T) {
 	for _, c := range []struct {
 		name  string

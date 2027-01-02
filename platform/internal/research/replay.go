@@ -231,7 +231,7 @@ func selectSessions(s Spec, p Plan, bid, ask []backtest.Candle) ([]sessionRange,
 		if endMissing < 0 {
 			endMissing = 0
 		}
-		if endMissing > maxGapMinutes {
+		if endMissing > maxGapMinutes || horizonEnd.After(p.Decision) {
 			excluded["short"]++
 			continue
 		}

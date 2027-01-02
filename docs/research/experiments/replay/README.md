@@ -70,7 +70,7 @@ Each session in `sessions` has:
 - **Days.** Each New York calendar date from the date of the first bar to the day before the decision date is examined once. The decision date itself is never examined.
 - **Clock.** The decision time is converted to New York clock time on each date. The time zone data applies the summer time change.
 - **Entry bar.** The expected bar opens at the New York clock time plus the decision delay of the spec, rounded up to the next bar. The entry bar is the first bar that opens at or after the expected bar, on the examined date or the next date, among the bars left by the cutoff. In the E0 spec the delay is 2,212 ms: without a missing bar, a decision at 10:00:00 New York enters at the open of the 10:01 bar. A session keeps the examined clock-time date, also when its entry bar opens on the next date.
-- **Horizon.** The holding time is `holdMinutes`, counted from the open of the entry bar. It is a whole number from 1 to 1,380, so it never reaches the same clock time on the next day.
+- **Horizon.** The holding time is `holdMinutes`, counted from the open of the entry bar. It is a whole number from 1 to 1,380, so it does not reach the same clock time on the next day. On the day with 23 hours in March it can. A date whose horizon ends after the decision time gets the reason `short`.
 - **Missing minutes.** A pause of up to 5 missing one-minute bars is allowed at the start before the entry bar, between two bars of the horizon and at the end of the horizon. A pause of 5 is accepted and one of 6 is refused. The missing minutes of each accepted session are counted and shown.
 - **No look at the result.** A session is accepted or refused over its complete horizon, before any stop or target is applied. Two plans that differ only in stop and target give the same sessions and counts.
 
@@ -88,6 +88,6 @@ The usable sessions plus the counts of all five excluded reasons add up to `exam
 
 ## Limit of a retrospective study
 
-The command studies an exported file of bid and ask bars. It does not show what the live program had received at a past moment. The export has no receipt time, so the replay assumes that each bar was available at its end. It keeps no receipt times and no versions of corrected bars.
+The command studies an exported file of bid and ask bars. It does not show what the live program had received at a past moment. The export has no receipt time, so the replay assumes that each bar was available at its end. The export has no flag for a complete bar, so the replay also assumes that each bar is complete at its end. It keeps no receipt times and no versions of corrected bars.
 
 The command has no holiday or session calendar. It reports what the file shows and does not say why the market had no bar. It follows the New York clock on each date, which is not the London session for a few weeks each year. The first release covers M1 bars of the WTICO/USD export described by the E0 spec. It computes no fill, share or return.
