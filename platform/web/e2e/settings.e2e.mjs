@@ -5109,6 +5109,7 @@ for (const [width, height] of [[390, 844], [1440, 900]]) {
       await page.goto(`${BASE}/alerts#signal-alerts`);
       const card = watchersOf(page), alert = card.getByRole('alert').filter({ hasText: 'The instruments could not be read. Reload the page to try again.' });
       await alert.waitFor();
+      await ready(pairBox(page, `WTICO/USD ${gran}`)); // the page reads the settings on its own, so the rows and the boxes come after the list of the instruments
       assert.deepEqual(await card.locator('td:first-child').allTextContents(), ['WTICO/USD', 'XAU/USD']);
       const [message, table] = [await alert.boundingBox(), await card.getByRole('table').boundingBox()];
       assert.ok(message.y + message.height <= table.y, 'the message stands below the table');
