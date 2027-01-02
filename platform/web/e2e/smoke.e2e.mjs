@@ -28,7 +28,8 @@
 // landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
 // check measures the page Bots and each tab of the Settings page, one follows the links to a tab, and one
-// measures the Desk and the instrument page in every design. One check compares the headings of number columns with their
+// measures the Desk and the instrument page in every design. One check measures the timeframe buttons with and without the dot of the
+// signal alerts. One check compares the headings of number columns with their
 // figures in the design Ledger, and one reads the sizes of headings and footnote marks in a Markdown answer. The checks of failed reads
 // read what the Desk, the instrument page and the position page keep and say. The copilot checks measure its panel and its button
 // at twelve sizes on nine pages, and the bar and the strip of a voice conversation on two, and compare the layout of a page beside it with the one of a narrower window.
@@ -2605,6 +2606,31 @@ Object.assign(PAGE_CHECKS, {
     const alerts = await boxOf(page.getByRole('group', { name: 'Signal alerts' }).locator('.chip')), frames = await boxOf(page.getByRole('group', { name: 'Granularity' }));
     // 40 px is the height of the switch with its text in one line
     expect(alerts.height <= 41 && Math.abs(alerts.y + alerts.height / 2 - frames.y - frames.height / 2) <= 1 && alerts.x + alerts.width <= frames.x, `the switch is at ${JSON.stringify(alerts)}, the timeframes are at ${JSON.stringify(frames)}`);
+  },
+  'in every design the dot of the signal alerts stands below the name of its timeframe and moves and resizes no button': async (page) => {
+    let watchers;
+    await stubInstrument(page, { granularities: ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'].map((granularity) => ({ granularity, candles: 3, last: null })) });
+    await page.route(/\/api\/v1\/settings(?:\?|$)/, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: { revision: 1, settings: { watchers } } }));
+    const plain = {};
+    for (const [pairs, count] of [['SMOKE/TEST|H8', 0], ['SMOKE/TEST|M1, SMOKE/TEST|M5, SMOKE/TEST|M15', 3]]) { // the page has no button for H8
+      watchers = pairs;
+      await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+      await page.locator('[aria-label="Signal alerts"] input:enabled').waitFor({ timeout: SETTLE_CAP_MS });
+      for (const viewport of [...Object.values(VIEWPORTS), LANDSCAPE['a landscape phone']]) for (const design of ['standard', ...LOOKS.design]) {
+        await page.setViewportSize(viewport);
+        const { row, buttons, dots, wide } = await page.getByRole('group', { name: 'Granularity' }).evaluate((group, value) => {
+          document.documentElement.dataset.design = value;
+          const { x, y, height } = group.getBoundingClientRect(), range = document.createRange();
+          const box = (r) => ({ left: r.left - x, right: r.right - x, top: r.top - y, bottom: r.bottom - y });
+          const parts = [...group.children].map((button) => { range.selectNodeContents(button.firstChild); return { button: box(button.getBoundingClientRect()), name: box(range.getBoundingClientRect()) }; });
+          return { row: height, buttons: parts, dots: [...group.children].map((b) => b.querySelector('[title="Signal alerts on"][aria-label="alerts on"]')).map((d) => d && box(d.getBoundingClientRect())), wide: document.documentElement.scrollWidth - innerWidth };
+        }, design);
+        const at = `${design}, ${viewport.width} px, ${count} dots`, got = JSON.stringify({ row, buttons });
+        expect(got === (plain[design + viewport.width] ??= got), `${at}: the row is ${got}, without a dot ${plain[design + viewport.width]}`);
+        expect(buttons.every(({ button: b, name }) => b.bottom - b.top >= 44 && b.top === buttons[0].button.top && b.bottom === buttons[0].button.bottom && Math.abs(name.top - buttons[0].name.top) < 0.5) && wide <= 0, `${at}: ${got}, and the page is ${wide} px too wide`);
+        expect(dots.filter(Boolean).length === count && dots.every((d, i) => !d || (d.top >= buttons[i].name.bottom && d.bottom <= buttons[i].button.bottom && d.left >= buttons[i].button.left && d.right <= buttons[i].button.right)), `${at}: the dots are ${JSON.stringify(dots)} in ${got}`);
+      }
+    }
   },
   'a link to a card of the Settings page and to the page Bots shows its title on a landscape phone': async (page) => {
     for (const viewport of Object.values(LANDSCAPE)) {

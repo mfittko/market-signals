@@ -420,6 +420,7 @@ input:not([type=checkbox]) { background: var(--surface); color: var(--text); bor
 a:is(.bot-on, .chip), a.chips > *, label.chip { border-radius: var(--radius); } /* a mark that can be pressed is no pill */
 .inst-top :is(a.chips, [aria-label="Paper bot"] > a:first-child) { position: relative; }
 .inst-top :is(a.chips, [aria-label="Paper bot"] > a:first-child)::after { content: ''; position: absolute; inset: -11px 0; } /* a tap area of 44 px */
+.inst-top .seg button { position: relative; min-height: 44px; } .inst-top .seg .dot { position: absolute; bottom: 6px; left: calc(50% - 3px); background: currentColor; } /* the dot of the signal alerts takes no room in the line */
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: -4px 0 12px; }
 .tabs button { background: none; color: var(--muted); border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; font-weight: 600; }
 .tabs button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); }
