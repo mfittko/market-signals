@@ -195,7 +195,6 @@ const AREAS = {
 const tabNamed = (page, name) => page.getByRole('tab', { name, exact: true });
 // the menu changes the page without a load, so the browser tab keeps its held settings
 const toBots = (page) => page.getByRole('link', { name: 'Bots', exact: true }).click();
-const toTab = async (page, name) => { await page.getByRole('link', { name: 'Settings', exact: true }).click(); await tabNamed(page, name).click(); };
 // the tab is the only selected one and the only one in the tab order, and the page shows exactly its cards
 const showsArea = async (page, name) => {
   await tabNamed(page, name).and(page.locator('[aria-selected=true]')).waitFor();
