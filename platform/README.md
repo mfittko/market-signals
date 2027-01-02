@@ -427,6 +427,11 @@ The copilot repeats only the height: in `beside` in `web/components/Copilot.tsx`
 storage, "Standard" shows. `web/components/DeskSplit.tsx` draws the list from the reads of `web/app/page.tsx`, and
 `web/lib/desk-order.ts` holds its order, groups, short names and search.
 
+After a failed read of `/desk`, "Standard" and "Split" keep their instruments. The error then has a line of its own with the
+time of the last good read: "Signals and closed trades are from 15:26." It names only these values, because the prices, the
+candles and the positions have reads of their own and can be newer. Without an earlier good read, the line is absent. During
+a lost connection, the system status replaces this error and names no time. The next good read removes the error.
+
 "All instruments" shows each instrument once, in the first section that fits:
 
 1. "Needs you": an open paper position, an agent position that needs attention, "Price data stopped", a paused bot.
