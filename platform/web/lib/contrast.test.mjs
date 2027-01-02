@@ -108,7 +108,7 @@ for (const { name: design, rules, themes } of DESIGNS) test(`${design}: the bord
 
 for (const { name: design, rules, themes } of DESIGNS) test(`${design}: the mark of a field that the copilot filled in has a contrast of at least 3 to the field, its card and the page in light and dark`, () => {
   const marks = rules.filter(({ selector, decl }) => selector.includes('[data-filled]') && decl.border);
-  assert.deepEqual(marks.map((r) => r.selector), ['.page [data-filled]', '.form label:has([type=checkbox][data-filled])']);
+  assert.deepEqual(marks.map((r) => r.selector), ['.page [data-filled]']);
   for (const [name, theme] of Object.entries(themes)) {
     for (const { selector, decl } of marks) {
       for (const against of ['--surface', '--bg', ...rules.filter((r) => ['textarea', 'input:not([type=checkbox])'].includes(r.selector)).map((r) => r.decl.background)]) {

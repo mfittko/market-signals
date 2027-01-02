@@ -97,7 +97,7 @@ grep -oE '^ *(export )?(MS_PULLBACK_[A-Z]+=.*|[A-Za-z_0-9]+=)' platform/.dev/env
 
 Expected: no `MS_LLM_MAX_TOKENS`, no `NEWSAPI_AI_` and no `GNEWS_`. Write both `MS_PULLBACK_` values down.
 
-- `NEWSAPI_AI_` or `GNEWS_`: enter the values on the Settings page.
+- `NEWSAPI_AI_` or `GNEWS_`: store the values with `PATCH /api/v1/settings`. The console has no control for them.
 - `MS_LLM_MAX_TOKENS`: stop and tell the agent.
 
 ### Rehearsal 3: Look at the journal

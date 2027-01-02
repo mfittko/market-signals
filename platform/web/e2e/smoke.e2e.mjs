@@ -677,7 +677,7 @@ Object.assign(PAGE_CHECKS, {
     await rulesCard(page).getByText('a bar that opened more than three bars before the check is never evaluated').waitFor({ timeout: SETTLE_CAP_MS });
     await seeFeed(page);
     const order = await page.locator('main section.card').evaluateAll((cards) => cards.map((card) => card.querySelector('h2')?.textContent.replace(/ \(.*/, '')));
-    expect(order.join() === 'Recent,Alert rules,Follow-through watches,Signal alerts per instrument', `the cards are in the order ${order}`);
+    expect(order.join() === 'Recent,Alert rules,Follow-through watches,Signal alerts per instrument,Signal values', `the cards are in the order ${order}`);
     await page.getByRole('button', { name: 'Edit rule 1', exact: true }).click();
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width <= VIEWPORTS.phone.width, `the page is ${width} px wide at phone width`);
@@ -2647,11 +2647,11 @@ Object.assign(PAGE_CHECKS, {
       }
     }
   },
-  'the page Bots and each tab of the Settings page have no layout fault at any size, keep their space above the title, name each control and give it its height, and the five tabs take at most two rows at 390 px': async (page) => {
+  'the page Bots and each tab of the Settings page have no layout fault at any size, keep their space above the title, name each control and give it its height, and the four tabs take at most two rows at 390 px': async (page) => {
     await openSettings(page);
     const tabs = page.getByRole('tab');
     const names = await tabs.allTextContents();
-    expect(names.join() === 'Models,Providers,Filter,Notifications,Theme', `the tabs are ${names}`);
+    expect(names.join() === 'Models,Providers,Notifications,Theme', `the tabs are ${names}`);
     for (const name of [...names, 'Bots']) {
       await (name === 'Bots' ? openSettings(page, '/bots') : page.getByRole('tab', { name, exact: true }).click());
       if (name !== 'Bots') await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
@@ -3826,7 +3826,9 @@ const LIST_CHECKS = {
             const row = page.locator(ITEM).filter({ has: page.locator(`[data-fav="${symbol}"]`) });
             await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
             if (BARS[view]) await row.getByRole('img').waitFor({ timeout: SETTLE_CAP_MS });
-            if (open) await priced(page); else await still(page, 50); // a row that comes back drops its old price first
+            // a row that comes back drops its old price first; a price that stays fails below
+            if (!open && unknown.includes(symbol)) await row.locator('.split-price').filter({ hasText: /^–$/ }).waitFor({ timeout: SETTLE_CAP_MS }).catch(() => {});
+            if (open) await priced(page); else await still(page, 50);
             const text = await row.locator('.split-price').innerText(), now = await boxes(), at = `${viewport.width} px, ${when}, ${symbol} "${text}"`;
             expect(open ? text !== '–' : text === '–' || !unknown.includes(symbol), `${at}: the price is ${open ? 'missing' : 'there too early'}`);
             const higher = now[LONG].at(-1) > start[LONG].at(-1) + 0.5;

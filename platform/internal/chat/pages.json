@@ -62,12 +62,13 @@
   {
     "name": "alerts",
     "title": "Alerts",
-    "shows": "Recent alerts with delivery, alert rules the operator can edit, mute and delete, follow-through watches, and signal alerts.",
+    "shows": "Recent alerts with delivery, alert rules the operator can edit, mute and delete, follow-through watches, signal alerts, and signal values for all pairs.",
     "values": {
       "Kind": ["All", "Signals", "Agent proposals", "Paper trades", "Alert rules", "Follow-through watches"],
       "hide filtered-out signals": ["on", "off"]
     },
     "filters": ["Kind", "hide filtered-out signals"],
+    "forms": [{ "name": "Signal values", "fields": ["Fresh flip window", "Impulse volume multiple", "Impulse volume window", "Impulse cooldown"] }],
     "actions": ["draft_alert_rule", "switch_alert_rule", "delete_alert_rule", "switch_pair_messages"]
   },
   {
@@ -78,15 +79,9 @@
   {
     "name": "settings",
     "title": "Settings",
-    "shows": "Tab Models: models for chat, signal filter, bots and predictions, key and settings for voice. Tab Providers: Alpaca test account, stock, fund and OANDA prices, OANDA switch and shown instruments. Tab Filter: signal filter and news. Tab Notifications: no-trade gate and messages. Tab Theme: design, colours and Desk.",
-    "values": { "Tab": ["Models", "Providers", "Filter", "Notifications", "Theme"], "Show source footnotes on breaking news": ["on", "off"] },
+    "shows": "Tab Models: models for chat, signal filter, bots and predictions, answer limit of the alert filter, key and settings for voice. Tab Providers: Alpaca test account, stock, fund and OANDA prices, OANDA switch and shown instruments. Tab Notifications: no-trade gate and messages. Tab Theme: design, colours and Desk.",
+    "values": { "Tab": ["Models", "Providers", "Notifications", "Theme"] },
     "filters": ["Tab"],
-    "forms": [
-      {
-        "name": "Signal filter and news",
-        "fields": ["Fresh flip window", "Impulse volume multiple", "Impulse volume window", "Impulse cooldown", "Show source footnotes on breaking news"]
-      }
-    ],
     "actions": ["save_gate_prompt"]
   }
 ]
