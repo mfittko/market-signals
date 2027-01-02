@@ -281,7 +281,7 @@ function InstrumentView() {
             <SaveNote saving={w.saving} reload={w.reload} card={alerts} />
           </div></div>
         <div className="seg" role="group" aria-label="Granularity">
-          {d.granularities.map((g) => <button key={g.granularity} aria-pressed={g.granularity === d.granularity} onClick={() => pick(g.granularity)}>{g.granularity}{w.alerting?.has(`${d.symbol}|${g.granularity}`) && <span title="Signal alerts on" aria-label="alerts on"> ●</span>}</button>)}
+          {d.granularities.map((g) => <button key={g.granularity} aria-pressed={g.granularity === d.granularity} onClick={() => pick(g.granularity)}>{g.granularity}{w.alerting?.has(`${d.symbol}|${g.granularity}`) && <span className="dot" title="Signal alerts on" aria-label="alerts on" />}</button>)}
         </div>
       </div>
       {error && <div className="msg err" role="alert" style={{ marginBottom: 16, overflowWrap: 'anywhere' }}>This page shows data from {when(readAt)}, because the last read failed: {error}</div>}

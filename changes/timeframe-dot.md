@@ -1,0 +1,1 @@
+- Console: on the page of an instrument, the dot for signal alerts stands below the name of its timeframe and no longer changes the size of the button. Each of these buttons is at least 44 px high (#953)
