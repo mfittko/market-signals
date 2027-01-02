@@ -3755,8 +3755,15 @@ const LIST_CHECKS = {
       for (const what of ['price', 'live']) close(what);
       await page.clock.setFixedTime(new Date()); // so the age of a signal keeps its width
       await openSplit(page, fullState(), { viewport, favs: Object.keys(ANSWERS), price, hold: (what) => gates[what].promise });
-      for (const text of ['Price data stopped', 'Bot paused · M15']) await seesText(page, text);
+      for (const text of ['Price data stopped', 'Bot paused · M15', 'Bot on · M5', paperText(view), attentionText(view)]) await seesText(page, text);
       const start = await boxes();
+      const bare = await page.locator(`${ITEM}:has(> .fav):not(:has(.split-chart .mini-spin))`).count();
+      expect(!BARS[view] || !bare, `${viewport.width} px: ${bare} rows or tiles have no spinner`);
+      // the tiles of one line share their height, so the time of the long price can also make its neighbours higher
+      const beside = await page.locator('.wall .tile > .fav').evaluateAll((stars, long) => {
+        const top = (star) => Math.round(star.parentElement.getBoundingClientRect().top), own = stars.find((star) => star.dataset.fav === long);
+        return stars.filter((star) => top(star) === top(own)).map((star) => star.dataset.fav);
+      }, LONG);
       let unknown = Object.keys(ANSWERS);
       for (const when of ['the load', 'the way back']) {
         // the candles come first, and then the price of each instrument
@@ -3770,7 +3777,8 @@ const LIST_CHECKS = {
             if (open) await priced(page); else await still(page, 50); // a row that comes back drops its old price first
             const text = await row.locator('.split-price').innerText(), now = await boxes(), at = `${viewport.width} px, ${when}, ${symbol} "${text}"`;
             expect(open ? text !== '–' : text === '–' || !unknown.includes(symbol), `${at}: the price is ${open ? 'missing' : 'there too early'}`);
-            const moved = Object.keys(start).filter((s) => !(open && s === LONG) && start[s].some((n, i) => Math.abs(n - now[s][i]) > 0.5));
+            const higher = now[LONG].at(-1) > start[LONG].at(-1) + 0.5;
+            const moved = Object.keys(start).filter((s) => !(open && (s === LONG || (higher && beside.includes(s)))) && start[s].some((n, i) => Math.abs(n - now[s][i]) > 0.5));
             expect(!moved.length, `${at}: ${moved.slice(0, 3).map((s) => `${s} from ${start[s].map(Math.round)} to ${now[s].map(Math.round)}`).join('; ')}`);
             const faults = await page.evaluate(rowFaults);
             expect(!faults.length, `${at}: ${faults.join('; ')}`);
