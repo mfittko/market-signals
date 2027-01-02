@@ -45,7 +45,14 @@ func (s *Server) paperPreview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	instrument, granularity, side := q.Get("instrument"), q.Get("granularity"), q.Get("side")
-	if checkScope(instrument, granularity) != nil || settings.NoSignals(instrument) && !settings.AlpacaBotPair(instrument+"|"+granularity) {
+	ctx := r.Context()
+	// An instrument that is not stored would get default terms without its spread.
+	var stored bool
+	if err := s.st.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM instruments WHERE symbol = ?)`, instrument).Scan(&stored); err != nil {
+		s.fail500(w, err)
+		return
+	}
+	if !stored || checkScope(instrument, granularity) != nil || settings.NoSignals(instrument) && !settings.AlpacaBotPair(instrument+"|"+granularity) {
 		refuse(http.StatusBadRequest, "pair_unsupported", "This pair cannot have a paper bot. Choose an instrument of the Desk in M5, M15 or M30.")
 		return
 	}
@@ -67,7 +74,6 @@ func (s *Server) paperPreview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ctx := r.Context()
 	snap, err := settings.Load(ctx, s.st.DB)
 	if err != nil {
 		s.fail500(w, err)

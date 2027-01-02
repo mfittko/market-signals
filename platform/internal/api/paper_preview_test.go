@@ -18,14 +18,17 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-// previewServer has the spread 0.06 for WTI Crude and no paper account.
+// previewServer stores the tested instruments, with the spread 0.06 for WTI Crude, and has no paper account.
 func previewServer(t *testing.T) *Server {
 	t.Helper()
 	spreads := filepath.Join(t.TempDir(), "spreads.json")
 	if err := os.WriteFile(spreads, []byte(`{"WTICO/USD":0.06}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return New(Config{SpreadsFile: spreads}, queue.NewDB(testutil.DB(t)), slog.New(slog.DiscardHandler))
+	s := New(Config{SpreadsFile: spreads}, queue.NewDB(testutil.DB(t)), slog.New(slog.DiscardHandler))
+	seedExec(t, s, `INSERT INTO instruments (symbol,name,market,source,provider_symbol,kind) VALUES ('WTICO/USD','WTI Crude','commodities','oanda',NULL,'cfd'),
+		('ALP/AAPL','Apple','stocks','alpaca','AAPL','stock'), ('MAS/AAPL','Apple','stocks','massive','AAPL','stock'), ('ALP/SPY','S&P 500 fund','funds','alpaca','SPY','etf')`)
+	return s
 }
 
 func seedPreview(t *testing.T, s *Server) {
@@ -75,7 +78,8 @@ func TestPaperPreviewRefusesAWrongPlan(t *testing.T) {
 func TestPaperPreviewNamesAPairWithoutABotAndAMissingAccount(t *testing.T) {
 	s := previewServer(t)
 	for _, pair := range []string{"instrument=ALP/AAPL&granularity=M1", "instrument=ALP/AAPL&granularity=H1", "instrument=MAS/AAPL&granularity=M5",
-		"instrument=WTICO/USD&granularity=D", "instrument=x&granularity=M5"} {
+		"instrument=WTICO/USD&granularity=D", "instrument=x&granularity=M5",
+		"instrument=wtico/usd&granularity=M5", "instrument=ALP/ZZZZ&granularity=M5"} { // well formed, and not stored
 		if w := getPreview(s, pair); answer(w) != "400 pair_unsupported" || !strings.Contains(w.Body.String(), "M5, M15 or M30") {
 			t.Errorf("%s: %d %s", pair, w.Code, w.Body)
 		}
@@ -86,6 +90,10 @@ func TestPaperPreviewNamesAPairWithoutABotAndAMissingAccount(t *testing.T) {
 	s.cfg.SpreadsFile = ""
 	if w := getPreview(s, "instrument=WTICO/USD&granularity=M5"); w.Code != 500 {
 		t.Errorf("no spreads file: %d %s", w.Code, w.Body)
+	}
+	s.st.DB.Close()
+	if w := getPreview(s, "instrument=ALP/ZZZZ&granularity=M5"); w.Code != 500 {
+		t.Errorf("failed read: %d %s", w.Code, w.Body)
 	}
 }
 

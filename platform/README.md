@@ -2393,7 +2393,7 @@ value in `config/spreads.json`, this spread is calculated from the entry.
 | `equity`, `freeCash` | Value of the account with the open results, and the money that no trade locks |
 | `openPositions`, `maxPositions` | Open positions that count against the maximum. OANDA and Alpaca count apart. |
 | `size`, `locked`, `leverage` | Largest trade, and the money it locks, which is the size divided by the leverage |
-| `limit`, `limitPct` | The limit that decides the size, in percent of the account: `trade` for `riskPct`, `instrument` for `allocationPct` |
+| `limit`, `limitPct` | The limit that decides the size, in percent of the account: `trade` for `riskPct`, `instrument` for `allocationPct`. For a fund or a stock, `limitPct` of `trade` is the share calculated from `riskPct`, `maxPositions` and the leverage, which can differ from the `riskPct` of the settings. |
 | `lockedOnInstrument` | Money that the open trades of the instrument lock already |
 | `lossPerPercent` | Loss for each 1% that the price moves against the trade, without costs |
 | `refusal` | Null, or the first rule that refuses the trade now, in the order of the booking: `halted`, `positions`, `trade`, `instrument`, `cash` |
