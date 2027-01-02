@@ -172,7 +172,7 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
   const locked = !pushover && !keys; // not disabled, because the box keeps the focus after it is switched off without keys
   return (
     <div id="notifications"><div id="alerts"><Card title="Alerts and notifications">
-      <p className="small muted" style={{ marginTop: 0 }}>{rich('The watched pairs and their alerts are under {link}.', { link: <Link href="/alerts#signal-alerts">{t('Signal alerts per instrument')}</Link> })}</p>
+      <p className="small muted" style={{ marginTop: 0 }}>{rich('The watched pairs and their alerts are under {link}.', { link: <Link key="link" href="/alerts#signal-alerts">{t('Signal alerts per instrument')}</Link> })}</p>
       <div className="form">
         <SettingSwitch name="No-trade gate" reload={reload}
           hint="Alert rules are not muted.">Mute alerts and block new paper entries during wide spreads or thin hours</SettingSwitch>
