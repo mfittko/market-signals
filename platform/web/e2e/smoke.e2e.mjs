@@ -3826,7 +3826,9 @@ const LIST_CHECKS = {
             const row = page.locator(ITEM).filter({ has: page.locator(`[data-fav="${symbol}"]`) });
             await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
             if (BARS[view]) await row.getByRole('img').waitFor({ timeout: SETTLE_CAP_MS });
-            if (open) await priced(page); else await still(page, 50); // a row that comes back drops its old price first
+            // a row that comes back drops its old price first; a price that stays fails below
+            if (!open && unknown.includes(symbol)) await row.locator('.split-price').filter({ hasText: /^–$/ }).waitFor({ timeout: SETTLE_CAP_MS }).catch(() => {});
+            if (open) await priced(page); else await still(page, 50);
             const text = await row.locator('.split-price').innerText(), now = await boxes(), at = `${viewport.width} px, ${when}, ${symbol} "${text}"`;
             expect(open ? text !== '–' : text === '–' || !unknown.includes(symbol), `${at}: the price is ${open ? 'missing' : 'there too early'}`);
             const higher = now[LONG].at(-1) > start[LONG].at(-1) + 0.5;
