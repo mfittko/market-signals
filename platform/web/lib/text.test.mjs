@@ -199,19 +199,17 @@ test('each text of the console has its translations, except in the files that ar
 function formatParts(format) {
   const parts = [];
   let last = 0;
-  for (let i = 0; i < format.length;) {
-    if (format[i] !== '%') { i++; continue; }
+  for (let i = format.indexOf('%'); i >= 0;) {
     if (format[i + 1] === '%') {
       parts.push({ literal: format.slice(last, i), spec: '%%', verb: '%' });
-      i += 2; last = i; continue;
+      last = i + 2;
+    } else {
+      const m = /^%(?:s|d|[+]?\.(\d+)f)/.exec(format.slice(i));
+      if (!m) return null;
+      parts.push({ literal: format.slice(last, i), spec: m[0], verb: m[0].endsWith('f') ? 'f' : m[0][1] });
+      last = i + m[0].length;
     }
-    let k = i + 1;
-    while (k < format.length && '+- #0'.includes(format[k])) k++;
-    while (k < format.length && /\d/.test(format[k])) k++;
-    if (format[k] === '.') { k++; while (k < format.length && /\d/.test(format[k])) k++; }
-    k++;
-    parts.push({ literal: format.slice(last, i), spec: format.slice(i, k), verb: format[k - 1] });
-    i = k; last = i;
+    i = format.indexOf('%', last);
   }
   parts.push({ literal: format.slice(last) });
   return parts;
@@ -231,14 +229,9 @@ function isEligible(format) {
 }
 
 function localizeForTest(raw, lang) {
-  let mant = raw, exp = '';
-  const e = raw.search(/[eE]/);
-  if (e >= 0) { mant = raw.slice(0, e); exp = raw.slice(e); }
-  let sign = '';
-  if ('+- '.includes(mant[0])) { sign = mant[0]; mant = mant.slice(1); }
-  const dot = mant.indexOf('.');
-  let intPart = mant, frac = '';
-  if (dot >= 0) { intPart = mant.slice(0, dot); frac = mant.slice(dot + 1); }
+  const sign = '+-'.includes(raw[0]) ? raw[0] : '';
+  const [whole, frac] = (sign ? raw.slice(1) : raw).split('.');
+  let intPart = whole;
   if (intPart.length > 3 && !intPart.startsWith('0')) {
     const sep = lang === 'fr' ? '\u202f' : '.';
     const first = intPart.length % 3 || 3;
@@ -246,12 +239,14 @@ function localizeForTest(raw, lang) {
     for (let i = first; i < intPart.length; i += 3) grouped += sep + intPart.slice(i, i + 3);
     intPart = grouped;
   }
-  return sign + intPart + (frac ? ',' + frac : '') + exp;
+  return sign + intPart + (frac === undefined ? '' : ',' + frac);
 }
 
 function fillFormat(format, lang) {
+  const parts = formatParts(format);
+  assert.ok(parts, `unsupported form in ${format}`);
   let out = '', n = 0;
-  for (const part of formatParts(format)) {
+  for (const part of parts) {
     out += part.literal;
     if (!part.spec) continue;
     if (part.spec === '%%') { out += '%'; continue; }
@@ -262,8 +257,7 @@ function fillFormat(format, lang) {
     } else if (verb === 'd') {
       raw = String(1234 + n++);
     } else {
-      const precMatch = part.spec.match(/\.(\d+)/);
-      const prec = precMatch ? Number(precMatch[1]) : 6;
+      const prec = Number(part.spec.match(/\.(\d+)/)[1]);
       raw = (12.3 + 0.1 * n++).toFixed(prec);
       if (part.spec.includes('+')) raw = '+' + raw;
     }
@@ -271,6 +265,17 @@ function fillFormat(format, lang) {
   }
   return out;
 }
+
+const hasAdjacent = (format) => {
+  const parts = formatParts(format);
+  return parts.some((part, i) => part.spec && part.spec !== '%%' && !part.literal && parts[i - 1]?.spec && parts[i - 1].spec !== '%%');
+};
+
+test('every api.json entry uses only supported forms', () => {
+  for (const [key, translations] of Object.entries(apiJson)) {
+    for (const text of [key, ...translations]) assert.ok(formatParts(text), `unsupported form in ${text}`);
+  }
+});
 
 test('stored uses each eligible api format in all languages and leaves the excluded keys alone', () => {
   const api = JSON.parse(readFileSync(new URL('./texts/api.json', import.meta.url), 'utf8'));
@@ -293,6 +298,19 @@ test('stored uses each eligible api format in all languages and leaves the exclu
       assert.equal(all[lang].stored(input), fillFormat(translations[col], lang), `${lang} ${key}`);
     }
   }
+});
+
+test('stored gives all of two adjacent directives to the second for each entry', () => {
+  const adjacent = Object.keys(apiJson).filter((key) => isEligible(key) && hasAdjacent(key));
+  assert.ok(adjacent.includes('%s %s %s @ %s — flip %s, win rate %s%%%s%s'));
+  for (const key of adjacent) {
+    for (const text of [key, ...apiJson[key]]) assert.ok(hasAdjacent(text), text);
+    const input = fillFormat(key, null);
+    for (const [lang, col] of [['es', 0], ['de', 1], ['fr', 2]]) {
+      assert.equal(all[lang].stored(input), fillFormat(apiJson[key][col], lang), `${lang} ${key}`);
+    }
+  }
+  assert.equal(all.de.stored('BTC USD BUY @ 1 — flip 2, win rate 3%tail with spaces 4'), 'BTC USD BUY @ 1 — Flip 2, Trefferquote 3%tail with spaces 4');
 });
 
 test('stored prefers the format with the most fixed literal text', () => {
@@ -345,17 +363,21 @@ test('stored returns the text unchanged in English and in an unknown language', 
   }
 });
 
-test('stored rejects invalid formats and translations, and falls back to the input', async () => {
+test('stored rejects unsupported formats and invalid translations, and falls back to the input', async () => {
   const added = {
     'control %s': ['vale %s', 'gut %s', 'bien %s'],
     'star %*d': ['estrella %d', 'Stern %d', 'étoile %d'],
     'indexed %[1]s': ['indexado %s', 'indiziert %s', 'indexé %s'],
     'trailing %': ['final %', 'Ende %', 'fin %'],
+    'width %5s': ['ancho %s', 'Breite %s', 'largeur %s'],
+    'padded %02.2f': ['relleno %.2f', 'Polsterung %.2f', 'remplissage %.2f'],
+    'plus int %+d': ['más %d', 'plus %d', 'plus %d'],
+    'rate %.2e': ['tasa %.2e', 'Satz %.2e', 'taux %.2e'],
+    'ratio %g': ['ratio %g', 'Verhältnis %g', 'ratio %g'],
+    'upper %.2F': ['alto %.2F', 'hoch %.2F', 'haut %.2F'],
     'broken translation %s': ['roto %d', 'kaputt %d', 'cassé %d'],
     'empty translation %s': ['uno %s', '   ', 'un %s'],
     'wrong count %s': ['mal %s %s', 'falsch %s %s', 'mal %s %s'],
-    'rate %.2e': ['tasa %.2e', 'Satz %.2e', 'taux %.2e'],
-    'ratio %g': ['ratio %g', 'Verhältnis %g', 'ratio %g'],
   };
   Object.assign(apiJson, added);
   try {
@@ -365,13 +387,15 @@ test('stored rejects invalid formats and translations, and falls back to the inp
     assert.equal(fresh.stored('star 7'), 'star 7');
     assert.equal(fresh.stored('indexed x'), 'indexed x');
     assert.equal(fresh.stored('trailing %'), 'trailing %');
+    assert.equal(fresh.stored('width x'), 'width x');
+    assert.equal(fresh.stored('padded 12.30'), 'padded 12.30');
+    assert.equal(fresh.stored('plus int 7'), 'plus int 7');
+    assert.equal(fresh.stored('rate 1.23e+03'), 'rate 1.23e+03');
+    assert.equal(fresh.stored('ratio 12.30'), 'ratio 12.30');
+    assert.equal(fresh.stored('upper 12.30'), 'upper 12.30');
     assert.equal(fresh.stored('broken translation x'), 'broken translation x');
     assert.equal(fresh.stored('empty translation x'), 'empty translation x');
     assert.equal(fresh.stored('wrong count x'), 'wrong count x');
-    assert.equal(fresh.stored('rate 1.23e+03'), 'Satz 1,23e+03');
-    assert.equal(fresh.stored('ratio 12.30'), 'Verhältnis 12,30');
-    assert.equal(fresh.stored('rate 12,e5'), 'rate 12,e5');
-    assert.equal(fresh.stored('ratio 12,e5'), 'ratio 12,e5');
   } finally {
     for (const key of Object.keys(added)) delete apiJson[key];
     delete globalThis.document;
