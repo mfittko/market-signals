@@ -5,6 +5,6 @@ export const desk = {
   'Signals and closed trades are from {time}.': [
     'Última lectura de las señales y las operaciones cerradas: {time}.',
     'Stand der Signale und der geschlossenen Trades: {time}.',
-    'Dernière lecture des signaux et des trades clôturés : {time}.'],
+    'Dernière lecture des signaux et des transactions fermées : {time}.'],
   'Update the order': ['Actualizar el orden', 'Reihenfolge erneuern', 'Actualiser l’ordre'],
 } satisfies Texts;
