@@ -268,7 +268,7 @@ func TestOnlyARealJumpReachesTheStopOfAPosition(t *testing.T) {
 
 func TestCycleHooksRunTheWatchAfterTheFlipsAndBeforeTheBot(t *testing.T) {
 	var names []string
-	for _, h := range cycleHooks(queue.NewDB(nil), runtime.NewGateway(nil, nil), &runtime.LLM{}, "", time.UTC, slog.Default()) {
+	for _, h := range cycleHooks(queue.NewDB(nil), runtime.NewGateway(nil, nil), &runtime.LLM{}, "", time.UTC, slog.Default(), new(sync.Map)) {
 		names = append(names, h.Name)
 	}
 	if !slices.Equal(names, []string{"rules", "flips", "watch", "bot", "alpaca_flips", "alpaca_bot"}) {
@@ -330,7 +330,7 @@ func newFlipRig(t *testing.T, values map[string]any) *flipRig {
 	gw.Record = api.RecordSpend(r.d)
 	gw.HTTP = &http.Client{Transport: toServer(strings.TrimPrefix(srv.URL, "http://"))}
 	r.bot = &runtime.LLM{GW: gw}
-	r.hooks = cycleHooks(queue.NewDB(r.d), gw, r.bot, "", time.UTC, log)
+	r.hooks = cycleHooks(queue.NewDB(r.d), gw, r.bot, "", time.UTC, log, new(sync.Map))
 	return r
 }
 

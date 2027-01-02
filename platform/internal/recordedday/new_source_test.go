@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -195,7 +196,7 @@ func TestAWatchedFundStartsNoStepOfOanda(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, h := range []scheduler.Hook{alert.FlipHook(d, log, &alert.Notify{Judge: judge, Location: time.UTC}),
-			api.BotHook(st, trader, log, filepath.Join(t.TempDir(), "none.json"), time.Minute, nil)} {
+			api.BotHook(st, trader, log, new(sync.Map), filepath.Join(t.TempDir(), "none.json"), time.Minute, nil)} {
 			if err := h.Run(ctx, cycle); err != nil {
 				t.Fatalf("%s: %v", h.Name, err)
 			}

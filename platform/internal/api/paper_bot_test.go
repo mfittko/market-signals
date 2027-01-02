@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -58,6 +59,7 @@ type botRig struct {
 	reply   string
 	llm     *runtime.LLM
 	logs    lockedBuffer
+	skips   sync.Map
 	spreads string
 	now     time.Time
 }
@@ -129,7 +131,37 @@ func (r *botRig) count(q string, args ...any) int {
 }
 
 func (r *botRig) hook() scheduler.Hook {
-	return BotHook(r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), r.spreads, time.Second, func() time.Time { return r.now })
+	return BotHook(r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), &r.skips, r.spreads, time.Second, func() time.Time { return r.now })
+}
+
+// lastSkip is the JSON of lastSkip of pair in the health answer of a new server that reads skips.
+func (r *botRig) lastSkip(skips *sync.Map, pair string) string {
+	r.t.Helper()
+	req := httptest.NewRequest("GET", "http://localhost/api/v1/health", nil)
+	req.RemoteAddr = "127.0.0.1:1" // another address gets a short answer
+	w := httptest.NewRecorder()
+	New(Config{BotSkips: skips}, r.st, slog.New(slog.DiscardHandler)).Handler().ServeHTTP(w, req)
+	var out struct {
+		Bots []struct {
+			Combo    string
+			LastSkip json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
+		r.t.Fatalf("health: %d %v %s", w.Code, err, w.Body)
+	}
+	for _, b := range out.Bots {
+		if b.Combo == pair {
+			return string(b.LastSkip)
+		}
+	}
+	r.t.Fatalf("health lists no %s: %s", pair, w.Body)
+	return ""
+}
+
+// skipOf is the JSON of a skip in the health answer.
+func skipOf(bar time.Time, reason string) string {
+	return fmt.Sprintf(`{"bar":%q,"reason":%q}`, bar.UTC().Format(time.RFC3339), reason)
 }
 
 // cycle is the M5 bucket of r.now, ticked at r.now.
@@ -191,6 +223,7 @@ func TestBotHookSkips(t *testing.T) {
 		// settings.Write refuses an enabled bot without its watcher, but an older store can hold one.
 		{"unwatched", "not watched", func(r *botRig) { r.exec(`UPDATE settings SET value='"WTICO/USD|M1"' WHERE key='watchers'`) }, false},
 		{"halted", "halted", func(r *botRig) { r.exec("UPDATE ledger_account SET halted=true") }, true},
+		{"paused", "paused", func(r *botRig) { r.lose("loss", "M5") }, true},
 		{"no event", "no event", func(r *botRig) { r.now = eventBar(511).Add(time.Minute) }, true},
 		{"no strategy", "no strategy assigned to this bot", func(r *botRig) { r.exec("UPDATE strategies SET active=false") }, true},
 		{"out of scope", "combo not in active strategy scope", func(r *botRig) { r.strategy("WTICO/USD|M1, EUR/USD|M5") }, true},
@@ -219,7 +252,70 @@ func TestBotHookSkips(t *testing.T) {
 			if logs := r.logs.String(); c.reason != "not watched" && strings.Contains(logs, "not watched") {
 				t.Fatalf("a watched combo logged not watched: %s", logs)
 			}
+			want := skipOf(eventBar(518), c.reason)
+			if c.reason == "disabled" || c.reason == "no event" {
+				want = "null"
+			}
+			if got := r.lastSkip(&r.skips, "WTICO/USD|M5"); got != want {
+				t.Fatalf("lastSkip %s, want %s", got, want)
+			}
 		})
+	}
+}
+
+func TestTheLastSkipOutlivesAChangedSettingAndEachNormalSkip(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.write(settings.FromOperator, map[string]any{settings.BotModelCalls: false})
+	r.runDisabled(518, "paid model calls are off")
+	want := skipOf(eventBar(518), "paid model calls are off")
+	check := func(after string) {
+		t.Helper()
+		if got := r.lastSkip(&r.skips, "WTICO/USD|M5"); got != want {
+			t.Errorf("after %s: lastSkip %s, want %s", after, got, want)
+		}
+	}
+	r.write(settings.FromOperator, map[string]any{settings.BotModelCalls: true})
+	check("the switch")
+	r.runDisabled(520, "no event")
+	check("no event")
+	r.runDisabled(530, "no stored bar")
+	check("no stored bar")
+	r.entry(map[string]any{"enabled": false, "strategyName": "trend"})
+	r.runDisabled(520, "disabled")
+	check("disabled")
+}
+
+func TestADecidedBarIsNoSkippedBar(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.write(settings.FromOperator, map[string]any{settings.BotModelCalls: false})
+	r.runDisabled(518, "paid model calls are off")
+	r.write(settings.FromOperator, map[string]any{settings.BotModelCalls: true})
+	if err := r.run(); err != nil || r.calls.Load() != 1 {
+		t.Fatalf("the later run: %v calls=%d", err, r.calls.Load())
+	}
+	if got := r.lastSkip(&r.skips, "WTICO/USD|M5"); got != "null" {
+		t.Errorf("decided after the skip: lastSkip %s", got)
+	}
+	r.exec(`INSERT INTO ledger_journal (at, action, reason, context) VALUES (?, 'pause', 'loss',
+		'{"instrument":"WTICO/USD","granularity":"M5","loss":70,"limit":66.67,"startingBalance":1000}')`, db.TS(eventStart))
+	r.runDisabled(518, "paused")
+	if got := r.lastSkip(&r.skips, "WTICO/USD|M5"); got != "null" {
+		t.Errorf("skipped after the decision: lastSkip %s", got)
+	}
+}
+
+func TestARestartForgetsTheLastSkipUntilTheNextOne(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.exec("UPDATE strategies SET active=false")
+	const reason = "no strategy assigned to this bot"
+	r.runDisabled(518, reason)
+	r.skips.Clear() // a new process starts with an empty map
+	if got := r.lastSkip(&r.skips, "WTICO/USD|M5"); got != "null" {
+		t.Errorf("after the restart: lastSkip %s", got)
+	}
+	r.runDisabled(519, reason)
+	if got, want := r.lastSkip(&r.skips, "WTICO/USD|M5"), skipOf(eventBar(519), reason); got != want {
+		t.Errorf("the next skip: lastSkip %s, want %s", got, want)
 	}
 }
 
@@ -337,7 +433,7 @@ func TestBotHookBooksAfterTheCycleEnds(t *testing.T) {
 		}
 		return len(p), nil
 	}), nil))
-	if err := BotHook(r.st, r.llm, log, r.spreads, time.Second, func() time.Time { return r.now }).Run(ctx, r.cycle()); err != nil {
+	if err := BotHook(r.st, r.llm, log, &r.skips, r.spreads, time.Second, func() time.Time { return r.now }).Run(ctx, r.cycle()); err != nil {
 		t.Fatal(err)
 	}
 	if ctx.Err() == nil || r.calls.Load() != 1 || r.count("SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 1 {
@@ -372,7 +468,7 @@ func TestBotHookModelTimeoutEndsBeforeTheCycle(t *testing.T) {
 	r := newBotRig(t, "")
 	ctx, cancel := context.WithTimeout(t.Context(), botWriteTime+botModelFloor+500*time.Millisecond)
 	defer cancel()
-	if err := BotHook(r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), r.spreads, time.Hour,
+	if err := BotHook(r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), &r.skips, r.spreads, time.Hour,
 		func() time.Time { return r.now }).Run(ctx, r.cycle()); err != nil {
 		t.Fatal(err)
 	}

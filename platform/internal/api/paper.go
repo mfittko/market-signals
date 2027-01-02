@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
@@ -134,19 +135,35 @@ const botModelFloor = time.Second
 // Else it requires an event, an active strategy whose scope holds the combo and botModelCalls, then captures the
 // snapshot after the settle, decides with at most one model call and books. Each skip is logged with its reason, and so
 // is each enabled bot.bots entry of the cycle granularity whose pair is not watched. An error of one pair is logged and
-// the later pairs still run; the hook returns the joined errors. spreadsPath names the spreads file of
-// ResolvePaperTerms. now (nil means time.Now) gives the observation times of the snapshot.
-func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
-	return botHook(false, st, llm, log, spreadsPath, timeout, now)
+// the later pairs still run; the hook returns the joined errors. skips holds the last skip of
+// each pair for the health route. spreadsPath names the spreads file of ResolvePaperTerms. now (nil means time.Now)
+// gives the observation times of the snapshot.
+func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, skips *sync.Map, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
+	return botHook(false, st, llm, log, skips, spreadsPath, timeout, now)
 }
 
 // AlpacaBotHook is BotHook for the instruments of Alpaca, as an alert.AlpacaStep. It also skips the last bar of a session
 // after the settle, and it asks no model from alpacaShare of the daily model budget on or with less than alpacaModelTime left.
-func AlpacaBotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
-	return alert.AlpacaStep(botHook(true, st, llm, log, spreadsPath, timeout, now), log)
+func AlpacaBotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, skips *sync.Map, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
+	return alert.AlpacaStep(botHook(true, st, llm, log, skips, spreadsPath, timeout, now), log)
 }
 
-func botHook(alpaca bool, st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
+// botSkip is the last skip of one pair: the start of the bar and the reason as logged.
+type botSkip struct {
+	Bar    time.Time `json:"bar"`
+	Reason string    `json:"reason"`
+}
+
+// keepSkip stores a skip under its pair. A normal reason, or one that the switch of the bot shows, keeps the earlier skip.
+func keepSkip(skips *sync.Map, pair string, bar time.Time, reason string) {
+	switch reason {
+	case "disabled", "no stored bar", "last bar of the session", "no event":
+	default:
+		skips.Store(pair, botSkip{bar, reason})
+	}
+}
+
+func botHook(alpaca bool, st *queue.Store, llm *runtime.LLM, log *slog.Logger, skips *sync.Map, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
 	if now == nil {
 		now = time.Now
 	}
@@ -172,7 +189,7 @@ func botHook(alpaca bool, st *queue.Store, llm *runtime.LLM, log *slog.Logger, s
 		insts := watched(snap.Values, c.Granularity)
 		var errs []error
 		for _, inst := range insts {
-			b := botCombo{st: st, llm: llm, log: log.With("instrument", inst, "granularity", c.Granularity, "bar", asOf),
+			b := botCombo{st: st, llm: llm, skips: skips, log: log.With("instrument", inst, "granularity", c.Granularity, "bar", asOf),
 				values: snap.Values, instrument: inst, granularity: c.Granularity, asOf: asOf, now: at,
 				lastBar: alpaca && marketdata.EndsSession(bar, asOf), alpaca: alpaca}
 			if err := b.run(ctx, spreadsPath, timeout); err != nil {
@@ -189,6 +206,7 @@ func botHook(alpaca bool, st *queue.Store, llm *runtime.LLM, log *slog.Logger, s
 			inst, gran, _ := strings.Cut(settings.NormPair(k), "|")
 			if e["enabled"] == true && gran == c.Granularity && settings.NoSignals(inst) == alpaca && !slices.Contains(insts, inst) {
 				log.Info("bot skips the bar", "reason", "not watched", "instrument", inst, "granularity", gran, "bar", asOf)
+				keepSkip(skips, inst+"|"+gran, asOf, "not watched")
 			}
 		}
 		return errors.Join(errs...)
@@ -208,6 +226,7 @@ type botCombo struct {
 	st                      *queue.Store
 	llm                     *runtime.LLM
 	log                     *slog.Logger
+	skips                   *sync.Map
 	values                  map[string]any
 	instrument, granularity string
 	asOf, now               time.Time
@@ -216,7 +235,14 @@ type botCombo struct {
 
 func (b botCombo) skip(reason string) error {
 	b.log.Info("bot skips the bar", "reason", reason)
+	keepSkip(b.skips, b.instrument+"|"+b.granularity, b.asOf, reason)
 	return nil
+}
+
+// paperDecided tells whether the bar has a stored decision.
+func paperDecided(ctx context.Context, q strategy.Querier, instrument, granularity string, bar time.Time) (decided bool, err error) {
+	err = q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM snapshots WHERE idem_key=?)", queue.PaperDecisionKey(instrument, granularity, bar)).Scan(&decided)
+	return decided, err
 }
 
 // paidDecisions tells whether the operator allowed the paid model calls of the bots.
@@ -297,9 +323,8 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 		return b.skip("last bar of the session")
 	}
 	// A stored decision of the bar stands as recorded, so a rerun never detects or decides again.
-	var decided bool
-	if err := b.st.DB.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM snapshots WHERE idem_key=?)",
-		queue.PaperDecisionKey(b.instrument, b.granularity, b.asOf)).Scan(&decided); err != nil {
+	decided, err := paperDecided(ctx, b.st.DB, b.instrument, b.granularity, b.asOf)
+	if err != nil {
 		return err
 	}
 	if !decided {

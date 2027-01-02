@@ -154,6 +154,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	cfg.Complete, cfg.ModelConfigured = llm.Complete, gw.Configured
 	cfg.MonitorLastPass = &monitor.LastPass{}
 	cfg.FeedHealth = &marketdata.FeedHealth{}
+	cfg.BotSkips = new(sync.Map)
 	cfg.Cycles = true // health reports the cycle runner below
 	cfg.SchemaNewer = newer
 	cfg.Swing = &research.OpenTrades{}
@@ -178,7 +179,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	p.news = poller.Run // without queries, it still reads FXEmpire and Truth Social
 	// after the stack lock, so one runner keeps the cycle cursors per database
 	zone := machineZone(os.Getenv("TZ"), "/etc/localtime", log)
-	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: cycleHooks(st, gw, llm, claude, zone, log), Log: log}).Run
+	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: cycleHooks(st, gw, llm, claude, zone, log, cfg.BotSkips), Log: log}).Run
 	mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 	p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
 	// after the stack lock, so one api writes the journal
@@ -317,8 +318,9 @@ const notesRoot = ".."
 // watch runs after the flips, because it judges the flips of the bar, and before the slow bot. The bot runs after
 // the flips, as the Node cycle runs the bot of a combo after its alerts. The flip hook makes
 // the paid filter calls through a gateway of its own or the claude binary; botModelCalls covers only the bots. The flips of
-// Alpaca and then its bots come last, so they never hold up a message or a bot of oanda.
-func cycleHooks(st *queue.Store, gw *runtime.Gateway, llm *runtime.LLM, claude string, zone *time.Location, log *slog.Logger) []scheduler.Hook {
+// Alpaca and then its bots come last, so they never hold up a message or a bot of oanda. Both bot hooks store their skips
+// in skips.
+func cycleHooks(st *queue.Store, gw *runtime.Gateway, llm *runtime.LLM, claude string, zone *time.Location, log *slog.Logger, skips *sync.Map) []scheduler.Hook {
 	// Each flip hook and the bots of Alpaca have own breakers, so neither an overloaded bot model nor the failed calls of
 	// Alpaca, which the cycle deadline can cut off, block the filter or a bot of oanda.
 	own := func(source runtime.ConfigSource) *runtime.Gateway {
@@ -334,9 +336,9 @@ func cycleHooks(st *queue.Store, gw *runtime.Gateway, llm *runtime.LLM, claude s
 	return []scheduler.Hook{rules.Hook(st.DB),
 		alert.FlipHook(st.DB, log, notify()),
 		watch.Hook(st.DB),
-		api.BotHook(st, llm, log, spreadsFile, botDecisionTimeout, nil),
+		api.BotHook(st, llm, log, skips, spreadsFile, botDecisionTimeout, nil),
 		alert.AlpacaFlipHook(st.DB, log, notify()),
-		api.AlpacaBotHook(st, &runtime.LLM{GW: own(gw.Source), MaxTokens: llm.MaxTokens}, log, spreadsFile, botDecisionTimeout, nil)}
+		api.AlpacaBotHook(st, &runtime.LLM{GW: own(gw.Source), MaxTokens: llm.MaxTokens}, log, skips, spreadsFile, botDecisionTimeout, nil)}
 }
 
 // machineZone returns the IANA zone named by tz, else by the target of the zone link, else UTC with a warning. A set tz

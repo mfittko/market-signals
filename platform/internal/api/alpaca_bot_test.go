@@ -55,7 +55,7 @@ func flatBar(at time.Time) marketdata.Candle {
 func (r *botRig) runAlpaca(bar time.Time) {
 	r.t.Helper()
 	r.now = bar.Add(5*time.Minute + 110*time.Second)
-	hook := AlpacaBotHook(r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), r.spreads, time.Second, func() time.Time { return r.now })
+	hook := AlpacaBotHook(r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), &r.skips, r.spreads, time.Second, func() time.Time { return r.now })
 	if err := hook.Run(r.t.Context(), r.cycle()); err != nil {
 		r.t.Fatal(err)
 	}
@@ -110,13 +110,16 @@ func TestAnAlpacaBotWithoutTimeForTheModelKeepsTheFlipForTheNextBar(t *testing.T
 	r.now = flip.Add(5*time.Minute + 110*time.Second)
 	ctx, cancel := context.WithTimeout(t.Context(), botWriteTime+alpacaModelTime)
 	defer cancel()
-	if err := botHook(true, r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), r.spreads, time.Second,
+	if err := botHook(true, r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), &r.skips, r.spreads, time.Second,
 		func() time.Time { return r.now }).Run(ctx, r.cycle()); err != nil {
 		t.Fatal(err)
 	}
 	const snapshots = "SELECT count(*) FROM snapshots WHERE instrument LIKE 'ALP/%' AND event='flip'"
 	if n := strings.Count(r.logs.String(), `reason="no time left for the model call"`); n != 2 || r.calls.Load() != 0 || r.count(snapshots) != 0 {
 		t.Errorf("%d skips, %d calls, rows %v", n, r.calls.Load(), r.rows())
+	}
+	if got, want := r.lastSkip(&r.skips, aapl+"|M5"), skipOf(flip, "no time left for the model call"); got != want {
+		t.Errorf("lastSkip %s, want %s", got, want)
 	}
 	next := flatBar(flip.Add(5 * time.Minute))
 	r.alpacaBars(next)
@@ -152,7 +155,28 @@ func TestABotDecidesNothingOnTheLastBarOfASession(t *testing.T) {
 			if n := strings.Count(r.logs.String(), `reason="no event"`); n != 2 {
 				t.Errorf("%d skips without an event in the next session, want 2", n)
 			}
+			if got := r.lastSkip(&r.skips, aapl+"|M5"); got != "null" {
+				t.Errorf("normal skips only: lastSkip %s", got)
+			}
 		})
+	}
+}
+
+// Both bots skip the bar of the flip. The next bar is stored for the stock only, whose skip replaces its own one.
+func TestALaterSkipReplacesTheEarlierOneOfItsPairOnly(t *testing.T) {
+	flip := time.Date(2026, 1, 6, 17, 0, 0, 0, time.UTC)
+	r := alpacaRig(t, false, flip)
+	r.write(settings.FromOperator, map[string]any{settings.BotModelCalls: false})
+	r.runAlpaca(flip)
+	next := flatBar(flip.Add(5 * time.Minute))
+	if _, err := marketdata.Upsert(t.Context(), r.st.DB, aapl, "M5", []marketdata.Candle{next}); err != nil {
+		t.Fatal(err)
+	}
+	r.runAlpaca(next.Time)
+	for symbol, bar := range map[string]time.Time{aapl: next.Time, "ALP/SPY": flip} {
+		if got, want := r.lastSkip(&r.skips, symbol+"|M5"), skipOf(bar, "paid model calls are off"); got != want {
+			t.Errorf("%s: lastSkip %s, want %s", symbol, got, want)
+		}
 	}
 }
 
@@ -171,6 +195,13 @@ func TestTheBotsOfAlpacaStopAtTheirPartOfTheBudget(t *testing.T) {
 		}
 		if skipped := strings.Count(r.logs.String(), `reason="The daily budget for Alpaca instruments is used up"`); skipped != int(2-calls) {
 			t.Errorf("%v of 10 dollars: %d skips", spent, skipped)
+		}
+		want := "null" // the bar has a decision
+		if calls == 0 {
+			want = skipOf(flip, "The daily budget for Alpaca instruments is used up")
+		}
+		if got := r.lastSkip(&r.skips, aapl+"|M5"); got != want {
+			t.Errorf("%v of 10 dollars: lastSkip %s, want %s", spent, got, want)
 		}
 		r.write(settings.FromAPI, map[string]any{"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "trend"}}}})
 		r.now = botFlipNow
