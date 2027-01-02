@@ -1,6 +1,7 @@
 package research
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -54,6 +55,9 @@ type sessionRange struct {
 
 // ParsePlan decodes and checks one plan against the spec's instrument.
 func ParsePlan(spec Spec, b []byte) (Plan, error) {
+	if trimmed := bytes.TrimSpace(b); len(trimmed) == 0 || trimmed[0] != '{' {
+		return Plan{}, fmt.Errorf("plan: the plan must be a JSON object with the plan fields; correct or remove the plan file")
+	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return Plan{}, fmt.Errorf("plan: %v; correct the plan file", err)

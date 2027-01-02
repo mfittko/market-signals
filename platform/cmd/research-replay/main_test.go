@@ -63,3 +63,56 @@ func TestReplayCommandIsDeterministicAndRefusesBadFiles(t *testing.T) {
 		}
 	}
 }
+func TestReplayCommandErrorPaths(t *testing.T) {
+	fixture, err := os.ReadFile("../../internal/research/testdata/fixture.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := os.ReadFile("../../internal/research/testdata/spec.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := []byte(`{"instrument":"WTICO/USD","side":"long","entry":70,"stop":69.65,"target":70.7,"holdMinutes":120,"decision":"2024-03-11T14:00:00Z"}`)
+	dir := t.TempDir()
+	write := func(name string, b []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	specPath := write("spec.json", spec)
+	planPath := write("plan.json", plan)
+	dataPath := write("export.csv", fixture)
+	empty := write("empty", nil)
+	missing := filepath.Join(dir, "missing")
+	nonObject := write("non-object.json", []byte("null"))
+	wrongType := write("wrong-type.json", []byte(`{"instrument":"WTICO/USD","side":"long","entry":"70","stop":69.65,"target":70.7,"holdMinutes":120,"decision":"2024-03-11T14:00:00Z"}`))
+	args := func(spec, plan, data string) []string {
+		return []string{"--spec", spec, "--plan", plan, "--data", data}
+	}
+	for _, c := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"missing required flag", []string{"--spec", specPath, "--plan", planPath}, 2},
+		{"extra argument", append(args(specPath, planPath, dataPath), "extra"), 2},
+		{"unreadable spec: missing path", args(missing, planPath, dataPath), 1},
+		{"unreadable plan: missing path", args(specPath, missing, dataPath), 1},
+		{"unreadable data: missing path", args(specPath, planPath, missing), 1},
+		{"unreadable spec: directory path", args(dir, planPath, dataPath), 1},
+		{"unreadable plan: directory path", args(specPath, dir, dataPath), 1},
+		{"unreadable data: directory path", args(specPath, planPath, dir), 1},
+		{"empty spec file", args(empty, planPath, dataPath), 1},
+		{"empty plan file", args(specPath, empty, dataPath), 1},
+		{"empty data file", args(specPath, planPath, empty), 1},
+		{"non-object plan JSON", args(specPath, nonObject, dataPath), 1},
+		{"wrong-type plan JSON", args(specPath, wrongType, dataPath), 1},
+	} {
+		var out, errOut bytes.Buffer
+		if got := run(c.args, &out, &errOut); got != c.code || out.Len() != 0 || errOut.Len() == 0 {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit %d with empty stdout and a message on stderr", c.name, got, out.String(), errOut.String(), c.code)
+		}
+	}
+}

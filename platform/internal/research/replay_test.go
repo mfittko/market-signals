@@ -218,6 +218,17 @@ func TestReplayRefusesBadPlans(t *testing.T) {
 		}
 	}
 }
+func TestReplayRefusesNonObjectPlan(t *testing.T) {
+	bars := nyBars(2025, 3, 6, 10, 1, 10, 11)
+	data := testCSV(bars)
+	spec := testSpecJSON(data)
+	for _, plan := range []string{"null", `[]`, `42`, `"plan"`} {
+		_, err := Sessions(spec, []byte(plan), bytes.NewReader(data))
+		if err == nil || !strings.Contains(err.Error(), "plan") || !strings.Contains(err.Error(), "JSON object") || !strings.Contains(err.Error(), "correct or remove the plan file") {
+			t.Errorf("plan %s: err %v does not name the plan and the recovery", plan, err)
+		}
+	}
+}
 func TestReplayZeroSessionsIsValid(t *testing.T) {
 	bars := nyBars(2025, 3, 6, 8, 0, 9, 0)
 	res := runReplay(t, bars, planFor(nyDecision(2025, 3, 7, 10, 0), 10, 69.65, 70.7))
