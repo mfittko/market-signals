@@ -1,0 +1,1 @@
+- Console: on the page Bots, each bot shows its largest trade now, the money that it locks, the limit that decides this and the loss for each 1% against it, also while the bot is off. When no trade is possible, the line names the reason. A saved allocation shows the new values (#961)

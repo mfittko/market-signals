@@ -2,10 +2,10 @@
 import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useAddressed, useWatchers } from '@/lib/alerts';
-import { api, botGrans, keptGran, noSignals, readHealth, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
+import { api, botGrans, keptGran, noSignals, readHealth, slugOf, type ApiError, type BotPause, type Health, type PaperPreview } from '@/lib/api';
 import { decisionsLink, pairOf, pausesOf, rowId, skipText } from '@/lib/bots';
 import { operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
-import { t } from '@/lib/text';
+import { amount, t } from '@/lib/text';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { InstrumentSearch, type Found } from '@/components/InstrumentSearch';
 import { READ_LIMIT_MS, SaveNote } from '@/components/MoreSettings';
@@ -79,7 +79,7 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
         {!pauses && unreadAlert}
         <PaidDecisions health={health} opened={paidOpened} changed={paidChanged} />
         <div style={{ marginTop: -12, lineHeight: '44px' }}>No-trade gate: {gateOn ? 'on' : 'off'} <Link href="/settings#notifications" aria-label="Change the No-trade gate" style={{ display: 'inline-block', paddingInline: 8 }}>Change</Link></div>
-      </>} fields={(combo, name, bot) => !bot ? skipped(pairOf(combo)) : <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
+      </>} fields={(combo, name, bot) => !bot ? skipped(pairOf(combo)) : <BotFields key={epoch} pair={pairOf(combo)} name={name} bot={bot} strategies={strategies} loading={loading}
         save={(field, done) => save(combo, field, done)}><SignalAlerts pair={pairOf(combo)} name={name} signals={signals} card={card} />{skipped(pairOf(combo))}<AssumedCost pair={pairOf(combo)} /></BotFields>} control={(combo, name, bot) => <div className="bot-control">
           {bot && <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 44, minHeight: 44, margin: -10 }}>{/* the tap area is larger than the place of the box */}
             <input type="checkbox" checked={!!bot.enabled} disabled={loading} aria-label={`${name} paper bot`}
@@ -174,15 +174,16 @@ function AddBot({ loading, add }: { loading: boolean; add: (pair: string) => voi
 }
 
 // The strategy saves on selection. The allocation is a draft until Enter or Save, and a refused save keeps it.
-function BotFields({ name, bot, strategies, loading, save, children }: { name: string; bot: BotEntry; strategies?: string[] | null; loading: boolean; save: (field: BotEntry, done: string) => Promise<boolean>; children: ReactNode }) {
+function BotFields({ pair, name, bot, strategies, loading, save, children }: { pair: string; name: string; bot: BotEntry; strategies?: string[] | null; loading: boolean; save: (field: BotEntry, done: string) => Promise<boolean>; children: ReactNode }) {
   const stored = String(bot.allocationPct ?? '');
   const [draft, setDraft] = useState<string>(); // undefined shows the stored value
+  const [saves, setSaves] = useState(0);
   const names = [...new Set([...(bot.strategyName ? [bot.strategyName] : []), ...(strategies ?? [])])];
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     const sent = draft ?? stored;
     void save({ allocationPct: Number(sent) }, `Saved. The allocation of the ${name} paper bot is ${Number(sent)}%.`)
-      .then((ok) => { if (ok) setDraft((now) => (now === sent ? undefined : now)); });
+      .then((ok) => { if (ok) { setDraft((now) => (now === sent ? undefined : now)); setSaves((n) => n + 1); } });
   };
   return (
     <form className="form bot-fields" onSubmit={submit}>
@@ -199,8 +200,38 @@ function BotFields({ name, bot, strategies, loading, save, children }: { name: s
       </label>
       <button type="submit" className={(draft ?? stored) === stored ? 'ghost' : undefined} disabled={loading} aria-label={`Save ${name} allocation`}>Save</button>
       {children}
+      <LargestTrade key={saves} pair={pair} />
     </form>
   );
+}
+
+// The largest next paper trade of one pair. A new key reads it again, and the answer to the read before then shows nowhere.
+function LargestTrade({ pair }: { pair: string }) {
+  const [trade, setTrade] = useState<PaperPreview | null>(); // undefined before the answer and null after a failed read
+  useEffect(() => {
+    const [instrument, granularity] = pair.split('|');
+    api<PaperPreview>(`/paper-preview?${new URLSearchParams({ instrument, granularity })}`, { signal: AbortSignal.timeout(READ_LIMIT_MS) }).then(setTrade, () => setTrade(null));
+  }, [pair]);
+  return <div className="bot-trade small muted"><div>{trade !== undefined && tradeLines(trade).map((line) => <div key={line}>{line}</div>)}</div></div>;
+}
+
+function tradeLines(trade: PaperPreview | null): string[] {
+  const money = (value: number) => amount(value, 2);
+  switch (trade?.refusal) {
+    case null: {
+      const [locked, pct] = [money(trade.locked), amount(trade.limitPct, Number(trade.limitPct.toFixed(2)) % 1 ? 2 : 0)];
+      return [t('Largest trade now: {size}', { size: money(trade.size) }),
+        trade.limit === 'trade' ? t('It locks {locked}, {pct}% of the account.', { locked, pct })
+          : t('It locks {locked}. This instrument may lock {pct}% of the account, and {already} is locked already.', { locked, pct, already: money(trade.lockedOnInstrument) }),
+        t('Each 1% against it loses {loss}.', { loss: money(trade.lossPerPercent) })];
+    }
+    case 'halted': return [t('No trade is possible now. The paper account is halted.')];
+    case 'positions': return [t('No trade is possible now. {open} of {max} positions are open.', { open: trade.openPositions, max: trade.maxPositions })];
+    case 'instrument': return [t('No trade is possible now. This instrument has used its share of the account.')];
+    case 'trade': return [t('No trade is possible now. The account has no money left for a trade.')];
+    case 'cash': return [t('The largest trade needs {locked}, and only {free} is free. The bot can still open a smaller one.', { locked: money(trade.locked), free: money(trade.freeCash) })];
+    default: return [t('The largest trade could not be read. Reload the page to try again.')]; // also an answer that is not JSON and a refusal of a later api
+  }
 }
 
 const COST_FUNDS = ['ALP/SPY', 'ALP/QQQ', 'ALP/GLD', 'ALP/USO']; // alpacaSpread in internal/queue/booking.go holds the same funds and numbers

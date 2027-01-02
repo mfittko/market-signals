@@ -49,6 +49,13 @@ export type BotPause = { id: number; at: string; reason: string; loss: number; l
 // The last bar that one paper bot skipped since the start of the api: the start of the bar and the reason as logged.
 export type BotSkip = { bar: string; reason: string };
 
+// The parts of the answer of /paper-preview that the page Bots shows. With cash, the amounts of the trade stay except the loss,
+// and with every other refusal none is set.
+export type PaperPreview = { freeCash: number; openPositions: number; maxPositions: number; lockedOnInstrument: number } & (
+  | { refusal: null; size: number; locked: number; limit: 'trade' | 'instrument'; limitPct: number; lossPerPercent: number }
+  | { refusal: 'cash'; locked: number }
+  | { refusal: 'halted' | 'positions' | 'trade' | 'instrument' });
+
 // LoginPage replaces the console on this event. Every request whose answer can ask for a login passes the code of a failure here.
 export const LOGIN_REQUIRED = 'ms-login-required';
 export const askLogin = (code: unknown) => { if (code === 'login_required') dispatchEvent(new Event(LOGIN_REQUIRED)); };

@@ -3644,7 +3644,7 @@ const LIST_CHECKS = {
   [FIVE_READS]: async (page) => {
     const state = splitState(), notice = page.locator('.split-notice');
     const says = async (want, when) => {
-      await page.waitForFunction((text) => document.querySelector('.split-notice')?.textContent === text, want, { timeout: SETTLE_CAP_MS }).catch(async () => { throw new Error(`${when}: the text is "${await notice.textContent()}"`); });
+      await page.waitForFunction((text) => document.querySelector('.split-notice')?.textContent === text, want, { timeout: SETTLE_CAP_MS }).catch(async () => { throw new Error(`${when}: the text is "${await notice.allTextContents()}"`); });
     };
     const counted = async () => /\d/.test((await page.locator('.split-views, .category').allTextContents()).join());
     const PARTS = { '/desk': 'Instruments', '/health': 'System status, bots', '/portfolio': 'Positions', '/positions': 'Positions', '/settings': 'Bots' };
