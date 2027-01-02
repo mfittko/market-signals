@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
+	"github.com/mfittko/market-signals/platform/internal/say"
 )
 
 var (
@@ -112,9 +113,23 @@ func checkPause(ctx context.Context, tx *sql.Tx, key string, at time.Time, event
 		return err
 	}
 	event.Kind = "pause"
-	event.Message = fmt.Sprintf("%s %s paused: %s. Open positions keep their stop and target.", event.Instrument, event.Timeframe, reason)
+	event.Message = say.Format(event.Language, "%s %s paused: closed trades lost %.2f, limit %.2f. Open positions keep their stop and target.",
+		event.Instrument, event.Timeframe, loss, limit)
 	event.DeepLink = consoleLink(ctx, tx, "/settings#bots")
 	return alert.Enqueue(ctx, tx, event)
+}
+
+// languageIn reads the stored language without failing an operation on an unreadable settings row.
+func languageIn(ctx context.Context, tx *sql.Tx) string {
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='language'").Scan(&raw); err != nil {
+		return ""
+	}
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return ""
+	}
+	return say.Language(map[string]any{"language": v})
 }
 
 // consoleLink links a console page through the stored consoleUrl. A missing or unreadable value gives the default

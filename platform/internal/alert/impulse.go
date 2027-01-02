@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"math"
 	"math/big"
@@ -17,6 +16,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/say"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
@@ -24,6 +24,36 @@ const impulseFoldWindow = 10 * time.Minute
 
 // impulseFactBars holds a full UTC day of M1 bars and one earlier bar, which shows that the day is complete.
 const impulseFactBars = 1441
+
+// DirectionText translates a signal direction word from the catalogue; an unknown word stays as it is.
+func DirectionText(lang, word string) string {
+	switch word {
+	case "buy":
+		return say.Format(lang, "buy")
+	case "sell":
+		return say.Format(lang, "sell")
+	case "BUY":
+		return say.Format(lang, "BUY")
+	case "SELL":
+		return say.Format(lang, "SELL")
+	case "UP":
+		return say.Format(lang, "UP")
+	case "DOWN":
+		return say.Format(lang, "DOWN")
+	}
+	return word
+}
+
+// regimeText translates the EMA regime word; an unknown word stays as it is.
+func regimeText(lang, regime string) string {
+	switch regime {
+	case "bull":
+		return say.Format(lang, "bull")
+	case "bear":
+		return say.Format(lang, "bear")
+	}
+	return regime
+}
 
 type impulseSettings struct {
 	Mult, Period, CooldownBars float64
@@ -178,12 +208,13 @@ func decideImpulseHit(in impulseInput, closed []marketdata.Candle) (impulseDecis
 		b, _ := json.Marshal(n)
 		return string(b)
 	}
-	msg := fmt.Sprintf("%s %s volume impulse %s @ %s — 2 bars >=%sx avg volume (last %sx), %s",
-		in.Instrument, in.Granularity, strings.ToUpper(hit.Direction), decimal(hit.Price), decimal(k.Mult),
+	lang := say.Language(in.Settings)
+	msg := say.Format(lang, "%s %s volume impulse %s @ %s — 2 bars >=%sx avg volume (last %sx), %s",
+		in.Instrument, in.Granularity, DirectionText(lang, strings.ToUpper(hit.Direction)), decimal(hit.Price), decimal(k.Mult),
 		decimal(hit.VolRatio), at.In(in.Location).Format("15:04"))
 	return impulseDecision{Row: row, Event: &Event{
 		Instrument: in.Instrument, Timeframe: in.Granularity, Kind: kind, BarTime: at, Message: msg,
-		DeepLink: DeepLink(base, in.Instrument, in.Granularity, at, kind),
+		DeepLink: DeepLink(base, in.Instrument, in.Granularity, at, kind), Language: lang,
 	}}, hit
 }
 
@@ -272,7 +303,7 @@ func sendImpulse(ctx context.Context, tx *sql.Tx, n *Notify, inst, gran string, 
 	if err != nil {
 		return err
 	}
-	if facts := impulseFacts(dec.Row, cs, history); facts != "" {
+	if facts := impulseFacts(dec.Row, cs, history, dec.Event.Language); facts != "" {
 		dec.Event.Message += "\n" + facts
 	}
 	return Enqueue(ctx, tx, *dec.Event)
@@ -281,24 +312,25 @@ func sendImpulse(ctx context.Context, tx *sql.Tx, n *Notify, inst, gran string, 
 // impulseFacts is the second line of the sent impulse text, "" when no fact has a value. window is the signal
 // window of the impulse bar and gives the invalidation. history holds the newest impulseFactBars stored bars
 // through the same bar and gives the other facts.
-func impulseFacts(r *Signal, window, history []marketdata.Candle) string {
+func impulseFacts(r *Signal, window, history []marketdata.Candle, lang ...string) string {
+	l := say.OptionalLanguage(lang...)
 	var facts []string
-	add := func(format string, args ...any) { facts = append(facts, fmt.Sprintf(format, args...)) }
+	add := func(text string) { facts = append(facts, text) }
 	up, bars := r.Signal == "buy", marketdata.IndicatorCandles(history)
 	// Without a bar before the UTC day, the start of the day can be missing from the store.
 	wholeDay := history[0].Time.Before(r.Time.Truncate(24 * time.Hour))
 	if s := indicator.AxisSnapshot(bars, r.Instrument, r.Granularity, ""); s != nil {
 		if v := s.Axes.Direction.EMARegime; v != nil {
-			add("%s regime", *v)
+			add(say.Format(l, "%s regime", regimeText(l, *v)))
 		}
 		if v := s.Axes.TrendStrength.ADX; v != nil {
-			add("ADX %.1f", *v)
+			add(say.Format(l, "ADX %.1f", *v))
 		}
 		if v := s.Axes.Location.VWAPDistATR; v != nil && wholeDay {
-			add("VWAP %+.2f ATR", *v)
+			add(say.Format(l, "VWAP %+.2f ATR", *v))
 		}
 		if v := s.Axes.Exhaustion.RSI; v != nil {
-			add("RSI %.1f", *v)
+			add(say.Format(l, "RSI %.1f", *v))
 		}
 	}
 	if s := indicator.Summary(bars); s != nil && wholeDay {
@@ -307,9 +339,9 @@ func impulseFacts(r *Signal, window, history []marketdata.Candle) string {
 		switch {
 		case !(atr > 0):
 		case up:
-			add("%.2f ATR below day high", (s.Extremes.DayHigh-s.Close)/atr)
+			add(say.Format(l, "%.2f ATR below day high", (s.Extremes.DayHigh-s.Close)/atr))
 		default:
-			add("%.2f ATR above day low", (s.Close-s.Extremes.DayLow)/atr)
+			add(say.Format(l, "%.2f ATR above day low", (s.Close-s.Extremes.DayLow)/atr))
 		}
 	}
 	// An error means fewer bars than the supertrend needs. The printed line has the trend of the impulse and is never on
@@ -319,7 +351,7 @@ func impulseFacts(r *Signal, window, history []marketdata.Candle) string {
 		last, price := st[len(st)-1], window[len(window)-1].Close
 		line := indicator.ToFixed(last.Value, 5)
 		if (last.Trend == "up") == up && (line == price || (line < price) == up) {
-			add("invalidation %s", strconv.FormatFloat(line, 'f', -1, 64))
+			add(say.Format(l, "invalidation %s", strconv.FormatFloat(line, 'f', -1, 64)))
 		}
 	}
 	return strings.Join(facts, ", ")

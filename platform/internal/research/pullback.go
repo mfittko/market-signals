@@ -21,6 +21,8 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/backtest"
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/say"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 // PullbackSpec is the frozen daily index pullback rule.
@@ -148,11 +150,18 @@ func (s PullbackSpec) trade(c []backtest.Candle, atr []float64, t int) (last int
 // messageWindow is how long after a setup or a close the first tick that sees it still sends a message.
 const messageWindow = 24 * time.Hour
 
+// pendingMessage is one alert of the tick, with its text built in the enqueue transaction from the stored language.
+type pendingMessage struct {
+	symbol, kind string
+	bar          time.Time
+	render       func(lang string) string
+}
+
 // newMessage keys the alert by symbol, bar and kind, so a repeated tick queues no second row. The timeframe
 // is H24, because the dispatcher fails a row with the timeframe D. A bar opens 24 hours before its close, so
 // a message inside messageWindow stays under the dispatcher's age limit of 3 bars.
-func newMessage(sym, kind string, bar time.Time, text string) alert.Event {
-	return alert.Event{Kind: kind, Instrument: sym, Timeframe: "H24", BarTime: bar, Message: text}
+func newMessage(sym, kind string, bar time.Time, render func(lang string) string) pendingMessage {
+	return pendingMessage{symbol: sym, kind: kind, bar: bar, render: render}
 }
 
 // nominalEntry is the nominal open of the daily bar after a setup, which is Sunday after a Friday setup.
@@ -165,16 +174,34 @@ func nominalEntry(decision time.Time) time.Time {
 	return decision
 }
 
-func setupMessage(sym string, decision time.Time, dist float64, zone *time.Location) string {
-	return fmt.Sprintf("%s swing setup: LONG\nEntry: open of the next daily bar, %s\n"+
-		"Exit: first close above the 5-day average, else the close of the 10th bar\nCatastrophe stop: %.1f points below the entry",
-		sym, nominalEntry(decision).In(zone).Format("Mon 2 Jan 15:04 MST"), dist)
+func setupMessage(sym string, decision time.Time, dist float64, zone *time.Location, lang ...string) string {
+	l := say.OptionalLanguage(lang...)
+	layout := "Mon 2 Jan 15:04 MST"
+	if l == "es" || l == "de" || l == "fr" {
+		layout = "2006-01-02 15:04 MST"
+	}
+	return say.Format(l, "%s swing setup: LONG\nEntry: open of the next daily bar, %s\nExit: first close above the 5-day average, else the close of the 10th bar\nCatastrophe stop: %.1f points below the entry",
+		sym, nominalEntry(decision).In(zone).Format(layout), dist)
+}
+
+// exitReason translates the exit word of a close message; an unknown exit stays empty, as before.
+func exitReason(lang, exit string) string {
+	switch exit {
+	case "sma5":
+		return say.Format(lang, "first close above the 5-day average")
+	case "time":
+		return say.Format(lang, "close of the 10th bar")
+	case "stop":
+		return say.Format(lang, "catastrophe stop")
+	}
+	return ""
 }
 
 // closeMessage derives the result after costs from the net R, so both use the same cost. dist is the stop distance.
-func closeMessage(sym string, days int, dist float64, o Outcome) string {
-	reason := map[string]string{"sma5": "first close above the 5-day average", "time": "close of the 10th bar", "stop": "catastrophe stop"}[o.Exit]
-	return fmt.Sprintf("%s swing closed: %s\nTrading days held: %d\nResult: %+.2f%% before costs, %+.2f%% after costs",
+func closeMessage(sym string, days int, dist float64, o Outcome, lang ...string) string {
+	l := say.OptionalLanguage(lang...)
+	reason := exitReason(l, o.Exit)
+	return say.Format(l, "%s swing closed: %s\nTrading days held: %d\nResult: %+.2f%% before costs, %+.2f%% after costs",
 		sym, reason, days, 100*(o.ExitPrice/o.EntryPrice-1), 100*math.Expm1(o.NetR*dist/o.EntryPrice))
 }
 
@@ -186,10 +213,10 @@ func closeMessage(sym string, days int, dist float64, o Outcome) string {
 // outcome to its Matured time, so a recorded exit always stands too.
 // shortcut: a forecast older than the feed window is never resolved; fine while the loop
 // runs hourly, revisit if the api stays down for weeks.
-func (s PullbackSpec) evaluate(sym string, c []backtest.Candle, start, now time.Time, zone *time.Location, status map[string]string, matured map[string]time.Time) ([]Attempt, []Outcome, []alert.Event) {
+func (s PullbackSpec) evaluate(sym string, c []backtest.Candle, start, now time.Time, zone *time.Location, status map[string]string, matured map[string]time.Time) ([]Attempt, []Outcome, []pendingMessage) {
 	var attempts []Attempt
 	var outcomes []Outcome
-	var messages []alert.Event
+	var messages []pendingMessage
 	_, atr := backtest.Supertrend(c, s.Strategy.ATRPeriod, 1) // only its Wilder ATR
 	busy := -1                                                // the last bar of the open trade
 	for t := range c {
@@ -225,14 +252,20 @@ func (s PullbackSpec) evaluate(sym string, c []backtest.Candle, start, now time.
 				o.Attempt = a.ID
 				outcomes = append(outcomes, o)
 				if !now.Before(decision) && now.Sub(o.Matured) <= messageWindow {
-					messages = append(messages, newMessage(sym, "pullback-close", c[last].Time, closeMessage(sym, last-t, dist, o)))
+					outcome, days, bar := o, last-t, c[last].Time
+					messages = append(messages, newMessage(sym, "pullback-close", bar, func(lang string) string {
+						return closeMessage(sym, days, dist, outcome, lang)
+					}))
 				}
 			}
 		}
 		if !seen {
 			attempts = append(attempts, a)
 			if a.Status == "forecast" && !now.Before(decision) && now.Sub(decision) <= messageWindow {
-				messages = append(messages, newMessage(sym, "pullback-setup", c[t].Time, setupMessage(sym, decision, dist, zone)))
+				decisionAt, bar := decision, c[t].Time
+				messages = append(messages, newMessage(sym, "pullback-setup", bar, func(lang string) string {
+					return setupMessage(sym, decisionAt, dist, zone, lang)
+				}))
 			}
 		}
 	}
@@ -278,7 +311,7 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 	}
 	var attempts []Attempt
 	var outcomes []Outcome
-	var messages []alert.Event
+	var messages []pendingMessage
 	var errs []error
 	bars := map[string][]DailyCandle{} // of the symbols this tick read
 	for _, sym := range p.Spec.Symbols {
@@ -314,8 +347,13 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 		qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if err := db.Write(qctx, p.DB, func(tx *sql.Tx) error {
+			lang := ""
+			if snap, err := settings.Load(qctx, tx); err == nil {
+				lang = say.Language(snap.Values)
+			}
 			for _, m := range messages {
-				if err := alert.Enqueue(qctx, tx, m); err != nil {
+				ev := alert.Event{Kind: m.kind, Instrument: m.symbol, Timeframe: "H24", BarTime: m.bar, Message: m.render(lang), Language: lang}
+				if err := alert.Enqueue(qctx, tx, ev); err != nil {
 					return err
 				}
 			}

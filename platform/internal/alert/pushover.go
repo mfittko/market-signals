@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/mfittko/market-signals/platform/internal/say"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
@@ -53,7 +54,7 @@ func (p *Pushover) Send(ctx context.Context, ev Event) error {
 		return errors.New("pushover: PUSHOVER_TOKEN or PUSHOVER_USER is not set")
 	}
 	form := url.Values{"token": {token}, "user": {user}}
-	for k, v := range payload(ev.Message, ev.DeepLink) {
+	for k, v := range payload(ev.Message, ev.DeepLink, ev.Language) {
 		form.Set(k, v)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.URL, strings.NewReader(form.Encode()))
@@ -76,13 +77,14 @@ func (p *Pushover) Send(ctx context.Context, ev Event) error {
 
 // payload builds the Pushover fields of buildPushoverPayload in scripts/lib/pushover.mjs, with its caps. A
 // loopback or unparsable link is dropped, since a phone cannot open it. Only Go links the console pages without a chart.
-func payload(msg, link string) map[string]string {
+func payload(msg, link string, lang ...string) map[string]string {
+	l := say.OptionalLanguage(lang...)
 	p := map[string]string{"title": "market-signals", "message": truncate(msg, 1024)}
 	if link != "" && !loopback(link) {
 		p["url"] = truncate(link, 512)
-		p["url_title"] = "open chart"
+		p["url_title"] = say.Format(l, "open chart")
 		if strings.HasSuffix(link, "/settings#bots") || strings.HasSuffix(link, "/portfolio") || strings.HasSuffix(link, "/portfolio/alpaca") {
-			p["url_title"] = "open console"
+			p["url_title"] = say.Format(l, "open console")
 		}
 	}
 	return p

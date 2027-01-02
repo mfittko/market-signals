@@ -13,6 +13,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/say"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
@@ -28,8 +29,9 @@ type FlipSnapshot struct {
 // stores the flip's instrument, granularity, time, signal and kind from its own detection, and notified from Event.
 type FlipDecision struct {
 	Row      Signal
-	Snapshot *FlipSnapshot // nil below 30 bars, where the engine records none
-	Event    *Event        // nil when the filter suppresses the flip or the pair is muted
+	Snapshot *FlipSnapshot            // nil below 30 bars, where the engine records none
+	Event    *Event                   // nil when the filter suppresses the flip or the pair is muted
+	Render   func(lang string) string // nil when Event is nil; builds the push text in the enqueue transaction
 }
 
 // FlipJudge decides the last flip of closed, the closed bars of one pair oldest first. The hook calls it with no
@@ -195,6 +197,13 @@ func recordPass(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, ins
 		values, cs, err := closedWindow(ctx, tx, log, inst, gran, bar, start)
 		if err != nil || cs == nil {
 			return err
+		}
+		if judged != nil && judged.Event != nil {
+			lang := say.Language(values)
+			if judged.Render != nil {
+				judged.Event.Message = judged.Render(lang)
+			}
+			judged.Event.Language = lang
 		}
 		if c, err = freshFlip(ctx, tx, inst, gran, bar, fresh, values, cs); err != nil {
 			return err
