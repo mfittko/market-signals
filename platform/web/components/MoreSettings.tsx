@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { api, noSignals } from '@/lib/api';
-import { FILLED } from '@/lib/copilot-fill';
+import { FILLED, unmarkReplaced } from '@/lib/copilot-fill';
 import { sharedFilterModel, type StoredModel } from '@/lib/llm-patch';
 import { LABELS, loadSettings, useGoSave, useSettings } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
@@ -213,6 +213,8 @@ export function SignalValuesCard() {
   const card = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<Record<string, string>>({}); // only the typed fields; the others show the held values
   const [epoch, setEpoch] = useState(0); // Reload starts the fields again, without the marks of the copilot
+  // a fill with the shown value is no typed text, so a later read can replace it under its mark
+  useEffect(() => card.current?.querySelectorAll('input').forEach((el) => unmarkReplaced(el)), [data, draft]);
   if (!data) return null;
   const reload = async () => {
     const ok = await loadSettings();

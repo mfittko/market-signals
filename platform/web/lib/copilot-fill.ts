@@ -33,7 +33,7 @@ export function unmark(el: Element) {
   el.removeAttribute('aria-description');
 }
 // for a page that replaces the text of a field itself
-export const unmarkReplaced = (el: HTMLTextAreaElement | null) => { if (el && filled.get(el) !== el.value) unmark(el); };
+export const unmarkReplaced = (el: HTMLInputElement | HTMLTextAreaElement | null) => { if (el && filled.get(el) !== el.value) unmark(el); };
 
 // Sets the value with the setter of the element and sends the event of a user, so the page calls its own onChange. A field of a
 // form gets a mark, and a filter acts at once.

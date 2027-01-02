@@ -4510,6 +4510,35 @@ scenario('the copilot fills in the signal values, and only Save sends the shown 
   expect(writes.map((r) => r.postDataJSON())).toEqual([{ freshBars: 5, impulseVolMult: 2.5, impulseVolWindow: 30, impulseCooldownBars: 6, baseRevision: revision }]);
 });
 
+scenario('a later read that replaces a filled-in signal value ends the mark of its field only', async (page) => {
+  const chats = await holdChats(page), path = BASE + '/api/v1/settings', bars = control(page, 'Fresh flip window');
+  const stored = await api('GET', '/settings');
+  const answerWith = (freshBars) => (route) => route.fulfill({ json: { ...stored, settings: { ...stored.settings, freshBars, impulseVolMult: 2, impulseCooldownBars: 4 } } });
+  await page.route(path, answerWith(3));
+  await openCopilotOn(page, '/alerts');
+  await expect(bars).toHaveValue('3', { timeout: WAIT_MS });
+  // the next visit shows the held values while its reads still run; the alert feed reads the settings too
+  await goTo(page, '/runs');
+  await expect(bars).toHaveCount(0);
+  const later = Promise.withResolvers();
+  await page.route(path, async (route) => { await later.promise; await answerWith(5)(route); });
+  await goTo(page, '/alerts');
+  await expect(bars).toHaveValue('3');
+  // the first and the last value are the ones that the fields show already
+  const fields = { 'Fresh flip window': '3', 'Impulse volume multiple': '2.5', 'Impulse cooldown': '4' };
+  await askOpen(page, chats, 0, filling(SETTINGS_FORM, fields));
+  await expect(line(page)).toHaveText(`Filled in ${SETTINGS_FORM}`, { timeout: WAIT_MS });
+  await isFilled(page, SETTINGS_FORM, Object.keys(fields));
+  later.resolve();
+  await expect(bars).toHaveValue('5', { timeout: WAIT_MS });
+  await expect(bars).not.toHaveAttribute('data-filled');
+  await expect(bars).toHaveAccessibleDescription('a number, or blank for the default'); // the title of the field
+  await isFilled(page, SETTINGS_FORM, ['Impulse volume multiple', 'Impulse cooldown']);
+  await expect(control(page, 'Impulse volume multiple')).toHaveValue('2.5');
+  await expect(control(page, 'Impulse cooldown')).toHaveValue('4');
+  await finish(page, chats, 0);
+});
+
 scenario('each filter and form field of the map has its control, and the copilot sets each filter', async (page) => {
   const map = JSON.parse(readFileSync(join(here, '../../internal/chat/pages.json'), 'utf8'));
   await createStrategy('e2e-filter', 'Text.');
