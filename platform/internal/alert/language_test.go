@@ -2,11 +2,13 @@ package alert
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/say"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -97,5 +99,39 @@ func TestPendingPushKeepsItsLanguageWhenTheSettingChanges(t *testing.T) {
 	}
 	if target.sent[0].Language != "de" || target.sent[0].Message != ev.Message {
 		t.Fatalf("sent %+v, want the stored German event %+v", target.sent[0], ev)
+	}
+}
+
+// The judge builds its event before the commit pass. A language change between the two renders the message again in
+// the commit-time language, and the queued event and its link title use the same language.
+func TestFlipCommitRendersInTheLanguageStoredAfterTheJudge(t *testing.T) {
+	d := notifyStore(t)
+	setFlipSettings(t, d, map[string]any{"language": "de"})
+	j := &notifyJudge{edit: func(dec *FlipDecision) {
+		dec.Event.Language = "de"
+		dec.Event.Message = "judge-time German message"
+		dec.Event.DeepLink = DeepLink("https://desk.example/console", dec.Row.Instrument, dec.Row.Granularity, dec.Row.Time, dec.Row.Kind)
+		dec.Render = func(lang string) string {
+			return say.Format(lang, "%s %s %s @ %s — flip %s, win rate %s%%%s%s", "A/USD", "M5", DirectionText(lang, "BUY"), "880.25", "17:35", "100", "", "")
+		}
+		setFlipSettings(t, d, map[string]any{"language": "fr"})
+	}}
+	if err := runNotify(t.Context(), d, discard, j, 499); err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	if err := d.QueryRow(`SELECT event FROM alert_deliveries WHERE alert_id = ?`, flipID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var ev Event
+	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+		t.Fatal(err)
+	}
+	want := say.Format("fr", "%s %s %s @ %s — flip %s, win rate %s%%%s%s", "A/USD", "M5", DirectionText("fr", "BUY"), "880.25", "17:35", "100", "", "")
+	if ev.Language != "fr" || ev.Message != want {
+		t.Fatalf("queued event language %q message %q, want fr %q", ev.Language, ev.Message, want)
+	}
+	if got := payload(ev.Message, ev.DeepLink, ev.Language)["url_title"]; got != "ouvrir le graphique" {
+		t.Fatalf("link title %q, want the French chart title", got)
 	}
 }

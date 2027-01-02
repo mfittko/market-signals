@@ -38,8 +38,7 @@ func reviewTick(ctx context.Context, d *sql.DB, now time.Time) error {
 	if err != nil || r == nil {
 		return err
 	}
-	text := reviewMessage(*r, earlier)
-	return storeReview(ctx, d, due, now, *r, text, func(lang string) string { return reviewMessage(*r, earlier, lang) })
+	return storeReview(ctx, d, due, now, *r, "", func(lang string) string { return reviewMessage(*r, earlier, lang) })
 }
 
 // reviewDue returns the newest Saturday 06:00 UTC at or before now.

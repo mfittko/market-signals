@@ -21,7 +21,7 @@ language yet, and most pages are still English.
 
 - The English text is the key. After a change of an English text, change its key and read its three translations again.
 - An English word with two roles gets a mark that nobody sees: `t('Stop')` for the price and `t('Stop|button')` for the button.
-- The server does not know the language. A component with texts shows them only in the browser, as
+- The server does not know the console language. A component with texts shows them only in the browser, as
   [NotFound.tsx](../web/components/NotFound.tsx) does. A text from the server would appear in English first.
 - When a translation does not fit, make it shorter. After that, let it wrap. Do not cut it and do not make the font smaller.
 - "Paper" always gets words that say that no real money moves.
@@ -37,6 +37,13 @@ language yet, and most pages are still English.
 | Price, without a separator for thousands | `price(value, 1)` in `text.ts` | 4079.9 | 4079,9 |
 
 Dates and times use the time zone of the browser. Number fields stay browser fields of the type `number`.
+
+## Push messages
+
+The English Go format is the key in [api.json](../web/lib/texts/api.json), which Go embeds through
+[embed.go](../web/lib/texts/embed.go). A producer calls `say.Format` with a literal English format. The syntax-tree
+check in [say_test.go](../internal/say/say_test.go) fails when an entry is missing, changed or has other values in
+its format.
 
 ## Words that stay in English
 
