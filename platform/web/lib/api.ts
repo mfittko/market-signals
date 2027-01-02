@@ -40,12 +40,14 @@ export type Health = {
   botModelCalls: boolean; // the switch for the paid decisions of the paper bots
   oandaOff?: boolean; // the operator switched the prices of OANDA off
   // With a login configured, a request without a session gets a short answer without the bots.
-  bots?: { combo: string; lastDecisionAt: string | null; ageMin: number | null; pause: BotPause | null }[];
+  bots?: { combo: string; lastDecisionAt: string | null; ageMin: number | null; pause: BotPause | null; lastSkip: BotSkip | null }[];
   halted: boolean | null; // null means an unseeded account
   llm: { lastOkAt: string | null };
 };
 // The active pause of one paper bot. The id is the one that the resume route takes.
 export type BotPause = { id: number; at: string; reason: string; loss: number; limit: number; startingBalance: number };
+// The last bar that one paper bot skipped since the start of the api: the start of the bar and the reason as logged.
+export type BotSkip = { bar: string; reason: string };
 
 // LoginPage replaces the console on this event. Every request whose answer can ask for a login passes the code of a failure here.
 export const LOGIN_REQUIRED = 'ms-login-required';

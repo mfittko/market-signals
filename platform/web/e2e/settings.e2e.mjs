@@ -988,6 +988,31 @@ for (const width of [1280, 390]) {
   }, GO_SETTINGS);
 }
 
+for (const [tab, name, button, typed, patch] of [
+  ['models', 'Model of the alert filter', 'Save', { 'Filter completion token limit': '600' }, { filterMaxCompletionTokens: 600 }],
+  ['notifications', 'Alerts and notifications', 'Save Pushover keys', { 'Pushover user key': 'user-1', 'Pushover app token': 'token-1' }, { PUSHOVER_USER: 'user-1', PUSHOVER_TOKEN: 'token-1' }],
+]) {
+  await scenario(`text entered when "${name}" appears stays, and Save sends it`, 1280, async ({ open, context }) => {
+    // the observer runs in the browser step that adds the fields, before the first effects of the card
+    await context.addInitScript((texts) => new MutationObserver((_, observer) => {
+      const labels = [...document.querySelectorAll('label')];
+      const fields = Object.keys(texts).map((text) => labels.find((el) => el.textContent.startsWith(text))?.querySelector('input'));
+      if (!fields.every(Boolean)) return;
+      observer.disconnect();
+      const { set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); // React ignores an event after its own setter
+      fields.forEach((el, i) => { set.call(el, Object.values(texts)[i]); el.dispatchEvent(new Event('input', { bubbles: true })); });
+    }).observe(document, { childList: true, subtree: true }), typed);
+    const page = await open(`/settings#${tab}`);
+    const card = cardNamed(page, name);
+    const sent = patchesOf(page);
+    await card.waitFor();
+    for (const [label, text] of Object.entries(typed)) assert.equal(await card.getByLabel(label).inputValue(), text, `the text in "${label}" is lost`);
+    await pressed(page, saveIn(card, button));
+    await says(card, 'status', 'Saved.');
+    assert.deepEqual(sent.map(({ baseRevision, ...rest }) => rest), [patch]);
+  }, GO_SETTINGS);
+}
+
 await scenario('the alert filter offers the connection only with a stored key', 1280, async ({ open }) => {
   const page = await open('/settings#models');
   const [own, llm] = [cardNamed(page, 'Model of the alert filter'), cardNamed(page, 'Chat and model')];
@@ -2548,6 +2573,75 @@ await scenario('the paused ones of 23 bots stand first, no row moves, and the li
     assert.deepEqual(tops, tops.toSorted((a, b) => a - b), `the ${state} state stands below the list`);
   }
 }, MANY_BOTS, { viewport: { width: 390, height: 844 } });
+
+// The health answer of the api with the last skip of each pair in skips, which holds the reasons by pair.
+const withSkips = async (route, stack, skips) => {
+  const health = await stack.call('GET', '/health');
+  for (const b of health.bots) if (skips[b.combo]) b.lastSkip = { bar: '2026-12-31T19:35:00Z', reason: skips[b.combo] };
+  await route.fulfill({ json: health });
+};
+const skipLine = (page, pair) => cardOf(page).getByRole('row').filter({ has: page.getByRole('link', { name: pair.replace('|', ' '), exact: true }) }).locator('xpath=following-sibling::tr[1]').locator('.bot-skip');
+const SKIP_WORDS = {
+  'paid model calls are off': 'Paid decisions were off.',
+  paused: 'The bot was paused after its loss limit.',
+  halted: 'The paper account was halted.',
+  'no strategy assigned to this bot': 'The bot had no strategy with an active version.',
+  'combo not in active strategy scope': 'Its strategy did not cover this pair.',
+  'not watched': 'The pair was not watched.',
+  'The daily budget for Alpaca instruments is used up': 'The daily budget for Alpaca instruments was used up.',
+  'no time left for the model call': 'No time was left for the model call.',
+  'a reason of a later api': 'a reason of a later api',
+};
+await scenario('each bot shows its last skipped bar with the recorded reason', 390, async ({ stack, open, context }) => {
+  const skips = Object.fromEntries(Object.keys(SKIP_WORDS).map((reason, i) => [MANY[i], reason]));
+  stack.pause('GONE/USD', 'H1'); // a paused pair without an own entry
+  skips['GONE/USD|H1'] = 'paused';
+  await context.route('**/api/v1/health', (route) => withSkips(route, stack, skips));
+  const page = await open();
+  await skipLine(page, MANY[0]).waitFor();
+  for (const [pair, reason] of Object.entries(skips)) {
+    assert.equal((await skipLine(page, pair).innerText()).replace('Dec 31 at', 'Dec 31,'), `Last skipped bar: Dec 31, 19:35. ${SKIP_WORDS[reason]}`, pair);
+  }
+  assert.equal(await cardOf(page).getByText(/^Last skipped bar: /).count(), Object.keys(skips).length, 'a bot without a skip has a line');
+  await cardOf(page).getByText('The last skipped bar shows until the api starts again. A bar without a signal is not shown.').waitFor();
+  // on a wide page the line stands beside the name, also without fields; its smaller font moves its top by a part of a pixel
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const textTop = (part) => part.evaluate((el) => { const text = document.createRange(); text.selectNodeContents(el); return text.getBoundingClientRect().top; });
+  const [line, name] = [await textTop(skipLine(page, 'GONE/USD|H1')), await textTop(cardOf(page).getByRole('link', { name: 'GONE/USD H1', exact: true }))];
+  assert.ok(line > name - 1, `the line starts at ${line} px, above the name at ${name} px`);
+}, MANY_BOTS, { timezoneId: 'UTC' });
+
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
+  await scenario(`the longest line of a skipped bar hides no control, and a failed read empties it in its place at a height of ${height} px`, width, async ({ stack, open, context }) => {
+    const pair = 'SMOKE/TEST M5';
+    stack.pause('SMOKE/TEST', 'M5');
+    let answer = (route) => withSkips(route, stack, { 'SMOKE/TEST|M5': 'The daily budget for Alpaca instruments is used up' });
+    await context.route('**/api/v1/health', (route) => answer(route));
+    const page = await open();
+    const card = cardOf(page), line = skipLine(page, pair);
+    await line.waitFor();
+    await ready(strategyOf(page, pair));
+    await fits(page);
+    const at = await line.boundingBox(), table = await card.getByRole('table').boundingBox();
+    assert.ok(at.x >= table.x && at.x + at.width <= table.x + table.width, `the line stands at ${JSON.stringify(at)} in ${JSON.stringify(table)}`);
+    for (const control of [card.getByRole('link', { name: pair, exact: true }), card.getByRole('link', { name: `Decisions of ${pair}`, exact: true }), botBox(page, pair), resumeOf(page, pair), pausedBot(page, pair),
+      strategyOf(page, pair), allocationOf(page, pair), saveAllocation(page, pair), signalsBox(page, pair)]) {
+      const box = await control.boundingBox();
+      assert.ok(box.x + box.width <= at.x || box.x >= at.x + at.width || box.y + box.height <= at.y || box.y >= at.y + at.height, `the line at ${JSON.stringify(at)} covers ${control} at ${JSON.stringify(box)}`);
+    }
+
+    const late = Promise.withResolvers();
+    answer = async (route) => { await late.promise; await route.fulfill({ status: 500, json: { error: 'store down' } }); };
+    await resumeOf(page, pair).click();
+    await says(pausedBot(page, pair), 'status', 'Resumed.');
+    const rowTops = () => card.locator('.bot-table td > a').evaluateAll((all) => all.map((el) => el.getBoundingClientRect().top + scrollY));
+    const before = await rowTops();
+    late.resolve();
+    await says(card, 'alert', 'The state of the paper bots could not be read: store down.');
+    await line.waitFor({ state: 'hidden' });
+    assert.deepEqual(await rowTops(), before, 'the failed read moves a row');
+  }, PAUSE_SETTINGS, { viewport: { width, height } });
+}
 
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
   await scenario(`each label of a bot opens the row of its own pair at a height of ${height} px`, width, async ({ open }) => {

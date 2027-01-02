@@ -1,7 +1,9 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { api, readHealth, slugOf, type BotPause, type Health } from '@/lib/api';
+import { api, readHealth, slugOf, type BotPause, type BotSkip, type Health } from '@/lib/api';
 import type { GoSettings } from '@/lib/settings';
+import { t } from '@/lib/text';
+import { when } from '@/lib/time';
 import { watcherEntries } from '@/lib/watcher-merge';
 
 // The health route names a bot by this form of its key in bot.bots.
@@ -18,6 +20,20 @@ export const rowId = (pair: string) => slugOf(pair).replace('|', '-');
 
 // The active pauses of the paper bots by pair.
 export const pausesOf = (health: Health) => new Map(health.bots?.flatMap((b) => (b.pause ? [[b.combo, b.pause] as [string, BotPause]] : [])));
+
+// The reasons of platform/internal/api/paper.go, in the past tense, because the cause can be gone.
+const SKIPPED: Record<string, string> = {
+  'paid model calls are off': t('Paid decisions were off.'),
+  'paused': t('The bot was paused after its loss limit.'),
+  'halted': t('The paper account was halted.'),
+  'no strategy assigned to this bot': t('The bot had no strategy with an active version.'),
+  'combo not in active strategy scope': t('Its strategy did not cover this pair.'),
+  'not watched': t('The pair was not watched.'),
+  'The daily budget for Alpaca instruments is used up': t('The daily budget for Alpaca instruments was used up.'),
+  'no time left for the model call': t('No time was left for the model call.'),
+};
+export const skipText = ({ bar, reason }: BotSkip) => t('Last skipped bar: {time}. {reason}', { time: when(bar), reason: SKIPPED[reason] ?? reason });
+
 const readPauses = async () => pausesOf(await readHealth());
 
 // The active pauses, null after a failed read, and those of the last successful read. Undefined before the first answer.

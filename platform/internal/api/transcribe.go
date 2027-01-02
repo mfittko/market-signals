@@ -206,7 +206,7 @@ func (s *Server) openAITranscript(ctx context.Context, key, model string, audio 
 		return "", err
 	}
 	if model == "" {
-		model = "gpt-4o-mini-transcribe"
+		model = "gpt-transcribe"
 	}
 	if err := form.WriteField("model", model); err != nil {
 		return "", err

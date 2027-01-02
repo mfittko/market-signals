@@ -129,7 +129,7 @@ func TestTranscribeSpend(t *testing.T) {
 		exec("DELETE FROM model_spend")
 	}
 	speech := func(input, output int64, estimated bool) *row {
-		return &row{"speech", "https://api.openai.com/v1/audio/transcriptions", "gpt-4o-mini-transcribe", "speech", input, output, estimated}
+		return &row{"speech", "https://api.openai.com/v1/audio/transcriptions", "gpt-transcribe", "speech", input, output, estimated}
 	}
 	configure(map[string]any{"sttOpenaiKey": "speech-secret"})
 
@@ -208,7 +208,7 @@ func TestTranscribe(t *testing.T) {
 	configure(map[string]any{"OPENAI_API_KEY": "chat-secret", "sttOpenaiBaseUrl": "https://other.invalid"})
 	// Four mono 8-bit PCM samples at 8 kHz.
 	clip := "RIFF(\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x40\x1f\x00\x00\x01\x00\x08\x00data\x04\x00\x00\x00\x80\x90\x80\x70"
-	calls := 0
+	calls, model := 0, "gpt-transcribe"
 	status, reply := 200, "{\"text\":\" hello \"}"
 	s.sttTransport = speechStub(func(r *http.Request) *http.Response {
 		calls++
@@ -221,7 +221,7 @@ func TestTranscribe(t *testing.T) {
 		}
 		defer file.Close()
 		data, err := io.ReadAll(file)
-		if err != nil || string(data) != clip || header.Filename != "audio.wav" || r.FormValue("model") != "gpt-4o-mini-transcribe" {
+		if err != nil || string(data) != clip || header.Filename != "audio.wav" || r.FormValue("model") != model {
 			t.Fatal("wrong clip or model", err)
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(reply)), Header: http.Header{"Location": {"https://other.invalid"}}}
@@ -265,6 +265,8 @@ func TestTranscribe(t *testing.T) {
 		t.Fatal("refused upload reached cloud")
 	}
 	post("Audio/WAV; codecs=\"pcm\"", "", strings.NewReader(clip), 200, "hello")
+	model = "gpt-4o-mini-transcribe" // each later request must name the stored model
+	configure(map[string]any{"sttModel": model})
 	status, reply = 401, "speech-secret"
 	send(502, "")
 	status, reply = 200, "{\"text\":\"speech-secret\"}"

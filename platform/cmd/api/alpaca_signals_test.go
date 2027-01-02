@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -105,7 +106,7 @@ func TestTwentySlowFlipsOfAlpacaDelayNothingOfOanda(t *testing.T) {
 					return nil, r.Context().Err()
 				}
 			})}
-			hooks := cycleHooks(queue.NewDB(d), gw, &runtime.LLM{GW: gw}, "", time.UTC, log)
+			hooks := cycleHooks(queue.NewDB(d), gw, &runtime.LLM{GW: gw}, "", time.UTC, log, new(sync.Map))
 			count := func(q string) (n int) {
 				if err := d.QueryRow(q).Scan(&n); err != nil {
 					t.Error(err)

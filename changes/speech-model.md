@@ -1,0 +1,1 @@
+- Platform: the microphone of the copilot uses the OpenAI model `gpt-transcribe` when `sttModel` is not set, because OpenAI ends `gpt-4o-mini-transcribe` on 2027-02-26. A stored `sttModel` is still sent unchanged. Until that date, set `sttModel` to `gpt-4o-mini-transcribe` through `PATCH /api/v1/settings` to go back (#996)

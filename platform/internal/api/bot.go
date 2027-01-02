@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/ledger"
@@ -204,9 +205,23 @@ func (s *Server) botHealth(ctx context.Context, out map[string]any) error {
 	bots := []map[string]any{}
 	now := time.Now()
 	for _, combo := range slices.Sorted(maps.Keys(norm)) {
-		row := map[string]any{"combo": combo, "lastDecisionAt": nil, "ageMin": nil, "pause": pauses[combo]}
+		row := map[string]any{"combo": combo, "lastDecisionAt": nil, "ageMin": nil, "pause": pauses[combo], "lastSkip": nil}
 		if at, ok := last[combo]; ok {
 			row["lastDecisionAt"], row["ageMin"] = at, math.Round(now.Sub(at).Minutes())
+		}
+		if s.cfg.BotSkips != nil {
+			if kept, ok := s.cfg.BotSkips.Load(combo); ok {
+				skip := kept.(botSkip)
+				inst, gran, _ := strings.Cut(combo, "|")
+				// a later run can decide the skipped bar, and a decided bar can be skipped after it
+				decided, err := paperDecided(ctx, s.st.DB, inst, gran, skip.Bar)
+				if err != nil {
+					return err
+				}
+				if !decided {
+					row["lastSkip"] = skip
+				}
+			}
 		}
 		bots = append(bots, row)
 	}

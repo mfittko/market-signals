@@ -225,7 +225,7 @@ func recordedDay(t *testing.T, create dayKeeper) string {
 
 	keeper := create(t, d, srv.URL, now, log, &marketdata.FeedHealth{})
 	hooks := []scheduler.Hook{alert.FlipHook(d, log, &alert.Notify{Judge: judge.Decide, Location: time.UTC}),
-		api.BotHook(st, trader, log, spreads, time.Minute, now)}
+		api.BotHook(st, trader, log, new(sync.Map), spreads, time.Minute, now)}
 	begin, spent := time.Now(), map[string]time.Duration{}
 	timed := func(name string, step func() error) error {
 		start := time.Now()
