@@ -3,8 +3,9 @@ import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useAddressed, useWatchers } from '@/lib/alerts';
 import { api, botGrans, keptGran, noSignals, readHealth, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
-import { decisionsLink, pairOf, pausesOf, rowId } from '@/lib/bots';
+import { decisionsLink, pairOf, pausesOf, rowId, skipText } from '@/lib/bots';
 import { operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
+import { t } from '@/lib/text';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { InstrumentSearch, type Found } from '@/components/InstrumentSearch';
 import { READ_LIMIT_MS, SaveNote } from '@/components/MoreSettings';
@@ -31,6 +32,7 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
   // without a bot entry stays with its result. After a failed read, the last known pauses stay and unread holds the error.
   const [pauses, setPauses] = useState<Map<string, BotPause | null>>();
   const [unread, setUnread] = useState('');
+  const [skips, setSkips] = useState(new Map<string, string>()); // the last skipped bar by pair; after a failed read its line is empty but keeps its room
   const [health, setHealth] = useState<Health>(); // undefined before the first answer and after a failed read
   const reads = useRef(0); // only the newest read counts
   const readAgain = useCallback(async () => {
@@ -39,6 +41,7 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
       const now = await readHealth({ signal: AbortSignal.timeout(READ_LIMIT_MS) });
       if (n !== reads.current) return;
       setHealth(now);
+      setSkips(new Map(now.bots?.flatMap((b) => (b.lastSkip ? [[b.combo, skipText(b.lastSkip)]] : []))));
       setPauses((old) => new Map([...[...(old?.keys() ?? [])].map((pair) => [pair, null] as const), ...pausesOf(now)]));
       setUnread('');
     } catch (e) { if (n === reads.current) { setHealth(undefined); setUnread((e instanceof Error ? e.message : String(e)).replace(/\.$/, '')); } }
@@ -67,6 +70,7 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
   const late = (combo: string) => (pauses?.get(pairOf(combo)) ? 0 : 1);
   if (pauses || unread) for (const combo of Object.keys(rows).sort((a, b) => late(a) - late(b))) order.current.add(combo);
   useAddressed(location.hash.slice(1), 'center');
+  const skipped = (pair: string) => skips.has(pair) && <div className="bot-skip small muted" style={unread ? { visibility: 'hidden' } : undefined}>{skips.get(pair)}</div>;
   const unreadAlert = unread && <p className="msg err" role="alert" style={pauses ? undefined : { marginTop: 0 }}>The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>;
   return (
     <div ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
@@ -75,8 +79,8 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
         {!pauses && unreadAlert}
         <PaidDecisions health={health} opened={paidOpened} changed={paidChanged} />
         <div style={{ marginTop: -12, lineHeight: '44px' }}>No-trade gate: {gateOn ? 'on' : 'off'} <Link href="/settings#notifications" aria-label="Change the No-trade gate" style={{ display: 'inline-block', paddingInline: 8 }}>Change</Link></div>
-      </>} fields={(combo, name, bot) => bot && <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
-        save={(field, done) => save(combo, field, done)}><SignalAlerts pair={pairOf(combo)} name={name} signals={signals} card={card} /><AssumedCost pair={pairOf(combo)} /></BotFields>} control={(combo, name, bot) => <div className="bot-control">
+      </>} fields={(combo, name, bot) => !bot ? skipped(pairOf(combo)) : <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
+        save={(field, done) => save(combo, field, done)}><SignalAlerts pair={pairOf(combo)} name={name} signals={signals} card={card} />{skipped(pairOf(combo))}<AssumedCost pair={pairOf(combo)} /></BotFields>} control={(combo, name, bot) => <div className="bot-control">
           {bot && <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 44, minHeight: 44, margin: -10 }}>{/* the tap area is larger than the place of the box */}
             <input type="checkbox" checked={!!bot.enabled} disabled={loading} aria-label={`${name} paper bot`}
               onChange={(e) => {
@@ -101,7 +105,7 @@ export function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loadi
           if (known.has(pair)) saving.setNote({ ok: false, text: `The ${name} paper bot exists already.` });
           else void save(pair, { enabled: false }, `Added. The ${name} paper bot is off.`);
         }} />
-        <p className="small muted">Paper trading only. A bot that is off opens nothing. Its open position keeps its stop and target. A strategy can exclude a pair, and then the bot opens nothing there.</p>
+        <p className="small muted">Paper trading only. A bot that is off opens nothing. Its open position keeps its stop and target. A strategy can exclude a pair, and then the bot opens nothing there. {t('The last skipped bar shows until the api starts again. A bar without a signal is not shown.')}</p>
       </BotTable>
     </div>
   );

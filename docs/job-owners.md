@@ -424,6 +424,15 @@ whose strategy is archived or missing also logs `no strategy assigned to this bo
 open position keeps its stop and target. A failed pair logs `bot pair failed`, and the health route
 then lists `cycle_hook_error` with the hook name `bot` or `alpaca_bot`.
 
+`GET /api/v1/health` shows `lastSkip` for each entry of `bots`, and the card **Paper bots** on the page Bots shows it as a
+line. It holds the start of the last skipped bar in `bar` and the logged text in `reason`. Each reason counts except
+`disabled`, `no stored bar`, `no event` and `last bar of the session`, which keep the earlier skip. `lastSkip` is null when
+the bar has a decision. The api keeps it in memory only, so after a restart it is null until the next skip that counts.
+
+```sh
+curl -s http://<api-host>/api/v1/health | jq '.bots[] | {combo, lastSkip}'
+```
+
 Two settings control the Go bot:
 
 - The `bot.bots` entries of the Go store select the Go combos. A combo trades only while its entry is enabled and its pair

@@ -77,6 +77,8 @@ type Config struct {
 	MonitorLastPass *monitor.LastPass
 	// FeedHealth is the candle keeper's newest sweep, which health reports. Nil when no keeper runs.
 	FeedHealth *marketdata.FeedHealth
+	// BotSkips holds the last skipped bar of each bot, which the bot hooks store and health reports. Nil when no bot runs.
+	BotSkips *sync.Map
 	// Cycles is true when this process runs the cycle runner; only then does health report cycle conditions.
 	Cycles bool
 	// SchemaNewer is true when a newer version of the program migrated the database; health then reports it.

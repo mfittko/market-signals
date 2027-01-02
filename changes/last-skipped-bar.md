@@ -1,0 +1,1 @@
+- Console: on the page Bots, each bot shows its last skipped bar with the time and the reason, for example "Paid decisions were off." The line stays until a later skip, a decision for the same bar or a restart of the api. A bar without a signal, without a stored price or at the end of a session is not shown. The health answer has the same as `lastSkip` for each bot (#910)
