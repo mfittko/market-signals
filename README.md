@@ -149,3 +149,10 @@ The milestones and their issues are public at https://github.com/mfittko/market-
 Most milestones from v0.4.0 to v0.12.0 moved the work of the Node engine to Go, and v0.12.0 removes the engine. The plan and the parity inventory are in https://github.com/mfittko/market-signals/issues/345.
 
 The agent platform arrived in https://github.com/mfittko/market-signals/pull/232. The umbrella epic is https://github.com/mfittko/market-signals/issues/229.
+
+### Planned work across milestones
+
+- [Time Machine](https://github.com/mfittko/market-signals/issues/957) starts with replaying a paper trade plan on one-minute WTI data. A pinned three-candle forecast lets the operator compare the original estimates with actual closes.
+- The [Claude plugin and shared copilot skills roadmap](https://github.com/mfittko/market-signals/issues/972) starts with the same instrument briefing in the native copilot and a private, read-only Claude plugin. The plan adds a Claude Code Mod, an optional remote MCP App and server-side watches reviewed in the Desk.
+
+The planned [alert study](https://github.com/mfittko/market-signals/issues/983) and [paired agent study](https://github.com/mfittko/market-signals/issues/984) run in shadow first. Changes to entry alerts and paper decisions must pass the [EntryGuard qualification process](https://github.com/mfittko/market-signals/issues/307).
