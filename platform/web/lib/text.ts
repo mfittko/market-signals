@@ -70,7 +70,7 @@ function compileCatalogue(): StoredFormat[] {
     const parts = parse(key);
     if (!parts) continue;
     const fixed = fixedText(parts);
-    if (!/\p{L}{2,}/u.test(fixed) || !/[^\p{L}]/u.test(fixed)) continue;
+    if (!/\p{L}{2,}/u.test(fixed)) continue;
     const dirs = directivesOf(parts), specs = dirs.map((d) => d.spec).join('\0');
     const literals = [''];
     for (const p of parts) if (typeof p === 'string') literals[literals.length - 1] += p; else literals.push('');
@@ -85,15 +85,22 @@ function matchFormat(entry: StoredFormat, text: string): string[] | null {
   const { literals, tests } = entry;
   if (!text.startsWith(literals[0])) return null;
   const values: string[] = [];
-  let pos = literals[0].length;
+  let pos = literals[0].length, from = pos, retry: { i: number; pos: number; from: number } | null = null;
   for (let i = 1; i < literals.length; i++) {
     const lit = literals[i], last = i === literals.length - 1;
-    const end = last ? (text.endsWith(lit) ? text.length - lit.length : -1) : text.indexOf(lit, pos);
-    if (end < pos) return null;
+    const end = last ? (text.endsWith(lit) ? text.length - lit.length : -1) : text.indexOf(lit, from);
+    if (end < from) return null;
     const value = text.slice(pos, end), test = tests[i - 1];
-    if (test && !test.test(value)) return null;
+    if (test && !test.test(value)) {
+      if (!retry) return null;
+      // The nearest text value can hold its next literal, like the name "Trend v2", so it ends at a later one.
+      ({ i, pos, from } = retry);
+      values.length = --i;
+      continue;
+    }
+    if (!test) retry = { i, pos, from: end + 1 };
     values.push(value);
-    pos = end + lit.length;
+    pos = from = end + lit.length;
   }
   return pos === text.length ? values : null;
 }
@@ -117,10 +124,13 @@ function translateOnce(text: string, lang: StoredLanguage, columnAt: number, dep
   if (!best || !captures) return text;
   const entry = best, values = captures, translation = entry.translations[columnAt];
   if (!translation) return text;
-  const captured = (value: string) => depth < 1 ? value
-    : entry.key === CARD_NOTE_LIST
+  const captured = (value: string) => {
+    if (depth < 1) return value;
+    const whole = translateOnce(value, lang, columnAt, 0);
+    return entry.key === CARD_NOTE_LIST && whole === value
       ? value.split('; ').map((part) => translateOnce(part, lang, columnAt, 0)).join('; ')
-      : translateOnce(value, lang, columnAt, 0);
+      : whole;
+  };
   let i = 0, out = '';
   for (const part of translation) {
     if (typeof part === 'string') out += part;

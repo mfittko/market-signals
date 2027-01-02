@@ -224,8 +224,7 @@ function fixedOf(format) {
 }
 
 function isEligible(format) {
-  const fixed = fixedOf(format);
-  return /\p{L}{2,}/u.test(fixed) && /[^\p{L}]/u.test(fixed);
+  return /\p{L}{2,}/u.test(fixedOf(format));
 }
 
 function localizeForTest(raw, lang) {
@@ -280,11 +279,9 @@ test('every api.json entry uses only supported forms', () => {
 test('stored uses each eligible api format in all languages and leaves the excluded keys alone', () => {
   const api = JSON.parse(readFileSync(new URL('./texts/api.json', import.meta.url), 'utf8'));
   const excluded = Object.keys(api).filter((key) => !isEligible(key)).sort();
-  const words = ['UP', 'DOWN', 'BUY', 'SELL', 'buy', 'sell', 'flip', 'impulse', 'high', 'low', 'bull', 'bear', 'keep', 'watch', 'retire'];
-  for (const word of words) assert.ok(excluded.includes(word), word);
   assert.ok(excluded.includes('%s %s @ %s: %s'));
   if ('%.2f' in api) assert.ok(excluded.includes('%.2f'));
-  assert.equal(excluded.length, words.length + 1 + ('%.2f' in api ? 1 : 0));
+  assert.equal(excluded.length, 1 + ('%.2f' in api ? 1 : 0));
   for (const key of excluded) {
     const input = fillFormat(key, null);
     for (const lang of ['es', 'de', 'fr']) assert.equal(all[lang].stored(input), input, `${lang} ${key}`);
@@ -310,7 +307,19 @@ test('stored gives all of two adjacent directives to the second for each entry',
       assert.equal(all[lang].stored(input), fillFormat(apiJson[key][col], lang), `${lang} ${key}`);
     }
   }
-  assert.equal(all.de.stored('BTC USD BUY @ 1 — flip 2, win rate 3%tail with spaces 4'), 'BTC USD BUY @ 1 — Flip 2, Trefferquote 3%tail with spaces 4');
+  assert.equal(all.de.stored('BTC USD BUY @ 1 — flip 2, win rate 3%tail with spaces 4'), 'BTC USD KAUF @ 1 — Flip 2, Trefferquote 3%tail with spaces 4');
+});
+
+test('stored translates a one-word entry alone and inside a format', () => {
+  assert.equal(all.de.stored('keep'), 'behalten');
+  assert.equal(all.de.stored('high'), 'Hoch');
+  assert.equal(all.de.stored('bull regime'), 'bullisches Regime');
+  assert.equal(all.de.stored('20-bar high on 2.1x volume'), '20-Balken-Hoch bei 2,1x Volumen');
+});
+
+test('stored finds the version after a strategy name that holds the letter v', () => {
+  assert.equal(all.de.stored('\nTrend v2 v3: keep, now watch'), '\nTrend v2 v3: behalten, jetzt beobachten');
+  assert.equal(all.de.stored('\nGold volatility v3: keep, now watch'), '\nGold volatility v3: behalten, jetzt beobachten');
 });
 
 test('stored prefers the format with the most fixed literal text and translates its capture once more', () => {
@@ -364,6 +373,7 @@ test('stored translates a captured composed text and each reason of the card not
     'The bot will be on, but it opens nothing: %s.': ['El bot estará activo, pero no abre nada: %s.', 'Der Bot ist an, öffnet aber nichts: %s.', 'Le bot sera actif, mais n’ouvre rien : %s.'],
     'paid decisions are off': ['las decisiones pagadas están desactivadas', 'bezahlte Entscheidungen sind aus', 'les décisions payantes sont désactivées'],
     'the rule stays off': ['la regla sigue desactivada', 'die Regel bleibt aus', 'la règle reste désactivée'],
+    'portfolio is halted; only hold is allowed': ['la cartera está detenida; solo se permite mantener', 'Das Portfolio ist angehalten; nur Halten ist erlaubt', 'le portefeuille est arrêté; seule la conservation est permise'],
   };
   Object.assign(apiJson, added);
   try {
@@ -376,6 +386,10 @@ test('stored translates a captured composed text and each reason of the card not
     assert.equal(
       fresh.stored('The bot will be on, but it opens nothing: paid decisions are off; the rule stays off.'),
       'Der Bot ist an, öffnet aber nichts: bezahlte Entscheidungen sind aus; die Regel bleibt aus.',
+    );
+    assert.equal(
+      fresh.stored('The bot will be on, but it opens nothing: portfolio is halted; only hold is allowed.'),
+      'Der Bot ist an, öffnet aber nichts: Das Portfolio ist angehalten; nur Halten ist erlaubt.',
     );
   } finally {
     for (const key of Object.keys(added)) delete apiJson[key];
