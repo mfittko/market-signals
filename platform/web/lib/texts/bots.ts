@@ -20,7 +20,7 @@ export const bots = {
     'Bloquea {locked}. Este instrumento puede bloquear el {pct}% de la cuenta, y {already} ya están bloqueados.',
     'Er bindet {locked}. Dieses Instrument darf {pct}% des Kontos binden, und {already} sind schon gebunden.',
     'Elle bloque {locked}. Cet instrument peut bloquer {pct}% du compte, et {already} sont déjà bloqués.'],
-  'Each 1% against it loses {loss}.': ['Cada 1% en contra pierde {loss}.', 'Jedes 1% dagegen verliert {loss}.', 'Chaque 1% contre elle perd {loss}.'],
+  'Each 1% against it loses {loss}.': ['Cada 1% en contra pierde {loss}.', 'Je 1% Gegenbewegung gehen {loss} verloren.', 'Chaque 1% contre elle perd {loss}.'],
   'No trade is possible now. The paper account is halted.': ['Ahora no es posible operar. La cuenta de simulación está detenida.', 'Jetzt ist kein Trade möglich. Das Paper-Konto ist angehalten.', 'Aucune transaction n’est possible maintenant. Le compte de simulation est arrêté.'],
   'No trade is possible now. {open} of {max} positions are open.': ['Ahora no es posible operar. Hay {open} de {max} posiciones abiertas.', 'Jetzt ist kein Trade möglich. {open} von {max} Positionen sind offen.', 'Aucune transaction n’est possible maintenant. {open} positions sur {max} sont ouvertes.'],
   'No trade is possible now. This instrument has used its share of the account.': ['Ahora no es posible operar. Este instrumento ha agotado su parte de la cuenta.', 'Jetzt ist kein Trade möglich. Dieses Instrument hat seinen Anteil am Konto aufgebraucht.', 'Aucune transaction n’est possible maintenant. Cet instrument a utilisé sa part du compte.'],

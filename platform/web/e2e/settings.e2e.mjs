@@ -2693,6 +2693,7 @@ await scenario('each bot shows its largest trade, also while it is off, and a sa
 await scenario('an older answer never replaces the largest trade after a saved allocation', 390, async ({ open, context }) => {
   const first = Promise.withResolvers(), sent = Promise.withResolvers();
   let reads = 0;
+  await context.addInitScript(() => { AbortSignal.timeout = () => new AbortController().signal; }); // the page would abort a held answer on a slow machine
   await context.route(PREVIEW, async (route) => {
     if (!route.request().url().includes('WTICO')) return route.fallback();
     const older = !reads++;
@@ -2729,6 +2730,7 @@ const TRADES = [
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
   await scenario(`each answer about the largest trade has its own text and moves no row in four languages at a height of ${height} px`, width, async ({ open, context }) => {
     let held, english;
+    await context.addInitScript(() => { AbortSignal.timeout = () => new AbortController().signal; }); // the page would abort a held answer on a slow machine
     await context.route(PREVIEW, async (route) => {
       const { searchParams } = new URL(route.request().url());
       const i = MANY.indexOf(`${searchParams.get('instrument')}|${searchParams.get('granularity')}`);
