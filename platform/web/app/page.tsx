@@ -8,8 +8,9 @@ import { priceStopped, systemStatus } from '@/lib/health-text';
 import { mergeMatches, useInstrumentSearch, withoutShareKind } from '@/lib/instrument-search';
 import { useLive, useNow } from '@/lib/live';
 import { liveTitle, useLivePrice, type Tick } from '@/lib/live-price';
-import { oldPrice, oldTrade } from '@/lib/time';
+import { oldPrice, oldTrade, time } from '@/lib/time';
 import { BotBadge, useActiveBots } from '@/lib/bots';
+import { t } from '@/lib/text';
 import { shownLook } from '@/lib/theme';
 import { DeskSplit, type PaperPosition } from '@/components/DeskSplit';
 import { Ago, Card, Loading, ModeChip } from '@/components/ui';
@@ -283,7 +284,7 @@ export default function Desk() {
   const statusText = status && (status.ok ? <Link href="/runs" className="good-t"><span className="dot" aria-hidden="true" />{status.lines[0]}</Link>
     : <div className="msg err"><div>{status.lines.map((line) => <div key={line}>{line}</div>)}</div>{health?.oandaOff && <Link href="/settings#providers">Open Settings</Link>}<Link href="/runs">Open Runs</Link></div>);
   const errors = <>
-    {error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{error}</div>}
+    {error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{error}{readAt > 0 && <div>{t('Signals and closed trades are from {time}.', { time: time(readAt) })}</div>}</div>}
     {swing?.error && !error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{swing.error}</div>}
   </>;
   const swingLines = swing?.trades.map((t) => <SwingLine key={t.instrument + t.entryTime} t={t} />);

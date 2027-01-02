@@ -2972,8 +2972,39 @@ Object.assign(PAGE_CHECKS, {
     await page.getByRole('alert').filter({ hasText: 'Cannot reach the control plane: down' }).waitFor({ timeout: SETTLE_CAP_MS });
     await page.waitForTimeout(500); // the loading text waits for 200 ms, and the other reads may still fail
     const messages = await page.locator('main .msg, main [role="alert"]').allInnerTexts();
-    expect(messages.length === 1, `the messages are ${JSON.stringify(messages)}`);
+    expect(messages.length === 1 && !messages[0].includes('Signals and closed trades are from'), `the messages are ${JSON.stringify(messages)}`);
     expect(await page.getByText('Loading').count() === 0, 'the page still loads');
+  },
+  'both forms of the Desk keep their instruments after failed reads and name the time of the last good read until the next one': async (page) => {
+    // each form starts with a new minute, so its first read does not cross one
+    const start = Math.floor(Date.now() / 60_000) * 60_000, alert = page.locator('main [role="alert"]');
+    await page.clock.install({ time: start });
+    const nextMinute = () => Promise.all([page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/desk'), page.clock.fastForward(60_000)]);
+    for (const [form, open, state] of [['Standard', openDesk, deskState()], ['Split', openSplit, splitState()]]) {
+      await page.unrouteAll();
+      await page.clock.setSystemTime(start);
+      await open(page, state);
+      const instruments = page.locator('main a[href^="/instruments/"]'), good = state['/desk'];
+      await instruments.first().waitFor({ timeout: SETTLE_CAP_MS });
+      const count = await instruments.count();
+      const time = await page.evaluate((t) => new Date(t).toLocaleString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), start);
+      const want = `Cannot reach the control plane: down\nSignals and closed trades are from ${time}.`;
+      delete state['/desk'];
+      for (const when of ['a failed read', 'a second failed read']) {
+        await nextMinute();
+        await alert.waitFor({ timeout: SETTLE_CAP_MS });
+        await still(page);
+        const text = await alert.innerText(), left = await instruments.count();
+        expect(text === want && left === count, `${form}, ${when}: the alert is ${JSON.stringify(text)}, ${left} of ${count} instruments show`);
+        // the second read must find the same element, so the line did not go away in between
+        const kept = await alert.evaluate((el) => { const line = window.line ?? el.lastElementChild; window.line = line; return line === el.lastElementChild; });
+        expect(kept, `${form}: the line went away during ${when}`);
+      }
+      state['/desk'] = good;
+      await nextMinute();
+      await alert.waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+      expect(await page.getByText('Signals and closed trades are from').count() === 0 && await instruments.count() === count, `${form}: the line stays or an instrument is missing after a good read`);
+    }
   },
   'an empty filter offers all instruments and keeps the focus': async (page) => {
     await openDesk(page, deskState(), VIEWPORTS.phone);
