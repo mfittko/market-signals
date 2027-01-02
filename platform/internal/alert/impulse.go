@@ -313,10 +313,7 @@ func sendImpulse(ctx context.Context, tx *sql.Tx, n *Notify, inst, gran string, 
 // window of the impulse bar and gives the invalidation. history holds the newest impulseFactBars stored bars
 // through the same bar and gives the other facts.
 func impulseFacts(r *Signal, window, history []marketdata.Candle, lang ...string) string {
-	l := ""
-	if len(lang) > 0 {
-		l = lang[0]
-	}
+	l := say.OptionalLanguage(lang...)
 	var facts []string
 	add := func(text string) { facts = append(facts, text) }
 	up, bars := r.Signal == "buy", marketdata.IndicatorCandles(history)

@@ -60,6 +60,10 @@ func TestFormat(t *testing.T) {
 		"missing translation %s": {"solo %s"},
 		"empty translation %s":   {"", "", ""},
 		"different verbs %s":     {"mauvais %d", "falsch %d", "mal %d"},
+		"%*d":                    {"%*d", "%*d", "%*d"},
+		"%[1]s":                  {"%[1]s", "%[1]s", "%[1]s"},
+		"trailing %":             {"trailing %", "trailing %", "trailing %"},
+		"%@":                     {"%@", "%@", "%@"},
 	}
 	for k, v := range added {
 		catalogue[k] = v
@@ -89,6 +93,10 @@ func TestFormat(t *testing.T) {
 		{"empty falls back", "de", "empty translation %s", []any{"x"}, "empty translation x"},
 		{"other verbs fall back", "de", "different verbs %s", []any{"x"}, "different verbs x"},
 		{"extra arg never panics", "de", "plain", []any{1}, "plain%!(EXTRA int=1)"},
+		{"star width falls back", "de", "%*d", []any{4, 7}, "   7"},
+		{"explicit index falls back", "de", "%[1]s", []any{"x"}, "x"},
+		{"trailing percent falls back", "de", "trailing %", nil, "trailing %!(NOVERB)"},
+		{"non-letter verb falls back", "de", "%@", []any{"x"}, "%!@(string=x)"},
 	} {
 		if got := Format(c.lang, c.format, c.args...); got != c.want {
 			t.Errorf("%s: Format(%q, %q, %v) = %q, want %q", c.name, c.lang, c.format, c.args, got, c.want)
@@ -114,6 +122,22 @@ func TestLanguage(t *testing.T) {
 	} {
 		if got := Language(c.values); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestOptionalLanguage(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		lang []string
+		want string
+	}{
+		{"none", nil, ""},
+		{"one", []string{"de"}, "de"},
+		{"first of several", []string{"fr", "de"}, "fr"},
+	} {
+		if got := OptionalLanguage(c.lang...); got != c.want {
+			t.Errorf("%s: OptionalLanguage(%v) = %q, want %q", c.name, c.lang, got, c.want)
 		}
 	}
 }

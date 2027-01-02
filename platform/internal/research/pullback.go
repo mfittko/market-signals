@@ -175,10 +175,7 @@ func nominalEntry(decision time.Time) time.Time {
 }
 
 func setupMessage(sym string, decision time.Time, dist float64, zone *time.Location, lang ...string) string {
-	l := ""
-	if len(lang) > 0 {
-		l = lang[0]
-	}
+	l := say.OptionalLanguage(lang...)
 	layout := "Mon 2 Jan 15:04 MST"
 	if l == "es" || l == "de" || l == "fr" {
 		layout = "2006-01-02 15:04 MST"
@@ -202,10 +199,7 @@ func exitReason(lang, exit string) string {
 
 // closeMessage derives the result after costs from the net R, so both use the same cost. dist is the stop distance.
 func closeMessage(sym string, days int, dist float64, o Outcome, lang ...string) string {
-	l := ""
-	if len(lang) > 0 {
-		l = lang[0]
-	}
+	l := say.OptionalLanguage(lang...)
 	reason := exitReason(l, o.Exit)
 	return say.Format(l, "%s swing closed: %s\nTrading days held: %d\nResult: %+.2f%% before costs, %+.2f%% after costs",
 		sym, reason, days, 100*(o.ExitPrice/o.EntryPrice-1), 100*math.Expm1(o.NetR*dist/o.EntryPrice))

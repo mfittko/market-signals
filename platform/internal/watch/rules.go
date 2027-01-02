@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/say"
@@ -168,18 +169,6 @@ func known(v float64) *float64 {
 // catalogueWord translates a watch or signal word from the catalogue; an unknown word stays as it is.
 func catalogueWord(lang, word string) string {
 	switch word {
-	case "UP":
-		return say.Format(lang, "UP")
-	case "DOWN":
-		return say.Format(lang, "DOWN")
-	case "buy":
-		return say.Format(lang, "buy")
-	case "sell":
-		return say.Format(lang, "sell")
-	case "BUY":
-		return say.Format(lang, "BUY")
-	case "SELL":
-		return say.Format(lang, "SELL")
 	case "high":
 		return say.Format(lang, "high")
 	case "low":
@@ -189,16 +178,13 @@ func catalogueWord(lang, word string) string {
 	case "impulse":
 		return say.Format(lang, "impulse")
 	}
-	return word
+	return alert.DirectionText(lang, word)
 }
 
 // Message is the text of an update or a conclusion, "" for every other decision. Without a language it is the English
 // text of the api answer; record passes the language of the push event.
 func Message(w Watch, e Entry, lang ...string) string {
-	l := ""
-	if len(lang) > 0 {
-		l = lang[0]
-	}
+	l := say.OptionalLanguage(lang...)
 	direction, opposite := "UP", "DOWN"
 	extreme := "high"
 	if w.Triggers[0].Signal == "sell" {

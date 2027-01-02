@@ -149,10 +149,7 @@ func verdictText(lang, verdict string) string {
 // reviewMessage has the count of each verdict and then each changed strategy, so the length cut of the sender can only
 // lose the last changes. earlier is newest first.
 func reviewMessage(r Review, earlier []Review, lang ...string) string {
-	l := ""
-	if len(lang) > 0 {
-		l = lang[0]
-	}
+	l := say.OptionalLanguage(lang...)
 	count := map[string]int{}
 	var changes strings.Builder
 	for _, e := range r.Entries {

@@ -30,6 +30,14 @@ func Language(values map[string]any) string {
 	return ""
 }
 
+// OptionalLanguage returns the first optional language value, or the empty string when none is passed.
+func OptionalLanguage(lang ...string) string {
+	if len(lang) > 0 {
+		return lang[0]
+	}
+	return ""
+}
+
 type token struct {
 	spec    string
 	verb    byte
