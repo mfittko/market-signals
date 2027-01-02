@@ -2374,6 +2374,46 @@ in the report unchanged. Each position is booked once under the idempotency key
 `node-import:position:<node id>:<entry time>`, so a second import books nothing new. An imported position has no
 last judged bar, so its first replay starts at the bar that contains its entry.
 
+### Preview of a paper trade
+
+`GET /api/v1/paper-preview?instrument=WTICO/USD&granularity=M5&side=long&entry=70.06&stop=69.65` answers how large the next
+paper trade of a pair can get, how much money it locks, which limit decides this and what the trade loses at the stop. `side`,
+`entry` and `stop` come together or not at all. Without them, `plan` is null. The bot of the pair can be off or missing: a pair
+without an entry in `bot.bots` gets the default terms. The route opens no trade, stores nothing and reads no price. It needs
+the login when one is configured. `ledger.Preview` uses the size calculation of the booking in one read-only transaction, which
+never takes the write lock of the store.
+
+`entry` is the price at which the trade opens, with the spread in it: the ask for a long, the bid for a short. The ledger price
+is the entry without the assumed spread of the paper book, which `plan.spread` shows. For a fund or a stock without an own
+value in `config/spreads.json`, this spread is calculated from the entry.
+
+| Field | Meaning |
+|---|---|
+| `at` | Time at which the account was read |
+| `equity`, `freeCash` | Value of the account with the open results, and the money that no trade locks |
+| `openPositions`, `maxPositions` | Open positions that count against the maximum. OANDA and Alpaca count apart. |
+| `size`, `locked`, `leverage` | Largest trade, and the money it locks, which is the size divided by the leverage |
+| `limit`, `limitPct` | The limit that decides the size, in percent of the account: `trade` for `riskPct`, `instrument` for `allocationPct` |
+| `lockedOnInstrument` | Money that the open trades of the instrument lock already |
+| `lossPerPercent` | Loss for each 1% that the price moves against the trade, without costs |
+| `refusal` | Null, or the first rule that refuses the trade now, in the order of the booking: `halted`, `positions`, `trade`, `instrument`, `cash` |
+| `plan.loss`, `plan.lossPct` | Loss when the trade closes at the stop, with spread and commission, in account money and in percent of `equity` |
+| `plan.canCloseBeforeStop` | True when this loss is as large as `locked` or larger. The ledger can then close the trade earlier, at the end of a bar. |
+
+The loss is an estimate. A price that jumps over the stop loses more. With the refusal `cash`, the answer keeps `size`, `locked`
+and the limit, and the bot can still open a smaller trade. With every other refusal, these fields are null. `lossPerPercent` and
+`plan` are null with each refusal.
+
+| Error | Status and code | Recovery |
+|---|---|---|
+| A field is missing, unknown, repeated or wrong, or the stop is on the wrong side or inside the spread | 400 `plan_refused` | Correct the field that the text names |
+| The pair cannot have a paper bot | 400 `pair_unsupported` | Choose an instrument of the Desk in M5, M15 or M30 |
+| No paper account exists | 409 `no_paper_account` | [Start a new copy](#start-a-new-copy) |
+
+The preview leaves out the rules of the bot itself (off, paused, no strategy, paid decisions off), the check that the pair is
+watched, and the target, which changes neither the size nor the loss. A bot can also choose a smaller size. The ledger checks
+every rule again when a bot trades.
+
 ## Paper evaluation
 
 Open **Portfolio → Evaluation** (`/evaluation`) for a read-only snapshot from `GET /api/v1/evaluation`.

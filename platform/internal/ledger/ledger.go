@@ -239,7 +239,7 @@ func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time
 		notional, refusal := in.Notional, ""
 		if in.capped() {
 			var err error
-			if notional, refusal, err = sizeIn(ctx, tx, instrument, in); err != nil {
+			if notional, refusal, _, err = sizeIn(ctx, tx, instrument, in); err != nil {
 				return nil, err
 			}
 		}
@@ -283,15 +283,16 @@ func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time
 	return *id, nil
 }
 
-// sizeIn applies the caps of openPosition in scripts/portfolio.mjs to the ledger state inside the write
-// transaction: the count of the open positions of the group, then the margin budget of the risk cap (riskPct of equity) and
+// sizeIn applies the caps of openPosition in scripts/portfolio.mjs to the ledger state inside the transaction
+// of Open or Preview: the count of the open positions of the group, then the margin budget of the risk cap (riskPct of equity) and
 // the allocation cap (allocationPct of equity minus the margin locked on the instrument). It returns the notional
 // sized down to the budget, or a refusal. The instruments of oanda are one group and all others the second one, so the
-// count of one never blocks the other.
-func sizeIn(ctx context.Context, tx *sql.Tx, instrument string, in OpenInput) (float64, string, error) {
+// count of one never blocks the other. The third value names the limit that decides: positions, trade (the risk cap) or
+// instrument (the allocation cap). A new rule here or in Open also needs a row in TestPreviewEqualsTheBooking.
+func sizeIn(ctx context.Context, tx *sql.Tx, instrument string, in OpenInput) (float64, string, string, error) {
 	equity, open, err := currentEquity(ctx, tx)
 	if err != nil {
-		return 0, "", err
+		return 0, "", "", err
 	}
 	group, locked := 0, 0.0
 	for _, p := range open {
@@ -303,7 +304,7 @@ func sizeIn(ctx context.Context, tx *sql.Tx, instrument string, in OpenInput) (f
 		}
 	}
 	if in.MaxPositions > 0 && group >= in.MaxPositions {
-		return 0, fmt.Sprintf("max %d concurrent positions", in.MaxPositions), nil
+		return 0, fmt.Sprintf("max %d concurrent positions", in.MaxPositions), "positions", nil
 	}
 	riskCap, allocCap := math.Inf(1), math.Inf(1)
 	if in.RiskPct > 0 {
@@ -313,14 +314,14 @@ func sizeIn(ctx context.Context, tx *sql.Tx, instrument string, in OpenInput) (f
 		allocCap = (in.AllocationPct/100)*equity - locked
 	}
 	maxMargin := math.Min(riskCap, allocCap)
-	if maxMargin <= 1e-9 {
-		bound := "allocation"
-		if riskCap <= allocCap {
-			bound = "risk"
-		}
-		return 0, fmt.Sprintf("no budget (%s cap exhausted)", bound), nil
+	bound, limit := "allocation", "instrument"
+	if riskCap <= allocCap {
+		bound, limit = "risk", "trade"
 	}
-	return math.Min(in.Notional, maxMargin*in.Leverage), "", nil
+	if maxMargin <= 1e-9 {
+		return 0, fmt.Sprintf("no budget (%s cap exhausted)", bound), limit, nil
+	}
+	return math.Min(in.Notional, maxMargin*in.Leverage), "", limit, nil
 }
 
 // Skip journals a refused decision once per key and books nothing.

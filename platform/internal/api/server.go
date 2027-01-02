@@ -58,6 +58,8 @@ type Config struct {
 	Login Login
 	// BackupDir is the root of the daily backups; health reports the newest one. Empty when unset.
 	BackupDir string
+	// SpreadsFile is the spreads file of queue.ResolvePaperTerms, which the paper preview reads.
+	SpreadsFile string
 	// Native chat requires both a model and a template of tool providers.
 	ChatModel func(context.Context) (runtime.Chatter, error)
 	ChatTools *chat.ToolGateway
@@ -277,6 +279,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/instruments/{slug}/news", s.news)
 	m.HandleFunc("GET /api/v1/instruments/{slug}/price", s.price)
 	m.HandleFunc("GET /api/v1/portfolio", s.portfolio)
+	m.HandleFunc("GET /api/v1/paper-preview", s.paperPreview)
 	m.HandleFunc("GET /api/v1/signals", s.signalFeed)
 	m.HandleFunc("POST /api/v1/agents", s.upsertAgent)
 	m.HandleFunc("PATCH /api/v1/agents/{id}", s.patchAgent)
