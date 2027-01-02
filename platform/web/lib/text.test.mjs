@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
 import ts from 'typescript';
+import apiJson from './texts/api.json' with { type: 'json' };
 
 const EXAMPLES = {
   'Open run #{run}': ['Abrir la ejecución n.º {run}', 'Lauf Nr. {run} öffnen', 'Ouvrir l’exécution nº {run}'],
@@ -192,4 +193,190 @@ test('each text of the console has its translations, except in the files that ar
   const root = new URL('..', import.meta.url);
   const files = Object.fromEntries(globSync('{app,components,lib}/**/*.{ts,tsx}', { cwd: root }).sort().map((file) => [file, readFileSync(new URL(file, root), 'utf8')]));
   assert.deepEqual(check(files, [...UNTRANSLATED, ...EXCEPTIONS]), []);
+});
+
+// The catalogue of the texts of the api is Go fmt input; these helpers build Go-style fills and expected texts.
+function formatParts(format) {
+  const parts = [];
+  let last = 0;
+  for (let i = 0; i < format.length;) {
+    if (format[i] !== '%') { i++; continue; }
+    if (format[i + 1] === '%') {
+      parts.push({ literal: format.slice(last, i), spec: '%%', verb: '%' });
+      i += 2; last = i; continue;
+    }
+    let k = i + 1;
+    while (k < format.length && '+- #0'.includes(format[k])) k++;
+    while (k < format.length && /\d/.test(format[k])) k++;
+    if (format[k] === '.') { k++; while (k < format.length && /\d/.test(format[k])) k++; }
+    k++;
+    parts.push({ literal: format.slice(last, i), spec: format.slice(i, k), verb: format[k - 1] });
+    i = k; last = i;
+  }
+  parts.push({ literal: format.slice(last) });
+  return parts;
+}
+
+function specsOf(format) {
+  return formatParts(format).filter((part) => part.spec).map((part) => part.spec);
+}
+
+function fixedOf(format) {
+  return formatParts(format).map((part) => part.literal + (part.spec === '%%' ? '%' : '')).join('');
+}
+
+function isEligible(format) {
+  const fixed = fixedOf(format);
+  return /\p{L}{2,}/u.test(fixed) && /[^\p{L}]/u.test(fixed);
+}
+
+function localizeForTest(raw, lang) {
+  let mant = raw, exp = '';
+  const e = raw.search(/[eE]/);
+  if (e >= 0) { mant = raw.slice(0, e); exp = raw.slice(e); }
+  let sign = '';
+  if ('+- '.includes(mant[0])) { sign = mant[0]; mant = mant.slice(1); }
+  const dot = mant.indexOf('.');
+  let intPart = mant, frac = '';
+  if (dot >= 0) { intPart = mant.slice(0, dot); frac = mant.slice(dot + 1); }
+  if (intPart.length > 3 && !intPart.startsWith('0')) {
+    const sep = lang === 'fr' ? '\u202f' : '.';
+    const first = intPart.length % 3 || 3;
+    let grouped = intPart.slice(0, first);
+    for (let i = first; i < intPart.length; i += 3) grouped += sep + intPart.slice(i, i + 3);
+    intPart = grouped;
+  }
+  return sign + intPart + (frac ? ',' + frac : '') + exp;
+}
+
+function fillFormat(format, lang) {
+  let out = '', n = 0;
+  for (const part of formatParts(format)) {
+    out += part.literal;
+    if (!part.spec) continue;
+    if (part.spec === '%%') { out += '%'; continue; }
+    const verb = part.verb;
+    let raw;
+    if (verb === 's') {
+      raw = `value${++n}`;
+    } else if (verb === 'd') {
+      raw = String(1234 + n++);
+    } else {
+      const precMatch = part.spec.match(/\.(\d+)/);
+      const prec = precMatch ? Number(precMatch[1]) : 6;
+      raw = (12.3 + 0.1 * n++).toFixed(prec);
+      if (part.spec.includes('+')) raw = '+' + raw;
+    }
+    out += lang && verb !== 's' ? localizeForTest(raw, lang) : raw;
+  }
+  return out;
+}
+
+test('stored uses each eligible api format in all languages and leaves the excluded keys alone', () => {
+  const api = JSON.parse(readFileSync(new URL('./texts/api.json', import.meta.url), 'utf8'));
+  const excluded = Object.keys(api).filter((key) => !isEligible(key)).sort();
+  const words = ['UP', 'DOWN', 'BUY', 'SELL', 'buy', 'sell', 'flip', 'impulse', 'high', 'low', 'bull', 'bear', 'keep', 'watch', 'retire'];
+  for (const word of words) assert.ok(excluded.includes(word), word);
+  assert.ok(excluded.includes('%s %s @ %s: %s'));
+  if ('%.2f' in api) assert.ok(excluded.includes('%.2f'));
+  assert.equal(excluded.length, words.length + 1 + ('%.2f' in api ? 1 : 0));
+  for (const key of excluded) {
+    const input = fillFormat(key, null);
+    for (const lang of ['es', 'de', 'fr']) assert.equal(all[lang].stored(input), input, `${lang} ${key}`);
+  }
+  for (const [key, translations] of Object.entries(api)) {
+    if (!isEligible(key)) continue;
+    const input = fillFormat(key, null);
+    assert.ok(input.length <= 2000, key);
+    assert.deepEqual(specsOf(translations[1]), specsOf(key), key);
+    for (const [lang, col] of [['es', 0], ['de', 1], ['fr', 2]]) {
+      assert.equal(all[lang].stored(input), fillFormat(translations[col], lang), `${lang} ${key}`);
+    }
+  }
+});
+
+test('stored prefers the format with the most fixed literal text', () => {
+  const input = 'pullback held the supertrend line 123 reversal';
+  assert.equal(all.de.stored(input), 'Rückzug hielt die Supertrend-Linie 123 reversal');
+  assert.equal(all.es.stored(input), 'el retroceso mantuvo la línea de supertrend 123 reversal');
+  assert.equal(all.fr.stored(input), 'le repli a tenu la ligne supertrend 123 reversal');
+  assert.notEqual(all.de.stored(input), '123-Wende');
+});
+
+test('stored leaves an unknown text, names and model-like texts unchanged', () => {
+  for (const lang of ['es', 'de', 'fr']) {
+    for (const text of ['The model says buy now', 'NVDA', 'Open run #1234', 'some unknown format %s', '']) {
+      assert.equal(all[lang].stored(text), text, `${lang} ${text}`);
+    }
+  }
+});
+
+test('stored translates a 2000 character text and leaves a 2001 character text unchanged', () => {
+  const prefix = 'invalidation ';
+  const value2000 = 'x'.repeat(2000 - prefix.length);
+  assert.equal(all.de.stored(prefix + value2000), 'Invalidierung ' + value2000);
+  const value2001 = 'x'.repeat(2001 - prefix.length);
+  assert.equal(all.de.stored(prefix + value2001), prefix + value2001);
+});
+
+test('stored localizes numeric verbs but not text values or the point of a number text', () => {
+  assert.equal(all.de.stored('bot halted — equity 12.30, all positions closed'), 'Bot angehalten — Kapital 12,30, alle Positionen geschlossen');
+  assert.equal(all.de.stored('invalidation 12.30'), 'Invalidierung 12.30');
+  assert.equal(all.de.stored('BTCUSD H1 alert rule 1234 fired at close 12.30'), 'BTCUSD H1 Alarmregel 1.234 wurde beim Schluss 12.30 ausgelöst');
+  assert.equal(all.es.stored('BTCUSD H1 alert rule 123456 fired at close 12.30'), 'BTCUSD H1 la regla de alerta 123.456 se activó al cierre 12.30');
+  assert.equal(all.fr.stored('BTCUSD H1 alert rule 1234 fired at close 12.30'), `BTCUSD H1 la règle d'alerte 1\u202f234 s'est déclenchée à la clôture 12.30`);
+  assert.equal(
+    all.de.stored('BTCUSD swing closed: win\nTrading days held: 5\nResult: +2.00% before costs, -1.50% after costs'),
+    'BTCUSD Swing geschlossen: win\nHalterdauer in Handelstagen: 5\nErgebnis: +2,00% vor Kosten, -1,50% nach Kosten',
+  );
+});
+
+test('stored inserts a captured text literally', () => {
+  for (const value of ['', 'a b', 'line1\nline2', '%s', '{name}', '$&', '<b>tag</b>', '%d', 'a.*+?^${}()|[]\\']) {
+    assert.equal(all.de.stored('invalidation ' + value), 'Invalidierung ' + value, JSON.stringify(value));
+  }
+});
+
+test('stored returns the text unchanged in English and in an unknown language', () => {
+  const samples = ['invalidation 1234', 'bot halted — equity 12.30, all positions closed', 'too early', 'pullback held the supertrend line 123 reversal', '%.2f', 'UP'];
+  for (const text of samples) {
+    assert.equal(all.en.stored(text), text, text);
+    assert.equal(all.it.stored(text), text, text);
+  }
+});
+
+test('stored rejects invalid formats and translations, and falls back to the input', async () => {
+  const added = {
+    'star %*d': ['estrella %d', 'Stern %d', 'étoile %d'],
+    'indexed %[1]s': ['indexado %s', 'indiziert %s', 'indexé %s'],
+    'trailing %': ['final %', 'Ende %', 'fin %'],
+    'broken translation %s': ['roto %d', 'kaputt %d', 'cassé %d'],
+    'empty translation %s': ['uno %s', '   ', 'un %s'],
+    'wrong count %s': ['mal %s %s', 'falsch %s %s', 'mal %s %s'],
+  };
+  Object.assign(apiJson, added);
+  try {
+    globalThis.document = { documentElement: { lang: 'de' } };
+    const fresh = await import(`./text.ts?fault-${Date.now()}`);
+    assert.equal(fresh.stored('star 7'), 'star 7');
+    assert.equal(fresh.stored('indexed x'), 'indexed x');
+    assert.equal(fresh.stored('trailing %'), 'trailing %');
+    assert.equal(fresh.stored('broken translation x'), 'broken translation x');
+    assert.equal(fresh.stored('empty translation x'), 'empty translation x');
+    assert.equal(fresh.stored('wrong count x'), 'wrong count x');
+  } finally {
+    for (const key of Object.keys(added)) delete apiJson[key];
+    delete globalThis.document;
+  }
+});
+
+test('stored leaves a long hostile text unchanged and fast', () => {
+  const head = 'BTC swing setup: LONG\nEntry: open of the next daily bar, ';
+  const tail = '\nExit: first close above the 5-day average, else the close of the 10th bar\nCatastrophe stop: nope points below the entry';
+  const hostile = head + 'x'.repeat(2000 - head.length - tail.length) + tail;
+  assert.equal(hostile.length, 2000);
+  const started = performance.now();
+  assert.equal(all.de.stored(hostile), hostile);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 500, `hostile text took ${elapsed}ms`);
 });
