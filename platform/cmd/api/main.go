@@ -142,7 +142,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 		}
 	}
 	cfg := api.Config{WorkerToken: worker, IngestToken: ingest, AllowedOrigins: parseOrigins(env("MS_ALLOWED_ORIGINS", "localhost:3000,127.0.0.1:3000")), BackupDir: os.Getenv("MS_BACKUP_DIR"), OperatorToken: os.Getenv("MS_OPERATOR_TOKEN"), Login: login}
-	cfg.STTBin = os.Getenv("MS_STT_BIN")
+	cfg.STTBin, cfg.SpreadsFile = os.Getenv("MS_STT_BIN"), spreadsFile
 	home, _ := os.UserHomeDir()
 	claude := runtime.FindClaude(home, os.Getenv("PATH"))
 	cfg.ClaudeBin = claude
@@ -297,7 +297,7 @@ const pullbackSpec = "../docs/research/experiments/pullback/spec.json"
 // newsQueries is the per-instrument news queries file, relative to platform/ as pullbackSpec is.
 const newsQueries = "../config/news-queries.json"
 
-// spreadsFile is the instrument spread file of the paper bot, relative to platform/ as pullbackSpec is.
+// spreadsFile is the instrument spread file of the paper bot and of the paper preview, relative to platform/ as pullbackSpec is.
 const spreadsFile = "../config/spreads.json"
 
 // candleSymbols is the instrument list of a new database, relative to platform/ as pullbackSpec is.
