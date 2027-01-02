@@ -178,6 +178,7 @@ func TestPreviewSaysThatTheTradeCanCloseBeforeTheStop(t *testing.T) {
 	d := setup(t, 10000)
 	for stop, want := range map[float64]bool{90.01: false, 90: true, 89.99: true} {
 		for _, in := range []OpenInput{plan("long", stop), plan("short", 200-stop)} {
+			in.Commission = 2 // does not count, as in the margin rule of the ledger
 			if p := mustPreview(t, d, in); p.Plan.CanCloseBeforeStop != want {
 				t.Errorf("%s, stop %v: %v with a loss of %v and %v locked", in.Side, in.Stop, !want, p.Plan.Loss, *p.Locked)
 			}

@@ -80,7 +80,7 @@ func TestPaperPreviewNamesAPairWithoutABotAndAMissingAccount(t *testing.T) {
 	for _, pair := range []string{"instrument=ALP/AAPL&granularity=M1", "instrument=ALP/AAPL&granularity=H1", "instrument=MAS/AAPL&granularity=M5",
 		"instrument=WTICO/USD&granularity=D", "instrument=x&granularity=M5",
 		"instrument=wtico/usd&granularity=M5", "instrument=ALP/ZZZZ&granularity=M5"} { // well formed, and not stored
-		if w := getPreview(s, pair); answer(w) != "400 pair_unsupported" || !strings.Contains(w.Body.String(), "M5, M15 or M30") {
+		if w := getPreview(s, pair); answer(w) != "400 pair_unsupported" || !strings.Contains(w.Body.String(), "an Alpaca instrument in M5, M15 or M30, or an OANDA instrument in M1, M5, M15 or H1.") {
 			t.Errorf("%s: %d %s", pair, w.Code, w.Body)
 		}
 	}

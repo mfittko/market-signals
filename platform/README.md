@@ -2398,7 +2398,7 @@ value in `config/spreads.json`, this spread is calculated from the entry.
 | `lossPerPercent` | Loss for each 1% that the price moves against the trade, without costs |
 | `refusal` | Null, or the first rule that refuses the trade now, in the order of the booking: `halted`, `positions`, `trade`, `instrument`, `cash` |
 | `plan.loss`, `plan.lossPct` | Loss when the trade closes at the stop, with spread and commission, in account money and in percent of `equity` |
-| `plan.canCloseBeforeStop` | True when this loss is as large as `locked` or larger. The ledger can then close the trade earlier, at the end of a bar. |
+| `plan.canCloseBeforeStop` | True when this loss without the commission is as large as `locked` or larger. The ledger can then close the trade earlier, at the end of a bar. |
 
 The loss is an estimate. A price that jumps over the stop loses more. With the refusal `cash`, the answer keeps `size`, `locked`
 and the limit, and the bot can still open a smaller trade. With every other refusal, these fields are null. `lossPerPercent` and
@@ -2407,7 +2407,7 @@ and the limit, and the bot can still open a smaller trade. With every other refu
 | Error | Status and code | Recovery |
 |---|---|---|
 | A field is missing, unknown, repeated or wrong, or the stop is on the wrong side or inside the spread | 400 `plan_refused` | Correct the field that the text names |
-| The pair cannot have a paper bot | 400 `pair_unsupported` | Choose an instrument of the Desk in M5, M15 or M30 |
+| The pair cannot have a paper bot | 400 `pair_unsupported` | Choose an Alpaca instrument in M5, M15 or M30, or an OANDA instrument in M1, M5, M15 or H1 |
 | No paper account exists | 409 `no_paper_account` | Stop the api. Import a Node paper book into this database with `go run ./cmd/ledger-import --book <file> --db <database file> --commit`, or start the api with a new, empty database file and keep the old file ([Start a new copy](#start-a-new-copy)). A restart with the present file creates no account, because the file already has instruments. |
 
 The preview leaves out the rules of the bot itself (off, paused, no strategy, paid decisions off), the check that the pair is

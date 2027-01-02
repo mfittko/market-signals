@@ -53,7 +53,7 @@ func (s *Server) paperPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !stored || checkScope(instrument, granularity) != nil || settings.NoSignals(instrument) && !settings.AlpacaBotPair(instrument+"|"+granularity) {
-		refuse(http.StatusBadRequest, "pair_unsupported", "This pair cannot have a paper bot. Choose an instrument of the Desk in M5, M15 or M30.")
+		refuse(http.StatusBadRequest, "pair_unsupported", "This pair cannot have a paper bot. Choose an Alpaca instrument in M5, M15 or M30, or an OANDA instrument in M1, M5, M15 or H1.")
 		return
 	}
 	var entry, stop float64

@@ -99,8 +99,10 @@ func Preview(ctx context.Context, d *sql.DB, in OpenInput, at time.Time) (TradeP
 	}
 	out.LossPerPercent = new(size / 100)
 	if in.Side != "" {
-		loss := in.Commission - unrealized(in.Side, EntryPrice(in.Side, in.Price, in.Spread), size/in.Price, in.Stop)
-		out.Plan = &PlanPreview{Spread: in.Spread, Loss: loss, LossPct: loss / out.Equity * 100, CanCloseBeforeStop: loss >= locked}
+		result := unrealized(in.Side, EntryPrice(in.Side, in.Price, in.Spread), size/in.Price, in.Stop)
+		loss := in.Commission - result
+		// The margin rule of the ledger leaves the commission out.
+		out.Plan = &PlanPreview{Spread: in.Spread, Loss: loss, LossPct: loss / out.Equity * 100, CanCloseBeforeStop: result <= -locked}
 	}
 	return out, nil
 }
