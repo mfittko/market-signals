@@ -12,6 +12,26 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
+func TestDirectionTextFollowsTheLanguage(t *testing.T) {
+	for _, c := range []struct {
+		lang, word, want string
+	}{
+		{"", "buy", "buy"},
+		{"", "UP", "UP"},
+		{"", "DOWN", "DOWN"},
+		{"de", "buy", "Kauf"},
+		{"de", "UP", "AUFWÄRTS"},
+		{"de", "DOWN", "ABWÄRTS"},
+		{"es", "UP", "SUBIDA"},
+		{"fr", "DOWN", "BAISSE"},
+		{"de", "UNKNOWN", "UNKNOWN"},
+	} {
+		if got := DirectionText(c.lang, c.word); got != c.want {
+			t.Errorf("DirectionText(%q, %q) = %q, want %q", c.lang, c.word, got, c.want)
+		}
+	}
+}
+
 func TestImpulsePushMessageFollowsTheLanguage(t *testing.T) {
 	last := time.Date(2026, 10, 1, 0, 30, 0, 0, time.UTC)
 	bars := flatBars(200, 5*time.Minute, last, 100, 0.05, 0.04)

@@ -36,6 +36,10 @@ func DirectionText(lang, word string) string {
 		return say.Format(lang, "BUY")
 	case "SELL":
 		return say.Format(lang, "SELL")
+	case "UP":
+		return say.Format(lang, "UP")
+	case "DOWN":
+		return say.Format(lang, "DOWN")
 	}
 	return word
 }
