@@ -15,6 +15,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/say"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
@@ -214,9 +215,11 @@ func (r *activeRule) apply(ctx context.Context, tx *sql.Tx, values map[string]an
 		return err
 	}
 	// The text holds no condition, because a condition can name buy or sell.
+	lang := say.Language(values)
 	ev := fireEvent(r.id, r.Rule, candle.Time)
-	ev.Message = fmt.Sprintf("%s %s alert rule %d fired at close %s", r.Instrument, r.Timeframe, r.id,
+	ev.Message = say.Format(lang, "%s %s alert rule %d fired at close %s", r.Instrument, r.Timeframe, r.id,
 		strconv.FormatFloat(candle.Close, 'f', -1, 64))
+	ev.Language = lang
 	base, _ := values["consoleUrl"].(string)
 	ev.DeepLink = alert.DeepLink(base, r.Instrument, r.Timeframe, candle.Time, "")
 	return alert.Enqueue(ctx, tx, ev)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/say"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
@@ -283,7 +284,9 @@ func (l *Loop) store(ctx context.Context, now time.Time, ours *Record, match *or
 			return err
 		}
 		console, _ := snap.Values["consoleUrl"].(string)
+		lang := say.Language(snap.Values)
 		return alert.Enqueue(ctx, tx, alert.Event{Kind: "alpaca-stop", Timeframe: "H24", BarTime: now, DeepLink: alert.PageLink(console, "/portfolio/alpaca"),
-			Message: "The Alpaca test account differs from our record. No new order leaves. " + StopRecovery})
+			Message:  say.Format(lang, "The Alpaca test account differs from our record. No new order leaves. Look at both sides, disconnect, and connect a new test account."),
+			Language: lang})
 	})
 }

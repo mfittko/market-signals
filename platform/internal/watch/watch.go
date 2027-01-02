@@ -16,6 +16,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/say"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
@@ -225,8 +226,7 @@ func counterFlips(ctx context.Context, tx *sql.Tx, instrument string, p progress
 // record stores the decision of the bar at and queues its text. A no-trade reason of the bar
 // keeps the message back and is stored with the inputs.
 func record(ctx context.Context, tx *sql.Tx, w Watch, at time.Time, e Entry) error {
-	text := Message(w, e)
-	if text == "" {
+	if Message(w, e) == "" {
 		return store(ctx, tx, w.ID, at, e)
 	}
 	cfg, err := settings.Load(ctx, tx)
@@ -244,9 +244,10 @@ func record(ctx context.Context, tx *sql.Tx, w Watch, at time.Time, e Entry) err
 	if e.Inputs.Muted != "" {
 		return nil
 	}
+	lang := say.Language(cfg.Values)
 	base, _ := cfg.Values["consoleUrl"].(string)
 	ev := alertEvent(w, at)
-	ev.Message, ev.DeepLink = text, alert.DeepLink(base, w.Instrument, "M1", at, "")
+	ev.Message, ev.DeepLink, ev.Language = Message(w, e, lang), alert.DeepLink(base, w.Instrument, "M1", at, ""), lang
 	return alert.Enqueue(ctx, tx, ev)
 }
 

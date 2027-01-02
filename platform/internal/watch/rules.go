@@ -1,14 +1,15 @@
 package watch
 
 import (
-	"fmt"
 	"math"
 	"slices"
 	"strconv"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/say"
 )
 
 const (
@@ -165,36 +166,55 @@ func known(v float64) *float64 {
 	return &v
 }
 
-// Message is the text of an update or a conclusion, "" for every other decision.
-func Message(w Watch, e Entry) string {
+// catalogueWord translates a watch or signal word from the catalogue; an unknown word stays as it is.
+func catalogueWord(lang, word string) string {
+	switch word {
+	case "high":
+		return say.Format(lang, "high")
+	case "low":
+		return say.Format(lang, "low")
+	case "flip":
+		return say.Format(lang, "flip")
+	case "impulse":
+		return say.Format(lang, "impulse")
+	}
+	return alert.DirectionText(lang, word)
+}
+
+// Message is the text of an update or a conclusion, "" for every other decision. Without a language it is the English
+// text of the api answer; record passes the language of the push event.
+func Message(w Watch, e Entry, lang ...string) string {
+	l := say.OptionalLanguage(lang...)
 	direction, opposite := "UP", "DOWN"
 	extreme := "high"
 	if w.Triggers[0].Signal == "sell" {
 		direction, opposite = opposite, direction
 		extreme = "low"
 	}
+	dir, opp, ext := catalogueWord(l, direction), catalogueWord(l, opposite), catalogueWord(l, extreme)
 	price := func(v float64) string { return strconv.FormatFloat(indicator.ToFixed(v, 5), 'f', -1, 64) }
 	text := func(what, why string) string {
-		return fmt.Sprintf("%s %s @ %s: %s", w.Instrument, what, price(e.Close), why)
+		return say.Format(l, "%s %s @ %s: %s", w.Instrument, what, price(e.Close), why)
 	}
 	switch in := e.Inputs; e.Decision {
 	case "confirmed":
-		return text(direction+" confirmed", fmt.Sprintf("20-bar %s on %.1fx volume", extreme, *in.VolumeRatio))
+		return text(say.Format(l, "%s confirmed", dir), say.Format(l, "20-bar %s on %.1fx volume", ext, *in.VolumeRatio))
 	case "pullback":
-		return text(direction+" intact", "pullback held the supertrend line "+price(*in.Supertrend))
+		return text(say.Format(l, "%s intact", dir), say.Format(l, "pullback held the supertrend line %s", price(*in.Supertrend)))
 	case "reversal":
-		what := direction + " again"
+		what := say.Format(l, "%s again", dir)
 		if in.Judged.Signal == w.Triggers[0].Signal {
-			what = opposite + " reversal"
+			what = say.Format(l, "%s reversal", opp)
 		}
 		kind := "flip"
 		if in.Judged.Kind == "volume-impulse" {
 			kind = "impulse"
 		}
-		return text(what, fmt.Sprintf("%s %s %s of %s UTC invalidated, %.2f ATR beyond %s", in.Judged.Granularity, in.Judged.Signal,
-			kind, in.Judged.BarTime.UTC().Format("15:04"), math.Abs(e.Close-*in.Line) / *in.ATR, price(*in.Line)))
+		return text(what, say.Format(l, "%s %s %s of %s UTC invalidated, %.2f ATR beyond %s", in.Judged.Granularity,
+			catalogueWord(l, in.Judged.Signal), catalogueWord(l, kind), in.Judged.BarTime.UTC().Format("15:04"),
+			math.Abs(e.Close-*in.Line) / *in.ATR, price(*in.Line)))
 	case "exhausted":
-		return text(direction+" exhausted", fmt.Sprintf("two quiet inside bars, RSI %.1f", *in.RSI))
+		return text(say.Format(l, "%s exhausted", dir), say.Format(l, "two quiet inside bars, RSI %.1f", *in.RSI))
 	}
 	return ""
 }

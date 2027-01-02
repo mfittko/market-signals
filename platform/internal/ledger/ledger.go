@@ -22,6 +22,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/fill"
+	"github.com/mfittko/market-signals/platform/internal/say"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
@@ -544,6 +545,10 @@ func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64,
 		return errNoTime
 	}
 	_, err := run(ctx, d, "mark", key, nil, func(tx *sql.Tx, halted bool) (*int64, error) {
+		lang := languageIn(ctx, tx)
+		if event != nil {
+			event.Language = lang
+		}
 		open, err := openPositions(ctx, tx)
 		if err != nil {
 			return nil, err
@@ -572,7 +577,7 @@ func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64,
 			err = haltIn(ctx, tx, key, "equity <= 0", at)
 			if err == nil && event != nil {
 				e := *event
-				e.Message = fmt.Sprintf("bot halted — equity %.2f, all positions closed", equity)
+				e.Message = say.Format(lang, "bot halted — equity %.2f, all positions closed", equity)
 				e.DeepLink = consoleLink(ctx, tx, "/portfolio")
 				err = alert.Enqueue(ctx, tx, e)
 			}
@@ -614,7 +619,7 @@ func checkDrawdown(ctx context.Context, tx *sql.Tx, key string, at time.Time, ev
 	if err := journal(ctx, tx, at, "halt", nil, reason, key, map[string]any{"peak": peak, "equity": equity}); err != nil {
 		return err
 	}
-	event.Message = fmt.Sprintf("bot halted — drawdown %.1f%% (equity %.2f)", pct, equity)
+	event.Message = say.Format(event.Language, "bot halted — drawdown %.1f%% (equity %.2f)", pct, equity)
 	event.DeepLink = consoleLink(ctx, tx, "/portfolio")
 	return alert.Enqueue(ctx, tx, event)
 }
