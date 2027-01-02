@@ -5,7 +5,7 @@ import { fetchAlerts, useAddressed, type AlertKind } from '@/lib/alerts';
 import { t } from '@/lib/text';
 import { when } from '@/lib/time';
 import { AlertRules } from '@/components/AlertRules';
-import { WatchersCard } from '@/components/MoreSettings';
+import { SignalValuesCard, WatchersCard } from '@/components/MoreSettings';
 import { Card, Loading } from '@/components/ui';
 import { Watches } from '@/components/Watches';
 
@@ -59,6 +59,7 @@ export default function AlertsPage() {
       <AlertRules />
       <Watches />
       <WatchersCard />
+      <SignalValuesCard />
     </main>
   );
 }

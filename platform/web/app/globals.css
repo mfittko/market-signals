@@ -93,7 +93,6 @@ svg:focus-visible { outline-offset: -2px; } /* the buttons above the chart touch
 .page [data-filled] { border: 2px dashed var(--warn); }
 .form label:has([data-filled])::after { content: 'Filled in by the copilot, not saved' / ''; display: block; color: var(--warn); }
 form.filter-form:has([data-filled]) { align-items: start; } /* the description of one field does not move the field beside it */
-.form label:has([type=checkbox][data-filled]) { justify-self: start; border: 2px dashed var(--warn); padding: 4px 6px; }
 .save-filled { display: flex; align-items: center; gap: 8px; } .save-filled button { flex: none; } .save-filled span { display: none; color: var(--warn); font-size: 13px; }
 form:has([data-filled]) .save-filled span { display: inline; }
 ::placeholder { color: var(--muted); opacity: 1; }
@@ -452,12 +451,10 @@ html:has(.save-notes) { --covered: 148px; } html:has(.save-notes button) { --cov
 .scroll ~ .save-notes :is(.save-note, button) { scroll-margin-block: 100dvh -70px; } /* a message in view scrolls nothing, and one above the window comes back */
 .bot-control strong { display: inline-block; margin-right: -24px; white-space: nowrap; } /* one line that does not widen the column at 320 px */
 /* a label and its unit share one line above the field */
-.settings-page .filter-form label { display: block; } .settings-page .filter-form label > :is(input, select) { display: block; width: 100%; margin-top: 3px; }
+.filter-form { max-width: 760px; } .filter-form label { display: block; } .filter-form input { display: block; width: 100%; margin-top: 3px; }
 @media (min-width: 561px) {
   .settings-tabs { gap: 6px; } .settings-tabs > * { padding: 0 12px; }
-  .settings-page .filter-form { grid-template-columns: repeat(6, minmax(0, 1fr)); align-items: end; }
-  .settings-page .filter-form > * { grid-column: span 3; }
-  .settings-page .filter-form > :is(div, :has([type=checkbox])) { grid-column: 1 / -1; }
+  .filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; } .filter-form > div { grid-column: 1 / -1; }
 }
 /* the two table rows of a bot become one: the name, the switch with the state, and the fields. On a landscape phone, which has
    larger fields, they stay two, so that the strategy shows its full name. */
@@ -472,7 +469,6 @@ html:has(.save-notes) { --covered: 148px; } html:has(.save-notes button) { --cov
 @container page (min-width: 721px) {
   .settings-page .bot-fields { grid-template-columns: minmax(0, 1fr) 76px auto auto; } .settings-page .bot-fields > :first-child { grid-column: auto; }
   @media (height > 500px) { .settings-page .bot-alerts { grid-column: 1 / -1; margin-block: -8px; } } /* beside the links below the name of the bot, so the row keeps its height */
-  .settings-page .filter-form > :nth-child(-n+3) { grid-column: span 2; }
 }
 
 /* strategies */
@@ -563,7 +559,7 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
   .portfolio-page, .alerts-page { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   .portfolio-page > :not(.card), .alerts-page > .top { grid-column: 1 / -1; }
   .portfolio-page > .stats + .card { grid-row: span 3; } /* the equity chart stands beside the three lists */
-  .alerts-page { grid-template-rows: auto auto auto 1fr; } .alerts-page > .card:nth-child(2) { grid-area: 2 / 2 / span 3; }
+  .alerts-page { grid-template-rows: repeat(4, auto) 1fr; } .alerts-page > .card:nth-child(2) { grid-area: 2 / 2 / span 4; }
 }
 /* the panels of the instrument page stand in two columns, and the chart is at least as wide as at 1728 px */
 @container page (min-width: 2200px) {

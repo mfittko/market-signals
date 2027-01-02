@@ -190,7 +190,7 @@ const badge = (page, name) => page.locator('a.card.inst').filter({ hasText: name
 // The tabs with their cards. A locator by role finds nothing in a hidden tab, so a check opens the tab of its card first.
 const AREAS = {
   Notifications: ['Alerts and notifications'], Models: ['Chat and model', 'Model of the alert filter', 'Prediction model', 'Voice'],
-  Providers: ['Alpaca', 'Alpaca prices', 'OANDA prices'], Filter: ['Signal filter and news'], Theme: ['Theme'],
+  Providers: ['Alpaca', 'Alpaca prices', 'OANDA prices'], Theme: ['Theme'],
 };
 const tabNamed = (page, name) => page.getByRole('tab', { name, exact: true });
 // the menu changes the page without a load, so the browser tab keeps its held settings
@@ -215,17 +215,19 @@ const textOfTabs = async (page) => {
 await scenario('a setting, a watcher toggle and a bot are saved in Go only', 1280, async ({ stack, open }) => {
   const page = await open('/alerts');
   const before = (await stack.stored()).settings;
-  const news = page.getByLabel('GNews mode');
   const pair = page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true });
   const key = page.getByRole('group', { name: 'Chat and model', exact: true }).getByLabel('API key');
+  const [values, own] = ['Signal values', 'Model of the alert filter'].map((name) => page.getByRole('group', { name, exact: true }));
+  const [bars, limit] = [values.getByLabel('Fresh flip window'), own.getByLabel('Filter completion token limit')];
   await ticked(pair, false);
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await tabNamed(page, 'Filter').click();
-  await news.selectOption('auto');
-  const filter = page.getByRole('group', { name: 'Signal filter and news', exact: true });
-  await filter.getByRole('button', { name: 'Save', exact: true }).click();
-  await says(filter, 'status', 'Saved.');
+  await limit.fill('600');
+  await own.getByRole('button', { name: 'Save', exact: true }).click();
+  await says(own, 'status', 'Saved.');
   await page.getByRole('link', { name: 'Alerts', exact: true }).click();
+  await bars.fill('4');
+  await values.getByRole('button', { name: 'Save', exact: true }).click();
+  await says(values, 'status', 'Saved.');
   await pair.click();
   await says(page.getByRole('group', { name: 'Signal alerts per instrument', exact: true }), 'status', 'Signal alerts for BTC/USD M5 are on.');
   await toBots(page);
@@ -237,17 +239,17 @@ await scenario('a setting, a watcher toggle and a bot are saved in Go only', 128
   await ticked(botBox(page, 'XAU/USD H1'), false);
   await page.getByRole('link', { name: 'Alerts', exact: true }).click();
   await ticked(pair, true);
+  assert.equal(await bars.inputValue(), '4');
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await tabNamed(page, 'Filter').click();
-  assert.equal(await news.inputValue(), 'auto');
-  await tabNamed(page, 'Models').click();
+  assert.equal(await limit.inputValue(), '600');
   assert.deepEqual([await key.inputValue(), await key.getAttribute('placeholder')], ['', '•••'], 'the stored key is not masked');
   const want = structuredClone(before);
-  Object.assign(want, { GNEWS_MODE: 'auto', watchers: 'WTICO/USD|M5, XAU/USD|H1, BTC/USD|M5' });
+  Object.assign(want, { freshBars: 4, filterMaxCompletionTokens: 600, watchers: 'WTICO/USD|M5, XAU/USD|H1, BTC/USD|M5' });
   want.bot.bots['BTC/USD|M5'].enabled = true;
   assert.equal(want.OPENAI_API_KEY, '•••', 'the api shows the stored key');
+  assert.deepEqual([want.NEWSAPI_AI_MODE, want.GNEWS_MODE, want.sentinelSourceFootnotes], ['shadow', 'auto', '0']);
   assert.deepEqual((await stack.stored()).settings, want, 'a save changed another field or bot');
-});
+}, { ...GO_SETTINGS, NEWSAPI_AI_MODE: 'shadow', GNEWS_MODE: 'auto', sentinelSourceFootnotes: '0' });
 
 await scenario('a refusal below the bot switch scrolls into view', 390, async ({ open }) => {
   const page = await open();
@@ -423,7 +425,7 @@ await scenario('a queued bot save keeps the note of the unconfirmed save before 
 
 await scenario('a failed reload keeps the conflict', 1280, async ({ open }) => {
   const [winner, loser] = [await open('/settings#notifications'), await open('/settings#notifications')];
-  const gate = gateOf(loser), filter = loser.getByRole('group', { name: 'Signal filter and news', exact: true });
+  const gate = gateOf(loser), llm = loser.getByRole('group', { name: 'Chat and model', exact: true });
   await ticked(gate.getByRole('checkbox'), true);
   await gateOf(winner).getByRole('checkbox').click();
   await says(gateOf(winner), 'status', 'Saved.');
@@ -436,21 +438,21 @@ await scenario('a failed reload keeps the conflict', 1280, async ({ open }) => {
   const failure = 'The settings could not be read again.';
   await says(gate, 'alert', failure);
   // the other card shows the failed read too, and its own Reload fails
-  await tabNamed(loser, 'Filter').click();
-  const other = filter.getByRole('button', { name: 'Reload', exact: true });
+  await tabNamed(loser, 'Models').click();
+  const other = llm.getByRole('button', { name: 'Reload', exact: true });
   await other.waitFor();
   await Promise.all([loser.waitForResponse((r) => r.url().endsWith('/api/v1/settings')), other.click()]);
-  await filter.getByRole('button', { name: 'Save', exact: true }).and(loser.locator(':enabled')).waitFor();
+  await llm.getByRole('button', { name: 'Save', exact: true }).and(loser.locator(':enabled')).waitFor();
   down = false;
   await tabNamed(loser, 'Notifications').click();
   await again.click();
   await says(gate, 'status', 'Settings reloaded.');
   assert.ok(await focused(gate));
   await ticked(gate.getByRole('checkbox'), false);
-  await tabNamed(loser, 'Filter').click();
-  assert.equal(await filter.getByRole('alert').innerText(), '', 'the card of the filter keeps a read failure after the Reload of the gate');
+  await tabNamed(loser, 'Models').click();
+  assert.equal(await llm.getByRole('alert').innerText(), '', 'the card of the model keeps a read failure after the Reload of the gate');
 
-  // a new conflict of the gate, its failed Reload, then a successful Reload in the card of the filter
+  // a new conflict of the gate, its failed Reload, then a successful Reload in the card of the model
   await gateOf(winner).getByRole('checkbox').click();
   await ticked(gateOf(winner).getByRole('checkbox'), true);
   await tabNamed(loser, 'Notifications').click();
@@ -460,11 +462,11 @@ await scenario('a failed reload keeps the conflict', 1280, async ({ open }) => {
   await again.click();
   await says(gate, 'alert', failure);
   down = false;
-  await tabNamed(loser, 'Filter').click();
-  await filter.getByRole('button', { name: 'Reload', exact: true }).click();
-  await says(filter, 'status', 'Settings reloaded.');
+  await tabNamed(loser, 'Models').click();
+  await llm.getByRole('button', { name: 'Reload', exact: true }).click();
+  await says(llm, 'status', 'Settings reloaded.');
   await tabNamed(loser, 'Notifications').click();
-  assert.equal(await gate.getByRole('alert').innerText(), '', 'the gate keeps a read failure after the Reload of the card of the filter');
+  assert.equal(await gate.getByRole('alert').innerText(), '', 'the gate keeps a read failure after the Reload of the card of the model');
 }, BOTS_OFF);
 
 await scenario('the alerts box of an instrument page saves in turn with the page Bots', 1280, async ({ stack, open }) => {
@@ -507,7 +509,7 @@ for (const width of [1280, 390]) {
   await scenario('each card reads and saves in Go', width, async ({ stack, open }) => {
     const page = await open('/settings#models');
     const sent = patchesOf(page);
-    const [llm, alerts, filter, prediction] = ['Chat and model', 'Alerts and notifications', 'Signal filter and news', 'Prediction model'].map((n) => cardNamed(page, n));
+    const [llm, alerts, prediction] = ['Chat and model', 'Alerts and notifications', 'Prediction model'].map((n) => cardNamed(page, n));
     const want = (await stack.stored()).settings;
     // one save by keyboard: the note beside the control, the focus, the sent fields and the stored values
     const saves = async (card, control, fields, stored = fields) => {
@@ -530,7 +532,8 @@ for (const width of [1280, 390]) {
     const text = await textOfTabs(page);
     assert.doesNotMatch(text, /engine|settings\.json|sk-e2e|Chart indicators|Keep candle data|read-only/i);
     assert.doesNotMatch(text, /\bGo\b/);
-    for (const [tab, ...cards] of [['Notifications', alerts], ['Filter', filter], ['Models', llm, prediction]]) {
+    assert.doesNotMatch(text, /NewsAPI\.ai mode|GNews mode|source footnotes/i);
+    for (const [tab, ...cards] of [['Notifications', alerts], ['Models', llm, prediction]]) {
       await tabNamed(page, tab).click();
       if (tab === 'Notifications') await gateOf(page).getByText('Alert rules are not muted.', { exact: true }).waitFor();
       for (const card of cards) assert.ok(await card.getByRole('status').count() && await card.getByRole('alert').count(), 'a region is not mounted before the save');
@@ -590,19 +593,6 @@ for (const width of [1280, 390]) {
     assert.equal(await reason.count(), 0, 'the reason stays with both keys');
     await saves(alerts, pushover, { PUSHOVER_ENABLED: '1' });
 
-    const footnotes = filter.getByRole('checkbox', { name: 'Show source footnotes on breaking news' });
-    await tabNamed(page, 'Filter').click();
-    await ticked(footnotes, true); // Go shows them while the key is unset
-    await filter.getByLabel('Fresh flip window').fill('1.5');
-    await pressed(page, saveIn(filter));
-    await says(filter, 'alert', 'Not saved. Fresh flip window: must be an integer from 0 to 2147483647. Correct the value, then save again.');
-    assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '1.5');
-    await filter.getByLabel('Fresh flip window').fill('3');
-    await footnotes.click();
-    await filter.getByLabel('GNews mode').selectOption('shadow');
-    await saves(filter, saveIn(filter), { freshBars: 3, sentinelSourceFootnotes: '0', GNEWS_MODE: 'shadow' });
-    await says(filter, 'status', 'Saved. The next cycle reads these, except the two news modes.');
-
     await tabNamed(page, 'Models').click();
     await prediction.getByLabel('TypeSafe API key').fill('ts-1');
     await saves(prediction, saveIn(prediction, 'Save key'), { TYPESAFE_API_KEY: 'ts-1' }, { TYPESAFE_API_KEY: MASK });
@@ -615,13 +605,130 @@ for (const width of [1280, 390]) {
     assert.deepEqual([await provider.inputValue(), await model.inputValue(), await base.inputValue(), await tokens.inputValue()],
       ['openai-compatible', 'new-model', 'https://models.example/v2', '2048'], 'the reload shows other model settings');
     await ticked(prediction.getByRole('checkbox'), true);
-    await tabNamed(page, 'Filter').click();
-    assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '3');
-    await ticked(footnotes, false);
     await tabNamed(page, 'Notifications').click();
     await ticked(alerts.getByRole('checkbox', { name: /^Pushover/ }), true);
   }, GO_SETTINGS);
 }
+
+const watchersOf = (page) => cardNamed(page, 'Signal alerts per instrument');
+const pairBox = (page, pair) => watchersOf(page).getByRole('checkbox', { name: `${pair} alerts`, exact: true });
+const alertsOf = (page) => cardNamed(page, 'Signal alerts');
+const alertsBox = (page) => alertsOf(page).getByRole('checkbox', { name: 'Signal alerts M5', exact: true });
+const ready = (box) => box.and(box.page().locator(':enabled')).waitFor();
+const fits = async (page) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the page scrolls sideways');
+
+const valuesOf = (page) => cardNamed(page, 'Signal values');
+const valueFields = (page) => ['Fresh flip window', 'Impulse volume multiple', 'Impulse volume window', 'Impulse cooldown'].map((name) => valuesOf(page).getByLabel(name));
+const shownValues = (page) => Promise.all(valueFields(page).map((field) => field.inputValue()));
+const SIGNAL_VALUES = { freshBars: 2, impulseVolMult: 2.5, impulseVolWindow: 30, impulseCooldownBars: 4 };
+const VALUES_SAVED = 'Saved. The next check uses these values.';
+for (const width of [1280, 390]) {
+  await scenario('the page Alerts shows the signal values and saves only the typed ones', width, async ({ stack, open }) => {
+    const page = await open('/alerts');
+    const sent = patchesOf(page), last = () => { const { baseRevision, ...patch } = sent.at(-1); return patch; };
+    const [card, save, [bars, multiple, , cooldown]] = [valuesOf(page), saveIn(valuesOf(page)), valueFields(page)];
+    const before = (await stack.stored()).settings;
+    await card.getByText('These values apply to all pairs. The paper bots use them too. Alert rules and the checks of agent positions use the impulse values.', { exact: true }).waitFor();
+    assert.deepEqual(await shownValues(page), ['2', '2.5', '30', '4']);
+    await ready(pairBox(page, 'BTC/USD M5')); // the table has its rows
+    for (const [w, height] of [[390, 844], [561, 900], [844, 340], [1440, 900], [1728, 1000]]) {
+      await page.setViewportSize({ width: w, height });
+      const [table, at] = [await watchersOf(page).boundingBox(), await card.boundingBox()];
+      const gap = at.y - table.y - table.height;
+      assert.ok(gap > 0 && gap <= 20 && at.x === table.x && at.width === table.width, `at ${w} px the card stands at ${JSON.stringify(at)} and the table at ${JSON.stringify(table)}`);
+      const units = await card.locator('label > span.muted').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top - el.parentElement.getBoundingClientRect().top));
+      assert.ok(units.length === 4 && units.every((top) => top < 8), `at ${w} px a unit stands below its label: ${units}`);
+      await fits(page);
+    }
+    await page.setViewportSize({ width, height: 900 });
+
+    await bars.fill('1.5');
+    await pressed(page, save);
+    await says(card, 'alert', 'Not saved. Fresh flip window: must be an integer from 0 to 2147483647. Correct the value, then save again.');
+    assert.equal(await bars.inputValue(), '1.5');
+    assert.deepEqual((await stack.stored()).settings, before);
+    await bars.fill('3');
+    await cooldown.fill(''); // returns to the default
+    await pressed(page, save);
+    await says(card, 'status', VALUES_SAVED);
+    assert.ok(await focused(save), 'the button lost the focus');
+    assert.deepEqual(last(), { freshBars: 3, impulseCooldownBars: null });
+    const { impulseCooldownBars, ...rest } = before;
+    assert.deepEqual((await stack.stored()).settings, { ...rest, freshBars: 3 });
+    assert.deepEqual(await shownValues(page), ['3', '2.5', '30', '']);
+
+    // text that is typed while a save runs stays, and only that text goes with the next save
+    const held = Promise.withResolvers();
+    await page.route('**/api/v1/settings', async (route) => { if (route.request().method() === 'PATCH') await held.promise; await route.fallback(); });
+    await bars.fill('6');
+    await save.click();
+    await says(card, 'status', 'Saving…');
+    await multiple.fill('3.5');
+    held.resolve();
+    await says(card, 'status', VALUES_SAVED);
+    assert.deepEqual([last(), await shownValues(page)], [{ freshBars: 6 }, ['6', '3.5', '30', '']]);
+    await Promise.all([page.waitForResponse((r) => r.request().method() === 'PATCH'), save.click()]);
+    await says(card, 'status', VALUES_SAVED);
+    assert.deepEqual(last(), { impulseVolMult: 3.5 });
+  }, { ...GO_SETTINGS, ...SIGNAL_VALUES });
+
+  await scenario('a stale save of the signal values conflicts, and a new read keeps the typed text', width, async ({ stack, open }) => {
+    const [winner, loser] = [await open('/alerts'), await open('/alerts')];
+    const [card, [bars, , , cooldown]] = [valuesOf(loser), valueFields(loser)];
+    await bars.fill('9');
+    await valueFields(winner)[0].fill('5');
+    await saveIn(valuesOf(winner)).click();
+    await says(valuesOf(winner), 'status', VALUES_SAVED);
+    const before = await stack.stored();
+    await pressed(loser, saveIn(card));
+    await says(card, 'alert', 'Another tab or client changed the settings.');
+    assert.deepEqual([await stack.stored(), await bars.inputValue()], [before, '9']);
+    const reload = saveIn(card, 'Reload');
+    let down = true;
+    await loser.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'down' } }) : route.fallback()));
+    await reload.click();
+    await says(card, 'alert', 'The settings could not be read again. Try Reload again.');
+    assert.equal(await bars.inputValue(), '9', 'a failed Reload dropped the typed text');
+    down = false;
+    await cooldown.evaluate((el) => { el.dataset.filled = ''; }); // as the copilot marks a field
+    await reload.click();
+    await says(card, 'status', 'Settings reloaded.');
+    assert.ok(await focused(card), 'Reload moves the focus to the card');
+    assert.deepEqual(await shownValues(loser), ['5', '2.5', '30', '4']);
+    assert.equal(await card.locator('[data-filled]').count(), 0, 'a mark of the copilot stays after Reload');
+    await bars.fill('9');
+    await pressed(loser, saveIn(card));
+    await says(card, 'status', VALUES_SAVED);
+    assert.equal((await stack.stored()).settings.freshBars, 9);
+
+    // the next visit shows the held values at once, and its later answer changes only the field without typed text
+    await toBots(loser);
+    await ready(botBox(loser, 'XAU/USD H1'));
+    await stack.call('PATCH', '/settings', { freshBars: 7, impulseCooldownBars: 8, baseRevision: (await stack.stored()).revision });
+    const held = Promise.withResolvers();
+    await loser.route('**/api/v1/settings', async (route) => { await held.promise; await route.fallback(); });
+    await loser.getByRole('link', { name: 'Alerts', exact: true }).click();
+    await card.waitFor();
+    assert.deepEqual(await shownValues(loser), ['9', '2.5', '30', '4']);
+    await cooldown.fill('1');
+    held.resolve();
+    await ready(saveIn(card));
+    assert.deepEqual(await shownValues(loser), ['7', '2.5', '30', '1']);
+  }, { ...GO_SETTINGS, ...SIGNAL_VALUES });
+}
+
+await scenario('with a failed first read of the settings the other alert cards show, and Reload brings the signal values', 390, async ({ open, context }) => {
+  let down = true;
+  await context.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
+  const page = await open('/alerts');
+  await says(watchersOf(page), 'alert', 'The settings could not be read: store down');
+  for (const name of ['Recent', 'Alert rules', 'Follow-through watches']) await page.getByRole('heading', { name, exact: true }).waitFor();
+  assert.equal(await valuesOf(page).count(), 0, 'the card shows without stored values');
+  down = false;
+  await saveIn(watchersOf(page), 'Reload').click();
+  await valuesOf(page).waitFor();
+  assert.deepEqual(await shownValues(page), ['2', '2.5', '30', '4']);
+}, { ...GO_SETTINGS, ...SIGNAL_VALUES });
 
 await scenario('the key of the voice provider is stored and cleared, and it is never shown', 390, async ({ stack, open }) => {
   const page = await open('/settings#models');
@@ -864,7 +971,20 @@ for (const width of [1280, 390]) {
     await saveIn(own).click();
     await says(own, 'status', 'Saved. The next flip uses this setting.');
     assert.deepEqual((await stack.stored()).settings, before);
-    assert.deepEqual(sent.map(({ baseRevision, ...patch }) => patch), [{ filterModel: { provider: 'openai', model: 'own-model' } }, { filterModel: null }]);
+
+    // a change of the model sends no limit, and a change of the limit sends no model
+    const limit = own.getByLabel('Filter completion token limit');
+    for (const [typed, stored] of [['600', { filterMaxCompletionTokens: 600 }], ['', {}]]) {
+      await limit.fill(typed);
+      const answered = page.waitForResponse((r) => r.request().method() === 'PATCH');
+      await pressed(page, saveIn(own));
+      await answered;
+      await says(own, 'status', 'Saved. The next flip uses this setting.');
+      assert.deepEqual((await stack.stored()).settings, { ...before, ...stored });
+      await page.reload();
+      assert.equal(await limit.inputValue(), typed, 'the stored limit is not shown after a reload');
+    }
+    assert.deepEqual(sent.map(({ baseRevision, ...patch }) => patch), [{ filterModel: { provider: 'openai', model: 'own-model' } }, { filterModel: null }, { filterMaxCompletionTokens: 600 }, { filterMaxCompletionTokens: null }]);
   }, GO_SETTINGS);
 }
 
@@ -1032,23 +1152,23 @@ await scenario('a failed first read offers Reload and shows no card', 1280, asyn
 }, GO_SETTINGS);
 
 await scenario('a save with an answer that is not JSON is not confirmed and offers Reload', 1280, async ({ stack, open }) => {
-  const page = await open('/settings#filter');
-  const [filter, llm] = [cardNamed(page, 'Signal filter and news'), cardNamed(page, 'Chat and model')];
-  // presses the switch of the gate, waits for its note and goes back to the filter card
+  const page = await open('/settings#models');
+  const llm = cardNamed(page, 'Chat and model');
+  // presses the switch of the gate, waits for its note and goes back to the card of the model
   const pressGate = async (role, note) => {
     await tabNamed(page, 'Notifications').click();
     await pressed(page, gateOf(page).getByRole('checkbox'));
     await says(gateOf(page), role, note);
-    await tabNamed(page, 'Filter').click();
+    await tabNamed(page, 'Models').click();
   };
   const gateAlert = async () => {
     await tabNamed(page, 'Notifications').click();
     const shown = await gateOf(page).getByRole('alert').innerText();
-    await tabNamed(page, 'Filter').click();
+    await tabNamed(page, 'Models').click();
     return shown;
   };
-  const bars = filter.getByLabel('Fresh flip window');
-  await filter.waitFor();
+  const tokens = llm.getByLabel('Max completion tokens');
+  await llm.waitFor();
   const sent = patchesOf(page);
   // the api stores the change, and a proxy replaces its answer
   let lost = false;
@@ -1058,16 +1178,15 @@ await scenario('a save with an answer that is not JSON is not confirmed and offe
     await stack.call('PATCH', '/settings', route.request().postDataJSON());
     await route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Bad gateway</body></html>' });
   });
-  await bars.fill('9');
-  await pressed(page, saveIn(filter));
+  await tokens.fill('9');
+  await pressed(page, saveIn(llm));
   const text = 'The save was not confirmed. Reload to see the stored settings. If your change is missing, repeat it.';
-  await says(filter, 'alert', text);
-  assert.equal(await filter.getByRole('alert').innerText(), text);
-  const again = saveIn(filter, 'Reload');
+  await says(llm, 'alert', text);
+  assert.equal(await llm.getByRole('alert').innerText(), text);
+  const again = saveIn(llm, 'Reload');
   await page.waitForFunction(() => document.activeElement?.textContent === 'Reload');
   assert.ok(await focused(again), 'the note moves the focus to Reload, as after a conflict');
-  assert.equal(await bars.inputValue(), '9', 'the unconfirmed save changed the draft');
-  await tabNamed(page, 'Models').click();
+  assert.equal(await tokens.inputValue(), '9', 'the unconfirmed save changed the draft');
   assert.equal(await llm.getByLabel('Model').inputValue(), 'old-model', 'the unconfirmed save changed a card');
 
   // the tab still holds the revision from before the save
@@ -1075,59 +1194,60 @@ await scenario('a save with an answer that is not JSON is not confirmed and offe
   assert.equal(sent.length, 2);
   assert.equal(sent[1].baseRevision, sent[0].baseRevision, 'the unconfirmed save changed the held revision');
 
-  await bars.fill('4'); // a draft that Reload replaces with the stored value
+  await tokens.fill('4'); // a draft that Reload replaces with the stored value
   await pressed(page, again);
-  await says(filter, 'status', 'Settings reloaded.');
-  assert.ok(await focused(filter), 'Reload moves the focus to the card');
-  assert.equal(await bars.inputValue(), '9', 'Reload does not show the stored value');
+  await says(llm, 'status', 'Settings reloaded.');
+  assert.ok(await focused(llm), 'Reload moves the focus to the card');
+  assert.equal(await tokens.inputValue(), '9', 'Reload does not show the stored value');
 
-  // the api never gets the next save of the filter card, so its revision stays and a save of another control succeeds
+  // the api never gets the next save of the card of the model, so its revision stays and a save of another control succeeds
   let down = true;
   let confirmed = false;
   await page.route('**/api/v1/settings', (route) => {
     if (route.request().method() === 'PATCH') return confirmed ? route.fallback() : route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Bad gateway</body></html>' });
     return down ? route.fulfill({ status: 500, json: { error: 'down' } }) : route.fallback();
   });
-  await bars.fill('4');
-  await pressed(page, saveIn(filter));
-  await says(filter, 'alert', text);
+  await tokens.fill('4');
+  await pressed(page, saveIn(llm));
+  await says(llm, 'alert', text);
   confirmed = true;
   await pressGate('status', 'Saved.');
-  assert.equal(await filter.getByRole('alert').innerText(), text, 'a save of another control ended the note');
+  assert.equal(await llm.getByRole('alert').innerText(), text, 'a save of another control ended the note');
   assert.equal(await again.count(), 1, 'a save of another control removed Reload');
-  assert.equal(await bars.inputValue(), '4', 'a save of another control changed the draft');
+  assert.equal(await tokens.inputValue(), '4', 'a save of another control changed the draft');
 
   // the api does not get this save either, and one Reload must end both notes
   confirmed = false;
   const before = await stack.stored();
   await pressGate('alert', text);
   await pressed(page, again);
-  await says(filter, 'alert', 'The settings could not be read again.');
+  await says(llm, 'alert', 'The settings could not be read again.');
   assert.equal(await gateAlert(), text, 'a failed Reload changed the note of the other card');
   down = false;
   await pressed(page, again);
-  await says(filter, 'status', 'Settings reloaded.');
+  await says(llm, 'status', 'Settings reloaded.');
   assert.equal(await gateAlert(), '', 'the note of the other card stays after Reload');
-  assert.equal(await bars.inputValue(), '9', 'Reload does not show the stored value');
+  assert.equal(await tokens.inputValue(), '9', 'Reload does not show the stored value');
   assert.deepEqual(await stack.stored(), before, 'an unconfirmed save stored something');
 }, GO_SETTINGS);
 
 for (const width of [1280, 390]) {
   await scenario('a stale save of each card conflicts', width, async ({ stack, open }) => {
-    const [winner, loser] = [await open('/settings#filter'), await open('/settings#filter')];
-    const fresh = (page) => cardNamed(page, 'Signal filter and news').getByLabel('Fresh flip window');
-    const [llm, alerts, filter, prediction] = ['Chat and model', 'Alerts and notifications', 'Signal filter and news', 'Prediction model'].map((n) => cardNamed(loser, n));
-    await filter.waitFor();
-    await fresh(winner).fill('5');
-    await saveIn(cardNamed(winner, 'Signal filter and news')).click();
-    await says(cardNamed(winner, 'Signal filter and news'), 'status', 'Saved.');
+    const [winner, loser] = [await open('/settings#models'), await open('/settings#models')];
+    const OWN = 'Model of the alert filter', LIMIT = 'Filter completion token limit';
+    const [llm, alerts, own, prediction] = ['Chat and model', 'Alerts and notifications', OWN, 'Prediction model'].map((n) => cardNamed(loser, n));
+    await own.waitFor();
+    await cardNamed(winner, OWN).getByLabel(LIMIT).fill('5');
+    await saveIn(cardNamed(winner, OWN)).click();
+    await says(cardNamed(winner, OWN), 'status', 'Saved.');
     const before = await stack.stored();
 
     const sent = patchesOf(loser);
-    const drafted = [['Models', llm, 'Max completion tokens', '99'], ['Notifications', alerts, 'Pushover user key', 'draft-user'], ['Models', prediction, 'TypeSafe API key', 'draft-key'], ['Filter', filter, 'Fresh flip window', '9']];
+    // the last card is the first one of its tab, so the messages that go with Reload stand below it
+    const drafted = [['Models', own, LIMIT, '9'], ['Notifications', alerts, 'Pushover user key', 'draft-user'], ['Models', prediction, 'TypeSafe API key', 'draft-key'], ['Models', llm, 'Max completion tokens', '99']];
     for (const [tab, card, field, value] of drafted) { await tabNamed(loser, tab).click(); await card.getByLabel(field).fill(value); }
     const conflict = 'Another tab or client changed the settings.';
-    for (const [tab, card, button] of [['Models', llm, 'Save'], ['Notifications', alerts, 'Save Pushover keys'], ['Models', prediction, 'Save key'], ['Filter', filter, 'Save'], ['Filter', filter, 'Save']]) {
+    for (const [tab, card, button] of [['Models', own, 'Save'], ['Notifications', alerts, 'Save Pushover keys'], ['Models', prediction, 'Save key'], ['Models', llm, 'Save'], ['Models', llm, 'Save']]) {
       await tabNamed(loser, tab).click();
       await pressed(loser, saveIn(card, button));
       await says(card, 'alert', conflict);
@@ -1139,12 +1259,12 @@ for (const width of [1280, 390]) {
     assert.deepEqual(new Set(sent.map((p) => p.baseRevision)), new Set([before.revision - 1]), 'the tab took a fresh revision without a reload');
     assert.deepEqual(await stack.stored(), before, 'a stale save stored something');
 
-    const drafts = async () => { // ends in the tab Filter
+    const drafts = async () => { // ends in the tab Models
       const values = [];
       for (const [tab, card, field] of drafted) { await tabNamed(loser, tab).click(); values.push(await card.getByLabel(field).inputValue()); }
       return values;
     };
-    assert.deepEqual(await drafts(), ['99', 'draft-user', 'draft-key', '9'], 'a conflict changed a draft');
+    assert.deepEqual(await drafts(), ['9', 'draft-user', 'draft-key', '99'], 'a conflict changed a draft');
     let down = true;
     let release;
     const held = new Promise((done) => { release = done; });
@@ -1153,61 +1273,62 @@ for (const width of [1280, 390]) {
       await held;
       await route.fallback();
     });
-    await pressed(loser, saveIn(filter, 'Reload'));
-    await says(filter, 'alert', 'The settings could not be read again. Try Reload again.');
-    assert.deepEqual(await drafts(), ['99', 'draft-user', 'draft-key', '9'], 'a failed reload changed a draft');
+    await pressed(loser, saveIn(llm, 'Reload'));
+    await says(llm, 'alert', 'The settings could not be read again. Try Reload again.');
+    assert.deepEqual(await drafts(), ['9', 'draft-user', 'draft-key', '99'], 'a failed reload changed a draft');
 
     down = false;
-    const again = saveIn(filter, 'Reload');
+    const again = saveIn(llm, 'Reload');
     await again.focus();
     const scroll = await loser.evaluate(() => scrollY);
-    const { y } = await filter.boundingBox();
+    const { y } = await llm.boundingBox();
     await loser.keyboard.press('Enter');
     // a Reload only reads, so no button says that a save runs
-    await saveIn(filter).and(loser.locator(':disabled')).waitFor();
-    assert.ok(await loser.getByText('Chat and model', { exact: true }).locator('xpath=ancestor::section').getByText('Save', { exact: true }).isDisabled(), 'the hidden card can save during the Reload');
+    await saveIn(llm).and(loser.locator(':disabled')).waitFor();
+    assert.ok(await loser.getByText('Save Pushover keys', { exact: true }).isDisabled(), 'the hidden card can save during the Reload');
     release();
-    await says(filter, 'status', 'Settings reloaded.');
-    assert.ok(await focused(filter), 'Reload moves the focus to the card with the conflict');
+    await says(llm, 'status', 'Settings reloaded.');
+    assert.ok(await focused(llm), 'Reload moves the focus to the card with the conflict');
     const [now, end] = await loser.evaluate(() => [scrollY, document.documentElement.scrollHeight - innerHeight]);
     // when the messages above the card go, the browser can move the scroll position to keep the card in place
-    if (now !== Math.min(scroll, end)) assert.ok(Math.abs((await filter.boundingBox()).y - y) <= 2, `Reload moved the card from ${y} to ${(await filter.boundingBox()).y}`);
-    assert.deepEqual(await drafts(), ['', '', '', '5'], 'Reload shows other values than the store');
-    for (const [tab, card] of [['Models', llm], ['Models', prediction], ['Notifications', alerts]]) {
+    if (now !== Math.min(scroll, end)) assert.ok(Math.abs((await llm.boundingBox()).y - y) <= 2, `Reload moved the card from ${y} to ${(await llm.boundingBox()).y}`);
+    assert.deepEqual(await drafts(), ['5', '', '', ''], 'Reload shows other values than the store');
+    for (const [tab, card] of [['Models', own], ['Models', prediction], ['Notifications', alerts]]) {
       await tabNamed(loser, tab).click();
       await card.waitFor();
       assert.equal(await card.getByText(conflict).count(), 0, 'the conflict of another card stays after Reload');
     }
 
-    await tabNamed(loser, 'Filter').click();
-    await fresh(loser).fill('9');
-    await pressed(loser, saveIn(filter));
-    await says(filter, 'status', 'Saved.');
-    assert.equal((await stack.stored()).settings.freshBars, 9);
+    await tabNamed(loser, 'Models').click();
+    await own.getByLabel(LIMIT).fill('9');
+    await pressed(loser, saveIn(own));
+    await says(own, 'status', 'Saved.');
+    assert.equal((await stack.stored()).settings.filterMaxCompletionTokens, 9);
   }, GO_SETTINGS);
 }
 
 await scenario('the saves of one tab do not conflict', 1280, async ({ stack, open }) => {
   const page = await open('/settings#models');
-  const [llm, filter] = [cardNamed(page, 'Chat and model'), cardNamed(page, 'Signal filter and news')];
+  const [llm, own] = [cardNamed(page, 'Chat and model'), cardNamed(page, 'Model of the alert filter')];
+  const limit = own.getByLabel('Filter completion token limit');
   await llm.getByLabel('Max completion tokens').fill('77');
   await llm.getByLabel('API key').fill('sk-first');
   let release;
   const held = new Promise((done) => { release = done; });
   await page.route('**/api/v1/settings', async (route) => { if (route.request().method() === 'PATCH') await held; await route.fallback(); });
-  // all of these wait in one queue; the second save of the filter card returns to the first value
+  // all of these wait in one queue; the second save of the alert filter returns to the first value
   const [first] = await Promise.all([page.waitForRequest((r) => r.method() === 'PATCH'), saveIn(llm).click()]);
   assert.equal(first.postDataJSON().OPENAI_API_KEY, 'sk-first');
   await llm.getByLabel('API key').fill('sk-second');
   await tabNamed(page, 'Notifications').click();
   await gateOf(page).getByRole('checkbox').click();
-  await tabNamed(page, 'Filter').click();
-  await filter.getByLabel('GNews mode').selectOption('auto');
-  await saveIn(filter).click();
-  await filter.getByLabel('GNews mode').selectOption('off');
-  await saveIn(filter).click();
+  await tabNamed(page, 'Models').click();
+  for (const value of ['64', '']) {
+    await limit.fill(value);
+    await saveIn(own).click();
+  }
   release();
-  for (const [tab, region] of [['Notifications', gateOf(page)], ['Filter', filter], ['Models', llm]]) {
+  for (const [tab, region] of [['Notifications', gateOf(page)], ['Models', own], ['Models', llm]]) {
     await tabNamed(page, tab).click();
     await says(region, 'status', 'Saved.');
   }
@@ -1218,13 +1339,13 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   await botBox(page, 'BTC/USD M5').click();
   await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick "Signal alerts" in the row of each of these bots, then repeat your change\.$/);
   const { settings } = await stack.stored();
-  assert.deepEqual([settings.maxCompletionTokens, settings.noTradeGateEnabled, settings.GNEWS_MODE], [77, false, 'off']);
+  assert.deepEqual([settings.maxCompletionTokens, settings.noTradeGateEnabled, settings.filterMaxCompletionTokens], [77, false, undefined]);
   assert.deepEqual(Object.values(settings.bot.bots).map((b) => b.enabled).sort(), [false, true, true]);
 
   // a later visit in the same tab: the tab still holds the settings from before the change of another client
   await page.getByRole('link', { name: 'Strategies', exact: true }).click();
   await page.waitForURL('**/strategies');
-  await stack.call('PATCH', '/settings', { freshBars: 7, baseRevision: (await stack.stored()).revision });
+  await stack.call('PATCH', '/settings', { filterMaxCompletionTokens: 7, baseRevision: (await stack.stored()).revision });
   let answer;
   const read = new Promise((done) => { answer = done; });
   await page.route('**/api/v1/settings', async (route) => { await read; await route.fallback(); });
@@ -1234,26 +1355,17 @@ await scenario('the saves of one tab do not conflict', 1280, async ({ stack, ope
   ]);
   await page.locator('main').getByText('Loading…', { exact: true }).waitFor(); // no card starts before the new read answers
   answer();
-  await tabNamed(page, 'Filter').click();
-  assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '7', 'the card starts with the settings of the earlier visit');
+  assert.equal(await limit.inputValue(), '7', 'the card starts with the settings of the earlier visit');
 
   // a visit whose read fails keeps the held values and shows the error in the card
   await page.getByRole('link', { name: 'Runs', exact: true }).click();
   await page.waitForURL('**/runs');
   await page.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await tabNamed(page, 'Filter').click();
-  await says(filter, 'alert', 'The settings could not be read: store down');
-  await saveIn(filter, 'Reload').waitFor();
-  assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '7', 'a failed read changed the held value');
+  await says(own, 'alert', 'The settings could not be read: store down');
+  await saveIn(own, 'Reload').waitFor();
+  assert.equal(await limit.inputValue(), '7', 'a failed read changed the held value');
 }, GO_SETTINGS);
-
-const watchersOf = (page) => cardNamed(page, 'Signal alerts per instrument');
-const pairBox = (page, pair) => watchersOf(page).getByRole('checkbox', { name: `${pair} alerts`, exact: true });
-const alertsOf = (page) => cardNamed(page, 'Signal alerts');
-const alertsBox = (page) => alertsOf(page).getByRole('checkbox', { name: 'Signal alerts M5', exact: true });
-const ready = (box) => box.and(box.page().locator(':enabled')).waitFor();
-const fits = async (page) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the page scrolls sideways');
 
 for (const width of [1280, 390]) {
   await scenario('both watcher toggles save in Go', width, async ({ stack, open }) => {
@@ -2223,7 +2335,7 @@ const belowMenu = async (locator) => {
 for (const width of [1280, 390]) {
   await scenario('each address opens its tab, in a new page and in an open one', width, async ({ open }) => {
     const page = await open('/settings');
-    const addresses = [['', 'Models'], ...Object.keys(AREAS).map((name) => [`#${name.toLowerCase()}`, name]), ['#alerts', 'Notifications'], ['#nothing', 'Models']];
+    const addresses = [['', 'Models'], ...Object.keys(AREAS).map((name) => [`#${name.toLowerCase()}`, name]), ['#alerts', 'Notifications'], ['#filter', 'Models'], ['#nothing', 'Models']];
     const settled = async (at, hash, name) => {
       await showsArea(at, name);
       if (hash !== '#notifications' && hash !== '#alerts') return assert.equal(await at.evaluate(() => scrollY), 0, `${hash} does not open the top of the page`);
@@ -2231,6 +2343,7 @@ for (const width of [1280, 390]) {
       assert.ok(top >= 0 && bottom <= height, `${hash} does not show the title of its card`);
     };
     await showsArea(page, 'Models');
+    assert.deepEqual(await page.getByRole('tab').allTextContents(), ['Models', 'Providers', 'Notifications', 'Theme']);
     await page.setViewportSize({ width, height: 300 });
     for (const [hash, name] of addresses) {
       const direct = await open('/alerts');
@@ -2281,25 +2394,18 @@ for (const width of [1280, 390]) {
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await showsArea(page, 'Models');
     const steps = await page.evaluate(() => history.length);
-    const [key, filter] = [page.getByLabel('Pushover user key'), cardNamed(page, 'Signal filter and news')];
+    const [key, own] = [page.getByLabel('Pushover user key'), cardNamed(page, 'Model of the alert filter')];
     await tabNamed(page, 'Notifications').click();
     await key.fill('draft');
     await tabNamed(page, 'Models').click();
     await showsArea(page, 'Models');
     await page.getByLabel('Max completion tokens').fill('99');
-    await tabNamed(page, 'Filter').click();
-    assert.equal(await hashOf(page), '#filter');
-    for (const w of [width, 561]) { // at 561 px a label has the least space
-      await page.setViewportSize({ width: w, height: 900 });
-      const units = await filter.locator('label > span.muted').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top - el.parentElement.getBoundingClientRect().top));
-      assert.ok(units.length === 4 && units.every((top) => top < 8), `at ${w} px a unit stands below its label: ${units}`);
-    }
-    await page.setViewportSize({ width, height: 900 });
-    await filter.getByLabel('Fresh flip window').fill('4');
+    assert.equal(await hashOf(page), '#models');
+    await own.getByLabel('Filter completion token limit').fill('4');
     const held = Promise.withResolvers();
     await page.route('**/api/v1/settings', async (route) => { if (route.request().method() === 'PATCH') await held.promise; await route.fallback(); });
-    await saveIn(filter).click();
-    await says(filter, 'status', 'Saving…');
+    await saveIn(own).click();
+    await says(own, 'status', 'Saving…');
     await tabNamed(page, 'Notifications').click();
     await showsArea(page, 'Notifications');
     assert.equal(await key.inputValue(), 'draft', 'the change of the tab dropped a draft');
@@ -2308,13 +2414,13 @@ for (const width of [1280, 390]) {
     await answered;
     await tabNamed(page, 'Models').click();
     assert.equal(await page.getByLabel('Max completion tokens').inputValue(), '99', 'the change of the tab dropped a draft');
-    await tabNamed(page, 'Filter').click();
-    await says(filter, 'status', 'Saved. The next cycle');
-    assert.equal((await stack.stored()).settings.freshBars, 4);
+    await says(own, 'status', 'Saved. The next flip');
+    assert.equal((await stack.stored()).settings.filterMaxCompletionTokens, 4);
 
+    await tabNamed(page, 'Theme').click();
     assert.equal(await page.evaluate(() => history.length), steps, 'a tab added a step to the history');
     await page.reload();
-    await showsArea(page, 'Filter');
+    await showsArea(page, 'Theme');
     await page.goBack();
     await page.waitForURL(`${BASE}/alerts`);
   }, PAUSE_SETTINGS);
@@ -4218,12 +4324,12 @@ await scenario('after a removal that changes a setting, another card saves its d
   await prepareAlpaca(context, CONNECTED);
   const fake = await prepareSources(context, WORKS);
   fake.instruments = [stockOf('AAPL'), stockOf('F')];
-  const page = await open('/settings#filter');
+  const page = await open('/settings#models');
   const sent = patchesOf(page);
-  const filter = cardNamed(page, 'Signal filter and news');
+  const own = cardNamed(page, 'Model of the alert filter');
   const lost = (route) => route.abort();
-  for (const [ticker, mutedPairs, freshBars, answer] of [['AAPL', 'XAU/USD|H1', 4, (route) => route.fulfill({ json: { ok: true, instruments: fake.instruments } })], ['F', 'WTICO/USD|M5', 5, lost]]) {
-    await filter.getByLabel('Fresh flip window').fill(String(freshBars));
+  for (const [ticker, mutedPairs, filterMaxCompletionTokens, answer] of [['AAPL', 'XAU/USD|H1', 4, (route) => route.fulfill({ json: { ok: true, instruments: fake.instruments } })], ['F', 'WTICO/USD|M5', 5, lost]]) {
+    await own.getByLabel('Filter completion token limit').fill(String(filterMaxCompletionTokens));
     let revision;
     fake.answers = [async (route) => { // the change of the settings, as the api stores it with the removal
       ({ revision } = await stack.call('PATCH', '/settings', { mutedPairs, baseRevision: (await stack.stored()).revision }));
@@ -4234,13 +4340,13 @@ await scenario('after a removal that changes a setting, another card saves its d
     await removeOf(page, ticker).click();
     await pressIn(leaveDialog(page), 'Remove');
     await says(pricesOf(page), 'status', `${ticker} is removed.`);
-    await tabNamed(page, 'Filter').click();
+    await tabNamed(page, 'Models').click();
     const saved = page.waitForResponse((r) => r.request().method() === 'PATCH');
-    await saveIn(filter).click();
+    await saveIn(own).click();
     assert.equal((await saved).status(), 200, `the save after the removal of ${ticker}`);
-    assert.deepEqual(sent.at(-1), { freshBars, baseRevision: revision }, 'the save lost the draft or the new revision');
+    assert.deepEqual(sent.at(-1), { filterMaxCompletionTokens, baseRevision: revision }, 'the save lost the draft or the new revision');
     const { settings } = await stack.stored();
-    assert.deepEqual([settings.freshBars, settings.mutedPairs], [freshBars, mutedPairs]);
+    assert.deepEqual([settings.filterMaxCompletionTokens, settings.mutedPairs], [filterMaxCompletionTokens, mutedPairs]);
   }
 }, BOTS_OFF);
 

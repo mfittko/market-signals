@@ -109,7 +109,7 @@ func TestModelStepsSwitchAndFill(t *testing.T) {
 // Each script holds the arguments of the fill_form calls of one answer, one call for each model step.
 func TestModelStepsFillForm(t *testing.T) {
 	const good, sent = `{"form":"Strategy text","fields":[{"field":"Strategy prompt","value":"Buy."}]}`, `Strategy text [{"field":"Strategy prompt","value":"Buy."}]`
-	const settingsForm, forms = `{"form":"Signal filter and news","fields":[`, "form: unknown, expected one of: filters, Strategy text, Signal filter and news"
+	const valuesForm, forms = `{"form":"Signal values","fields":[`, "form: unknown, expected one of: filters, Strategy text, Signal values"
 	const numbers = "field: unknown, expected one of: Fresh flip window, Impulse volume multiple"
 	long := strings.Repeat("x", MaxStrategyText)
 	text := func(value string) string {
@@ -128,22 +128,24 @@ func TestModelStepsFillForm(t *testing.T) {
 		"text above the limit":     {"strategies Trend", text(`"` + long + `x"`), "", "Strategy prompt: expected a text of 1 to 32768 bytes"},
 		"blank text":               {"strategies Trend", text(`" "`), "", "Strategy prompt: expected a text"},
 		"list as text":             {"strategies Trend", text(`["Buy."]`), "", "Strategy prompt: expected a text"},
-		"numbers and a tick box":   {"settings", settingsForm + `{"field":"Fresh flip window","value":3},{"field":"Impulse volume multiple","value":" 2.50 "},{"field":"Impulse cooldown","value":""},{"field":"Show source footnotes on breaking news","value":false}]}`, `Signal filter and news [{"field":"Fresh flip window","value":"3"},{"field":"Impulse volume multiple","value":"2.5"},{"field":"Impulse cooldown","value":""},{"field":"Show source footnotes on breaking news","value":"off"}]`, ""},
-		"number that is refused":   {"settings", settingsForm + `{"field":"Impulse volume multiple","value":"0.5"}]}`, "", "Impulse volume multiple: impulseVolMult: must be a number >= 1"},
-		"part of a bar":            {"settings", settingsForm + `{"field":"Fresh flip window","value":1.5}]}`, "", "Fresh flip window: freshBars: must be an integer from 0"},
-		"word as number":           {"settings", settingsForm + `{"field":"Fresh flip window","value":"three"}]}`, "", "Fresh flip window: expected a number"},
-		"exponent":                 {"settings", settingsForm + `{"field":"Fresh flip window","value":"1e2"}]}`, "", "Fresh flip window: expected a number"},
-		"list as number":           {"settings", settingsForm + `{"field":"Fresh flip window","value":[]}]}`, "", "Fresh flip window: expected a number"},
-		"one wrong field of two":   {"settings", settingsForm + `{"field":"Fresh flip window","value":3},{"field":"Impulse cooldown","value":-1}]}`, "", "Impulse cooldown: expected a number"},
-		"field twice":              {"settings", settingsForm + `{"field":"Fresh flip window","value":3},{"field":"Fresh flip window","value":4}]}`, "", "fields: expected each field once"},
-		"part more in a field":     {"settings", settingsForm + `{"field":"Fresh flip window","value":3,"save":true}]}`, "", "fields: expected each field once"},
-		"wrong value key":          {"settings", settingsForm + `{"field":"Fresh flip window","val":5}]}`, "", "fields: expected each field once"},
-		"null as value":            {"settings", settingsForm + `{"field":"Fresh flip window","value":null}]}`, "", "fields: expected each field once"},
-		"paid field":               {"settings", settingsForm + `{"field":"filterMaxCompletionTokens","value":9}]}`, "", numbers},
-		"key field":                {"settings", settingsForm + `{"field":"Pushover user key","value":"x"}]}`, "", numbers},
+		"numbers":                  {"alerts", valuesForm + `{"field":"Fresh flip window","value":3},{"field":"Impulse volume multiple","value":" 2.50 "},{"field":"Impulse cooldown","value":""}]}`, `Signal values [{"field":"Fresh flip window","value":"3"},{"field":"Impulse volume multiple","value":"2.5"},{"field":"Impulse cooldown","value":""}]`, ""},
+		"numbers on another page":  {"settings", valuesForm + `{"field":"Fresh flip window","value":3}]}`, "", "form: Signal values is on the page alerts. Open it first with open_page"},
+		"tick box":                 {"alerts", `{"form":"filters","fields":[{"field":"hide filtered-out signals","value":false}]}`, `hide filtered-out signals: off [{"field":"hide filtered-out signals","value":"off"}]`, ""},
+		"number that is refused":   {"alerts", valuesForm + `{"field":"Impulse volume multiple","value":"0.5"}]}`, "", "Impulse volume multiple: impulseVolMult: must be a number >= 1"},
+		"part of a bar":            {"alerts", valuesForm + `{"field":"Fresh flip window","value":1.5}]}`, "", "Fresh flip window: freshBars: must be an integer from 0"},
+		"word as number":           {"alerts", valuesForm + `{"field":"Fresh flip window","value":"three"}]}`, "", "Fresh flip window: expected a number"},
+		"exponent":                 {"alerts", valuesForm + `{"field":"Fresh flip window","value":"1e2"}]}`, "", "Fresh flip window: expected a number"},
+		"list as number":           {"alerts", valuesForm + `{"field":"Fresh flip window","value":[]}]}`, "", "Fresh flip window: expected a number"},
+		"one wrong field of two":   {"alerts", valuesForm + `{"field":"Fresh flip window","value":3},{"field":"Impulse cooldown","value":-1}]}`, "", "Impulse cooldown: expected a number"},
+		"field twice":              {"alerts", valuesForm + `{"field":"Fresh flip window","value":3},{"field":"Fresh flip window","value":4}]}`, "", "fields: expected each field once"},
+		"part more in a field":     {"alerts", valuesForm + `{"field":"Fresh flip window","value":3,"save":true}]}`, "", "fields: expected each field once"},
+		"wrong value key":          {"alerts", valuesForm + `{"field":"Fresh flip window","val":5}]}`, "", "fields: expected each field once"},
+		"null as value":            {"alerts", valuesForm + `{"field":"Fresh flip window","value":null}]}`, "", "fields: expected each field once"},
+		"paid field":               {"alerts", valuesForm + `{"field":"filterMaxCompletionTokens","value":9}]}`, "", numbers},
+		"key field":                {"alerts", valuesForm + `{"field":"Pushover user key","value":"x"}]}`, "", numbers},
 		"filters":                  {"alerts", `{"form":"filters","fields":[{"field":"Kind","value":"Alert rules"},{"field":"hide filtered-out signals","value":"off"}]}`, `Kind: Alert rules, hide filtered-out signals: off [{"field":"Kind","value":"Alert rules"},{"field":"hide filtered-out signals","value":"off"}]`, ""},
 		"unknown value":            {"alerts", `{"form":"filters","fields":[{"field":"Kind","value":"rule"}]}`, "", "Kind: unknown value, expected one of: All, Signals, Agent proposals"},
-		"address as value":         {"settings", `{"form":"filters","fields":[{"field":"Tab","value":"https://example.com/"}]}`, "", "Tab: unknown value, expected one of: Models, Providers, Filter, Notifications, Theme"},
+		"address as value":         {"settings", `{"form":"filters","fields":[{"field":"Tab","value":"https://example.com/"}]}`, "", "Tab: unknown value, expected one of: Models, Providers, Notifications, Theme"},
 		"filter of another page":   {"alerts", `{"form":"filters","fields":[{"field":"Filter strategies","value":"All"}]}`, "", "field: Filter strategies is on the page strategies. Open it first with open_page"},
 		"unknown filter":           {"alerts", `{"form":"filters","fields":[{"field":"Side","value":"buy"}]}`, "", "field: unknown, expected one of: Kind, hide filtered-out signals"},
 		"page without filters":     {"portfolio", `{"form":"filters","fields":[{"field":"Side","value":"buy"}]}`, "", "form: this page has no filters. The system text lists the pages with filters."},

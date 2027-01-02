@@ -677,7 +677,7 @@ Object.assign(PAGE_CHECKS, {
     await rulesCard(page).getByText('a bar that opened more than three bars before the check is never evaluated').waitFor({ timeout: SETTLE_CAP_MS });
     await seeFeed(page);
     const order = await page.locator('main section.card').evaluateAll((cards) => cards.map((card) => card.querySelector('h2')?.textContent.replace(/ \(.*/, '')));
-    expect(order.join() === 'Recent,Alert rules,Follow-through watches,Signal alerts per instrument', `the cards are in the order ${order}`);
+    expect(order.join() === 'Recent,Alert rules,Follow-through watches,Signal alerts per instrument,Signal values', `the cards are in the order ${order}`);
     await page.getByRole('button', { name: 'Edit rule 1', exact: true }).click();
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width <= VIEWPORTS.phone.width, `the page is ${width} px wide at phone width`);
