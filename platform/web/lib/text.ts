@@ -38,7 +38,9 @@ export const price = (value: number, decimals: number) => number(value, decimals
 type StoredLanguage = 'es' | 'de' | 'fr';
 type StoredDirective = { spec: string; verb: 's' | 'd' | 'f'; precision: number };
 type StoredPart = string | StoredDirective;
-interface StoredFormat { fixed: number; literals: string[]; tests: (RegExp | null)[]; translations: (StoredPart[] | null)[] }
+interface StoredFormat { key: string; fixed: number; literals: string[]; tests: (RegExp | null)[]; translations: (StoredPart[] | null)[] }
+// The card note whose capture is a "; " joined list of reasons, so each reason is translated on its own.
+const CARD_NOTE_LIST = 'The bot will be on, but it opens nothing: %s.';
 const SUPPORTED = /^%(?:s|d|[+]?\.(\d+)f)/;
 const fixedText = (parts: StoredPart[]) => parts.filter((p): p is string => typeof p === 'string').join('');
 const directivesOf = (parts: StoredPart[]) => parts.filter((p): p is StoredDirective => typeof p !== 'string');
@@ -73,7 +75,7 @@ function compileCatalogue(): StoredFormat[] {
     for (const p of parts) if (typeof p === 'string') literals[literals.length - 1] += p; else literals.push('');
     const tests = dirs.map((d) => d.verb === 's' ? null : d.verb === 'd' || !d.precision ? /^[+-]?\d+$/ : new RegExp(`^[+-]?\\d+\\.\\d{${d.precision}}$`));
     const translations = Array.isArray(values) && values.length === 3 ? values.map((v) => readTranslation(v, specs)) : [null, null, null];
-    out.push({ fixed: fixed.length, literals, tests, translations });
+    out.push({ key, fixed: fixed.length, literals, tests, translations });
   }
   return out;
 }
@@ -105,19 +107,25 @@ function localize(raw: string, lang: StoredLanguage): string {
   }
   return sign + grouped + (frac === undefined ? '' : ',' + frac);
 }
-function translateStored(text: string, lang: StoredLanguage, columnAt: number): string {
+function translateOnce(text: string, lang: StoredLanguage, columnAt: number, depth: number): string {
   let best: StoredFormat | null = null, captures: string[] | null = null;
   for (const entry of CATALOGUE) {
     const found = matchFormat(entry, text);
     if (found && (!best || entry.fixed > best.fixed)) { best = entry; captures = found; }
   }
-  const translation = best?.translations[columnAt];
-  if (!translation || !captures) return text;
+  if (!best || !captures) return text;
+  const entry = best, values = captures, translation = entry.translations[columnAt];
+  if (!translation) return text;
+  const captured = (value: string) => depth < 1 ? value
+    : entry.key === CARD_NOTE_LIST
+      ? value.split('; ').map((part) => translateOnce(part, lang, columnAt, 0)).join('; ')
+      : translateOnce(value, lang, columnAt, 0);
   let i = 0, out = '';
   for (const part of translation) {
     if (typeof part === 'string') out += part;
-    else out += part.verb === 's' ? captures[i++] : localize(captures[i++], lang);
+    else if (part.verb === 's') out += captured(values[i++]);
+    else out += localize(values[i++], lang);
   }
-  return i === captures.length ? out : text;
+  return i === values.length ? out : text;
 }
-export const stored = (text: string): string => column < 0 || text.length > 2000 ? text : translateStored(text, LANGUAGES[column] as StoredLanguage, column);
+export const stored = (text: string): string => column < 0 || text.length > 2000 ? text : translateOnce(text, LANGUAGES[column] as StoredLanguage, column, 1);
