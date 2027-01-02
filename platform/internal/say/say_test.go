@@ -2,33 +2,17 @@ package say
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	gotoken "go/token"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
-
-// pushFormats lists every format the push producers pass to Format in this slice. A new producer or a changed English
-// format needs its entry in the catalogue and in this list.
-var pushFormats = []string{
-	"UP", "DOWN", "BUY", "SELL", "buy", "sell", "flip", "impulse", "high", "low", "bull", "bear",
-	"keep", "watch", "retire", "too early", "open chart", "open console", "[low-confidence]",
-	"first close above the 5-day average", "close of the 10th bar", "catastrophe stop",
-	"%s %s volume impulse %s @ %s — 2 bars >=%sx avg volume (last %sx), %s",
-	"%s regime", "ADX %.1f", "VWAP %+.2f ATR", "RSI %.1f",
-	"%.2f ATR below day high", "%.2f ATR above day low", "invalidation %s",
-	"%s %s %s @ %s — flip %s, win rate %s%%%s%s",
-	"%s %s @ %s: %s", "%s confirmed", "20-bar %s on %.1fx volume", "%s intact",
-	"pullback held the supertrend line %s", "%s again", "%s reversal",
-	"%s %s %s of %s UTC invalidated, %.2f ATR beyond %s", "%s exhausted", "two quiet inside bars, RSI %.1f",
-	"%s %s alert rule %d fired at close %s",
-	"bot halted — equity %.2f, all positions closed", "bot halted — drawdown %.1f%% (equity %.2f)",
-	"%s %s paused: closed trades lost %.2f, limit %.2f. Open positions keep their stop and target.",
-	"The Alpaca test account differs from our record. No new order leaves. Look at both sides, disconnect, and connect a new test account.",
-	"%s swing setup: LONG\nEntry: open of the next daily bar, %s\nExit: first close above the 5-day average, else the close of the 10th bar\nCatastrophe stop: %.1f points below the entry",
-	"%s swing closed: %s\nTrading days held: %d\nResult: %+.2f%% before costs, %+.2f%% after costs",
-	"Weekly strategy review: %d keep, %d watch, %d retire, %d too early",
-	"\n%s v%d: %s, now %s",
-}
 
 func checkCatalogue(cat map[string][]string, required []string) []string {
 	var faults []string
@@ -159,8 +143,154 @@ func TestCatalogueWrongExamples(t *testing.T) {
 	}
 }
 
-func TestCatalogueMatchesPushFormats(t *testing.T) {
-	if faults := checkCatalogue(catalogue, pushFormats); len(faults) > 0 {
+func sayFormatAlias(f *ast.File) string {
+	for _, imp := range f.Imports {
+		path, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || path != "github.com/mfittko/market-signals/platform/internal/say" {
+			continue
+		}
+		if imp.Name != nil {
+			return imp.Name.Name
+		}
+		return "say"
+	}
+	return ""
+}
+
+func formatKeysOfFile(fset *gotoken.FileSet, f *ast.File) (keys, faults []string) {
+	alias := sayFormatAlias(f)
+	if alias == "" {
+		return nil, nil
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Format" {
+			return true
+		}
+		id, ok := sel.X.(*ast.Ident)
+		if !ok || id.Name != alias {
+			return true
+		}
+		pos := fset.Position(call.Pos())
+		if len(call.Args) < 2 {
+			faults = append(faults, fmt.Sprintf("%v: say.Format has no format argument", pos))
+			return true
+		}
+		lit, ok := call.Args[1].(*ast.BasicLit)
+		if !ok || lit.Kind != gotoken.STRING {
+			faults = append(faults, fmt.Sprintf("%v: say.Format format argument is not a string literal", pos))
+			return true
+		}
+		key, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			faults = append(faults, fmt.Sprintf("%v: say.Format format literal: %v", pos, err))
+			return true
+		}
+		keys = append(keys, key)
+		return true
+	})
+	return keys, faults
+}
+
+func formatKeysInSource(t *testing.T, name, src string) ([]string, []string) {
+	t.Helper()
+	fset := gotoken.NewFileSet()
+	f, err := parser.ParseFile(fset, name, src, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", name, err)
+	}
+	keys, faults := formatKeysOfFile(fset, f)
+	slices.Sort(keys)
+	return slices.Compact(keys), faults
+}
+
+func sayFormatKeys(t *testing.T) ([]string, []string) {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate say_test.go")
+	}
+	root := filepath.Dir(filepath.Dir(file))
+	var keys, faults []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != root && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		fset := gotoken.NewFileSet()
+		f, err := parser.ParseFile(fset, path, src, 0)
+		if err != nil {
+			faults = append(faults, fmt.Sprintf("%s: %v", path, err))
+			return nil
+		}
+		fileKeys, fileFaults := formatKeysOfFile(fset, f)
+		keys = append(keys, fileKeys...)
+		faults = append(faults, fileFaults...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	slices.Sort(keys)
+	slices.Sort(faults)
+	return slices.Compact(keys), faults
+}
+
+func TestFormatArgWrongExamples(t *testing.T) {
+	for _, c := range []struct {
+		name, src, want string
+	}{
+		{"literal", `package p
+import "github.com/mfittko/market-signals/platform/internal/say"
+func f(l string) string { return say.Format(l, "hello %s", "x") }`, ""},
+		{"not a literal", `package p
+import "github.com/mfittko/market-signals/platform/internal/say"
+func f(l, format string) string { return say.Format(l, format) }`, "not a string literal"},
+		{"missing format", `package p
+import "github.com/mfittko/market-signals/platform/internal/say"
+func f(l string) string { return say.Format(l) }`, "no format argument"},
+		{"number instead of a literal", `package p
+import "github.com/mfittko/market-signals/platform/internal/say"
+func f(l string) string { return say.Format(l, 42) }`, "not a string literal"},
+	} {
+		keys, faults := formatKeysInSource(t, c.name+".go", c.src)
+		if c.want == "" {
+			if len(faults) != 0 || !slices.Equal(keys, []string{"hello %s"}) {
+				t.Errorf("%s: keys %v faults %v, want [hello %%s] and no fault", c.name, keys, faults)
+			}
+			continue
+		}
+		if len(faults) == 0 || !strings.Contains(strings.Join(faults, "\n"), c.want) {
+			t.Errorf("%s: faults %v, want a fault that contains %q", c.name, faults, c.want)
+		}
+	}
+}
+
+func TestCatalogueMatchesSayFormatCalls(t *testing.T) {
+	keys, faults := sayFormatKeys(t)
+	if len(faults) > 0 {
+		t.Fatalf("say.Format format argument faults:\n%s", strings.Join(faults, "\n"))
+	}
+	if len(keys) == 0 {
+		t.Fatal("no say.Format calls found under platform/internal")
+	}
+	if faults := checkCatalogue(catalogue, keys); len(faults) > 0 {
 		t.Fatalf("catalogue faults:\n%s", strings.Join(faults, "\n"))
 	}
 }

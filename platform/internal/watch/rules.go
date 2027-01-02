@@ -165,6 +165,33 @@ func known(v float64) *float64 {
 	return &v
 }
 
+// catalogueWord translates a watch or signal word from the catalogue; an unknown word stays as it is.
+func catalogueWord(lang, word string) string {
+	switch word {
+	case "UP":
+		return say.Format(lang, "UP")
+	case "DOWN":
+		return say.Format(lang, "DOWN")
+	case "buy":
+		return say.Format(lang, "buy")
+	case "sell":
+		return say.Format(lang, "sell")
+	case "BUY":
+		return say.Format(lang, "BUY")
+	case "SELL":
+		return say.Format(lang, "SELL")
+	case "high":
+		return say.Format(lang, "high")
+	case "low":
+		return say.Format(lang, "low")
+	case "flip":
+		return say.Format(lang, "flip")
+	case "impulse":
+		return say.Format(lang, "impulse")
+	}
+	return word
+}
+
 // Message is the text of an update or a conclusion, "" for every other decision. Without a language it is the English
 // text of the api answer; record passes the language of the push event.
 func Message(w Watch, e Entry, lang ...string) string {
@@ -178,7 +205,7 @@ func Message(w Watch, e Entry, lang ...string) string {
 		direction, opposite = opposite, direction
 		extreme = "low"
 	}
-	dir, opp, ext := say.Format(l, direction), say.Format(l, opposite), say.Format(l, extreme)
+	dir, opp, ext := catalogueWord(l, direction), catalogueWord(l, opposite), catalogueWord(l, extreme)
 	price := func(v float64) string { return strconv.FormatFloat(indicator.ToFixed(v, 5), 'f', -1, 64) }
 	text := func(what, why string) string {
 		return say.Format(l, "%s %s @ %s: %s", w.Instrument, what, price(e.Close), why)
@@ -198,7 +225,7 @@ func Message(w Watch, e Entry, lang ...string) string {
 			kind = "impulse"
 		}
 		return text(what, say.Format(l, "%s %s %s of %s UTC invalidated, %.2f ATR beyond %s", in.Judged.Granularity,
-			say.Format(l, in.Judged.Signal), say.Format(l, kind), in.Judged.BarTime.UTC().Format("15:04"),
+			catalogueWord(l, in.Judged.Signal), catalogueWord(l, kind), in.Judged.BarTime.UTC().Format("15:04"),
 			math.Abs(e.Close-*in.Line) / *in.ATR, price(*in.Line)))
 	case "exhausted":
 		return text(say.Format(l, "%s exhausted", dir), say.Format(l, "two quiet inside bars, RSI %.1f", *in.RSI))

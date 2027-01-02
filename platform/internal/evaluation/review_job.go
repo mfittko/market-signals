@@ -122,16 +122,29 @@ func storeReview(ctx context.Context, d *sql.DB, due, now time.Time, r Review, t
 		}
 		lang := ""
 		if len(render) > 0 && render[0] != nil {
-			snap, err := settings.Load(ctx, tx)
-			if err != nil {
-				return err
+			if snap, err := settings.Load(ctx, tx); err == nil {
+				lang = say.Language(snap.Values)
 			}
-			lang = say.Language(snap.Values)
 			text = render[0](lang)
 		}
 		// A timeframe of a day and the time of the review keep the dispatcher from dropping the message as stale.
 		return alert.Enqueue(ctx, tx, alert.Event{Kind: "strategy-review", Timeframe: "H24", BarTime: now.UTC(), Message: text, Language: lang})
 	})
+}
+
+// verdictText translates a review verdict; an unknown verdict stays as it is.
+func verdictText(lang, verdict string) string {
+	switch verdict {
+	case Keep:
+		return say.Format(lang, "keep")
+	case Watch:
+		return say.Format(lang, "watch")
+	case Retire:
+		return say.Format(lang, "retire")
+	case TooEarly:
+		return say.Format(lang, "too early")
+	}
+	return verdict
 }
 
 // reviewMessage has the count of each verdict and then each changed strategy, so the length cut of the sender can only
@@ -146,7 +159,7 @@ func reviewMessage(r Review, earlier []Review, lang ...string) string {
 	for _, e := range r.Entries {
 		count[e.Verdict]++
 		if _, was, ok := lastEntry(earlier, e.Name, e.Version); ok && was.Verdict != e.Verdict {
-			changes.WriteString(say.Format(l, "\n%s v%d: %s, now %s", e.Name, e.Version, say.Format(l, was.Verdict), say.Format(l, e.Verdict)))
+			changes.WriteString(say.Format(l, "\n%s v%d: %s, now %s", e.Name, e.Version, verdictText(l, was.Verdict), verdictText(l, e.Verdict)))
 		}
 	}
 	return say.Format(l, "Weekly strategy review: %d keep, %d watch, %d retire, %d too early",

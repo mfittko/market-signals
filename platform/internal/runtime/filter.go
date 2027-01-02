@@ -184,7 +184,7 @@ func DecideFlip(ctx context.Context, in FlipInput) (FlipDecision, error) {
 			low = " " + say.Format(lang, "[low-confidence]")
 		}
 		return say.Format(lang, "%s %s %s @ %s — flip %s, win rate %s%%%s%s", in.Instrument, in.Granularity,
-			say.Format(lang, strings.ToUpper(f.Signal)), num(in.Candles[len(in.Candles)-1].Close), at.In(in.Location).Format("15:04"), wr, low, extra)
+			alert.DirectionText(lang, strings.ToUpper(f.Signal)), num(in.Candles[len(in.Candles)-1].Close), at.In(in.Location).Format("15:04"), wr, low, extra)
 	}
 	base, _ := in.Settings["consoleUrl"].(string)
 	d.Render = render

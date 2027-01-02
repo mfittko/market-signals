@@ -187,13 +187,26 @@ func setupMessage(sym string, decision time.Time, dist float64, zone *time.Locat
 		sym, nominalEntry(decision).In(zone).Format(layout), dist)
 }
 
+// exitReason translates the exit word of a close message; an unknown exit stays empty, as before.
+func exitReason(lang, exit string) string {
+	switch exit {
+	case "sma5":
+		return say.Format(lang, "first close above the 5-day average")
+	case "time":
+		return say.Format(lang, "close of the 10th bar")
+	case "stop":
+		return say.Format(lang, "catastrophe stop")
+	}
+	return ""
+}
+
 // closeMessage derives the result after costs from the net R, so both use the same cost. dist is the stop distance.
 func closeMessage(sym string, days int, dist float64, o Outcome, lang ...string) string {
 	l := ""
 	if len(lang) > 0 {
 		l = lang[0]
 	}
-	reason := say.Format(l, map[string]string{"sma5": "first close above the 5-day average", "time": "close of the 10th bar", "stop": "catastrophe stop"}[o.Exit])
+	reason := exitReason(l, o.Exit)
 	return say.Format(l, "%s swing closed: %s\nTrading days held: %d\nResult: %+.2f%% before costs, %+.2f%% after costs",
 		sym, reason, days, 100*(o.ExitPrice/o.EntryPrice-1), 100*math.Expm1(o.NetR*dist/o.EntryPrice))
 }
@@ -340,11 +353,10 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 		qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if err := db.Write(qctx, p.DB, func(tx *sql.Tx) error {
-			snap, err := settings.Load(qctx, tx)
-			if err != nil {
-				return err
+			lang := ""
+			if snap, err := settings.Load(qctx, tx); err == nil {
+				lang = say.Language(snap.Values)
 			}
-			lang := say.Language(snap.Values)
 			for _, m := range messages {
 				ev := alert.Event{Kind: m.kind, Instrument: m.symbol, Timeframe: "H24", BarTime: m.bar, Message: m.render(lang), Language: lang}
 				if err := alert.Enqueue(qctx, tx, ev); err != nil {
