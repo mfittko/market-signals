@@ -2647,11 +2647,11 @@ Object.assign(PAGE_CHECKS, {
       }
     }
   },
-  'the page Bots and each tab of the Settings page have no layout fault at any size, keep their space above the title, name each control and give it its height, and the five tabs take at most two rows at 390 px': async (page) => {
+  'the page Bots and each tab of the Settings page have no layout fault at any size, keep their space above the title, name each control and give it its height, and the four tabs take at most two rows at 390 px': async (page) => {
     await openSettings(page);
     const tabs = page.getByRole('tab');
     const names = await tabs.allTextContents();
-    expect(names.join() === 'Models,Providers,Filter,Notifications,Theme', `the tabs are ${names}`);
+    expect(names.join() === 'Models,Providers,Notifications,Theme', `the tabs are ${names}`);
     for (const name of [...names, 'Bots']) {
       await (name === 'Bots' ? openSettings(page, '/bots') : page.getByRole('tab', { name, exact: true }).click());
       if (name !== 'Bots') await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
