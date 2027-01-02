@@ -98,7 +98,7 @@ export const DesignCard = () => <Card title="Theme"><div className="form">
 </div></Card>;
 
 type Reload = () => Promise<boolean>;
-// Runs reset after each Reload. Not at the first display, because this effect can run after the operator has typed.
+// Runs reset after each successful Reload. Not at the first display, because this effect can run after the operator has typed.
 function useReloaded(epoch: number, reset: () => void) {
   const last = useRef(epoch);
   useEffect(() => {
