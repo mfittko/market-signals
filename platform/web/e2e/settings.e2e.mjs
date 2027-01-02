@@ -988,6 +988,31 @@ for (const width of [1280, 390]) {
   }, GO_SETTINGS);
 }
 
+for (const [tab, name, button, typed, patch] of [
+  ['models', 'Model of the alert filter', 'Save', { 'Filter completion token limit': '600' }, { filterMaxCompletionTokens: 600 }],
+  ['notifications', 'Alerts and notifications', 'Save Pushover keys', { 'Pushover user key': 'user-1', 'Pushover app token': 'token-1' }, { PUSHOVER_USER: 'user-1', PUSHOVER_TOKEN: 'token-1' }],
+]) {
+  await scenario(`text entered when "${name}" appears stays, and Save sends it`, 1280, async ({ open, context }) => {
+    // the observer runs in the browser step that adds the fields, before the first effects of the card
+    await context.addInitScript((texts) => new MutationObserver((_, observer) => {
+      const labels = [...document.querySelectorAll('label')];
+      const fields = Object.keys(texts).map((text) => labels.find((el) => el.textContent.startsWith(text))?.querySelector('input'));
+      if (!fields.every(Boolean)) return;
+      observer.disconnect();
+      const { set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); // React ignores an event after its own setter
+      fields.forEach((el, i) => { set.call(el, Object.values(texts)[i]); el.dispatchEvent(new Event('input', { bubbles: true })); });
+    }).observe(document, { childList: true, subtree: true }), typed);
+    const page = await open(`/settings#${tab}`);
+    const card = cardNamed(page, name);
+    const sent = patchesOf(page);
+    await card.waitFor();
+    for (const [label, text] of Object.entries(typed)) assert.equal(await card.getByLabel(label).inputValue(), text, `the text in "${label}" is lost`);
+    await pressed(page, saveIn(card, button));
+    await says(card, 'status', 'Saved.');
+    assert.deepEqual(sent.map(({ baseRevision, ...rest }) => rest), [patch]);
+  }, GO_SETTINGS);
+}
+
 await scenario('the alert filter offers the connection only with a stored key', 1280, async ({ open }) => {
   const page = await open('/settings#models');
   const [own, llm] = [cardNamed(page, 'Model of the alert filter'), cardNamed(page, 'Chat and model')];

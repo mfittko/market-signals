@@ -1,0 +1,1 @@
+- Settings: the cards "Model of the alert filter" and "Alerts and notifications" keep text that is entered at the moment when they appear, and Save sends it. Before, the first display could clear it. Reload after a conflict still clears the drafts (#994)
