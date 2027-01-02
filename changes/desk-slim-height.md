@@ -1,0 +1,1 @@
+- Console: in the Desk "Split", the list "Slim" and the lines above the tiles end at their last row also after a phone is turned or the width of a window changes. Before, an empty box could stay below the rows in Safari until a reload. In "Rows" on a phone, the tap area of a star stays in its own row (#987)

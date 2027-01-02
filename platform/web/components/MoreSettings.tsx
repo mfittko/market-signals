@@ -2,9 +2,9 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { api, noSignals } from '@/lib/api';
-import { FILLED } from '@/lib/copilot-fill';
+import { FILLED, unmarkReplaced } from '@/lib/copilot-fill';
 import { sharedFilterModel, type StoredModel } from '@/lib/llm-patch';
-import { LABELS, useGoSave, useSettings } from '@/lib/settings';
+import { LABELS, loadSettings, useGoSave, useSettings } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
 import { rich, t } from '@/lib/text';
 import { setLook, shownLook, type Look } from '@/lib/theme';
@@ -12,9 +12,7 @@ import { Card, Loading } from '@/components/ui';
 import { DEFAULT_PREFS, loadPrefs, savePrefs, useWatchers, type NotifyPrefs } from '@/lib/alerts';
 
 export type MoreSettingsData = {
-  watchers?: string; freshBars?: number; filterMaxCompletionTokens?: number;
-  llmFallbackProvider?: string; impulseVolMult?: number; impulseVolWindow?: number; impulseCooldownBars?: number;
-  NEWSAPI_AI_MODE?: string; GNEWS_MODE?: string; sentinelSourceFootnotes?: string | boolean;
+  watchers?: string; llmFallbackProvider?: string;
   PUSHOVER_ENABLED?: string | boolean; PUSHOVER_USER?: string; PUSHOVER_TOKEN?: string; notifierBin?: string;
   TYPESAFE_API_KEY?: string; predictionEnabled?: string | boolean; INWORLD_API_KEY?: string;
   voiceSensitivity?: number; voiceSilenceMs?: number; voiceInterrupt?: boolean;
@@ -204,46 +202,41 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
   );
 }
 
-// Filter and news knobs. A blank field returns to the default.
-export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; busy: boolean }) {
-  const [f, setF] = useState({
-    freshBars: String(s.freshBars ?? ''), impulseVolMult: String(s.impulseVolMult ?? ''), impulseVolWindow: String(s.impulseVolWindow ?? ''),
-    impulseCooldownBars: String(s.impulseCooldownBars ?? ''), filterMaxCompletionTokens: String(s.filterMaxCompletionTokens ?? ''),
-  });
-  const [foot, setFoot] = useState(on(s.sentinelSourceFootnotes ?? true)); // Go shows the footnotes when the key is unset
-  const [news, setNews] = useState(s.NEWSAPI_AI_MODE ?? 'auto'); const [gnews, setGnews] = useState(s.GNEWS_MODE ?? 'off');
-  // baseline: the form's own initial values, advanced after each successful save. A key the operator leaves alone is not sent.
-  const bl = useRef<Record<string, unknown>>({
-    freshBars: num(f.freshBars), impulseVolMult: num(f.impulseVolMult), impulseVolWindow: num(f.impulseVolWindow),
-    impulseCooldownBars: num(f.impulseCooldownBars), filterMaxCompletionTokens: num(f.filterMaxCompletionTokens),
-    sentinelSourceFootnotes: foot ? '1' : '0', NEWSAPI_AI_MODE: news, GNEWS_MODE: gnews,
-  });
-  // numeric fields refuse non-numbers natively: Number("abc") would send NaN, which JSON turns into a silent reset
-  const field = (k: keyof typeof f, hint?: string) => (
-    <label>{LABELS[k]}{hint && <span className="muted small"> ({hint})</span>}<input data-copilot={k === 'filterMaxCompletionTokens' ? undefined : LABELS[k]} value={f[k]} onChange={(e) => { const { value } = e.target; setF((old) => ({ ...old, [k]: value })); }} inputMode="decimal" pattern="\s*\d*(\.\d+)?\s*" title="a number, or blank for the default" /></label>
-  );
+// numeric fields refuse non-numbers natively: Number("abc") would send NaN, which JSON turns into a silent reset
+const NUMBER = { inputMode: 'decimal', pattern: '\\s*\\d*(\\.\\d+)?\\s*', title: 'a number, or blank for the default' } as const;
+const SIGNAL_VALUES = [['freshBars', 'bars'], ['impulseVolMult', 'at least 1'], ['impulseVolWindow', 'bars'], ['impulseCooldownBars', 'bars']] as const;
+
+// The signal values for all pairs, on a page that reads the settings itself. A blank field returns to the default.
+export function SignalValuesCard() {
+  const { data, loading } = useSettings();
+  const saving = useGoSave();
+  const card = useRef<HTMLDivElement>(null);
+  const [draft, setDraft] = useState<Record<string, string>>({}); // only the typed fields; the others show the held values
+  const [epoch, setEpoch] = useState(0); // Reload starts the fields again, without the marks of the copilot
+  // a fill with the shown value is no typed text, so a later read can replace it under its mark
+  useEffect(() => card.current?.querySelectorAll('input').forEach((el) => unmarkReplaced(el)), [data, draft]);
+  if (!data) return null;
+  const reload = async () => {
+    const ok = await loadSettings();
+    if (ok) { setDraft({}); setEpoch((n) => n + 1); }
+    return ok;
+  };
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    void run(() => ({
-      freshBars: num(f.freshBars), impulseVolMult: num(f.impulseVolMult), impulseVolWindow: num(f.impulseVolWindow),
-      impulseCooldownBars: num(f.impulseCooldownBars), filterMaxCompletionTokens: num(f.filterMaxCompletionTokens),
-      sentinelSourceFootnotes: foot ? '1' : '0', NEWSAPI_AI_MODE: news, GNEWS_MODE: gnews,
-    }), 'Saved. The next cycle reads these, except the two news modes.', bl);
+    void saving.save(() => Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, num(v)])), t('Saved. The next check uses these values.'))
+      .then((ok) => { if (ok) setDraft((now) => Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== draft[k]))); }); // keeps what was typed during the save
   };
   return (
-    <Card title="Signal filter and news">
-      <form className="form filter-form" onSubmit={submit}>
-        {field('freshBars', 'bars')}
-        {field('impulseVolMult', 'at least 1')}
-        {field('impulseVolWindow', 'bars')}
-        {field('impulseCooldownBars', 'bars')}
-        {field('filterMaxCompletionTokens')}
-        <label><span><input type="checkbox" data-copilot="Show source footnotes on breaking news" checked={foot} onChange={(e) => setFoot(e.target.checked)} /> Show source footnotes on breaking news</span></label>
-        <label>NewsAPI.ai mode<select value={news} onChange={(e) => setNews(e.target.value)}>{['auto', 'shadow', 'off'].map((m) => <option key={m}>{m}</option>)}</select></label>
-        <label>GNews mode<select value={gnews} onChange={(e) => setGnews(e.target.value)}>{['off', 'shadow', 'auto'].map((m) => <option key={m}>{m}</option>)}</select></label>
-        <div className="save-filled"><button type="submit" disabled={busy}>Save</button><span>{FILLED}</span></div>
+    <div ref={card} tabIndex={-1} role="group" aria-label={t('Signal values')}><Card title={t('Signal values')}>
+      <p className="small muted">{t('These values apply to all pairs. The paper bots use them too. Alert rules and the checks of agent positions use the impulse values.')}</p>
+      <form key={epoch} className="form filter-form" onSubmit={submit}>
+        {SIGNAL_VALUES.map(([k, hint]) => (
+          <label key={k}>{LABELS[k]}<span className="muted small"> ({hint})</span><input data-copilot={LABELS[k]} value={draft[k] ?? String(data.settings[k] ?? '')} onChange={(e) => { const { value } = e.target; setDraft((old) => ({ ...old, [k]: value })); }} {...NUMBER} /></label>
+        ))}
+        <div className="save-filled"><button type="submit" disabled={loading > 0}>Save</button><span>{FILLED}</span></div>
       </form>
-    </Card>
+      <SaveNote saving={saving} reload={reload} card={card} />
+    </Card></div>
   );
 }
 
@@ -270,20 +263,24 @@ export function ModelPrice({ model }: { model: string }) {
   return <p className="small muted" role="status"><span style={{ visibility: shown?.name === name ? undefined : 'hidden' }}>{shown?.text ?? '\u00a0'}</span></p>;
 }
 
-// The own model of the alert filter. It saves without changedPatch, which cannot compare objects.
-export function FilterModelCard({ s, reload, epoch }: { s: StoredModel & { filterModel?: FilterModel }; reload: Reload; epoch: number }) {
+// The own model of the alert filter and the limit of its answer. It saves without changedPatch, which cannot compare objects.
+export function FilterModelCard({ s, reload, epoch }: { s: StoredModel & { filterModel?: FilterModel; filterMaxCompletionTokens?: number }; reload: Reload; epoch: number }) {
   const { loading } = useSettings();
   const saving = useGoSave();
   const card = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<FilterModel>(); // undefined shows the stored choice
-  useEffect(() => setDraft(undefined), [epoch]);
+  const [limit, setLimit] = useState<string>(); // undefined shows the stored limit
+  useEffect(() => { setDraft(undefined); setLimit(undefined); }, [epoch]);
   const stored = s.filterModel ?? { provider: '', model: '' };
   const { provider, model } = draft ?? stored;
   const keyed = s.OPENAI_API_KEY === MASK;
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    void saving.save(() => ({ filterModel: provider ? { provider, model: model.trim() } : null }), 'Saved. The next flip uses this setting.')
-      .then((ok) => { if (ok) setDraft((now) => (now === draft ? undefined : now)); });
+    void saving.save(() => ({
+      ...(draft && { filterModel: provider ? { provider, model: model.trim() } : null }),
+      ...(limit !== undefined && { filterMaxCompletionTokens: num(limit) }), // a blank limit returns to the default
+    }), 'Saved. The next flip uses this setting.')
+      .then((ok) => { if (ok) { setDraft((now) => (now === draft ? undefined : now)); setLimit((now) => (now === limit ? undefined : now)); } });
   };
   return <div ref={card} tabIndex={-1} role="group" aria-label={LABELS.filterModel}>
     <Card title={LABELS.filterModel}>
@@ -301,6 +298,7 @@ export function FilterModelCard({ s, reload, epoch }: { s: StoredModel & { filte
         {provider === 'openai' && model.trim() && <ModelPrice key={epoch} model={model} />}
         {provider === 'claude-code' && <p className="small muted">Uses your local Claude Code login. No key is stored.</p>}
         {!keyed && <p className="small muted">No API key is stored. To use the connection, select openai or openai-compatible under Chat and model and save its key.</p>}
+        <label>{LABELS.filterMaxCompletionTokens}<input value={limit ?? String(s.filterMaxCompletionTokens ?? '')} onChange={(e) => setLimit(e.target.value)} {...NUMBER} /></label>
         <div><button type="submit" disabled={loading > 0}>Save</button></div>
       </form>
     </Card>

@@ -46,7 +46,7 @@ The news card on the instrument page shows headlines in English and only those t
 
 The free news stack needs no key: Google News, GDELT, Al Jazeera, OilPrice.com and Yahoo Finance.
 
-The copilot, the alert filter, the bots and the agents read the free sources only. The NewsAPI.ai mode and the GNews mode on the Settings page have no effect on the copilot.
+The copilot, the alert filter, the bots and the agents read the free sources only.
 
 ## Ask for a prediction
 
@@ -66,7 +66,7 @@ The copilot runs on your configured model provider: on OpenAI, on an OpenAI-comp
 
 A conversation is not tied to a chart, so you can continue it on another page. "History" lists all saved conversations, the newest first, and you can reopen one there. With tools, the copilot can open a page for you, for example when you ask "Show me the silver chart", and a button in the conversation leads back to the page before. When you typed on a page, it asks before it leaves that page. On your Claude Code login it cannot open pages. With tools, it can also save an inactive draft of a strategy or gate prompt, which you activate yourself. It can also propose a memory, a new alert rule, the change or the deletion of a stored rule, the switch of a paper bot or of the flip and impulse messages of a watched pair, the activation of a strategy version, and the start of one check of an agent. Each proposal is a card with the old and the new value as the console stores them. The card of a bot also says what happens to its open position, or why the bot opens nothing after you switch it on. The card of a check says whether it makes paid model calls. Nothing is done before you press the button of the card, "Create", "Change rule", "Delete rule", "Save memory", "Switch on", "Switch off", "Activate" or "Start check", and a written "yes" confirms nothing. A card expires after 15 minutes. With tools, the copilot also switches a stored alert rule on or off at once when you ask for it. The line in the conversation has the button "Undo", and the Alerts page shows "Muted by the copilot" beside a rule that it switched off. One answer makes at most one change, draft or card, so ask for the next one in a new message.
 
-With tools, the copilot can also set the filters of a page, change the tab of the Settings page and fill in two forms: the text of a strategy and "Signal filter and news" in Settings. Ask for example "Open the strategy silver-trend and add a time stop". A filled field has a dashed frame and the text "Filled in by the copilot, not saved". The copilot never presses Save. Read the text first, because Save makes a strategy text the active version. When you typed on the page, the copilot asks before it replaces text in a form.
+With tools, the copilot can also set the filters of a page, change the tab of the Settings page and fill in two forms: the text of a strategy and "Signal values" on the Alerts page. Ask for example "Open the strategy silver-trend and add a time stop". A filled field has a dashed frame and the text "Filled in by the copilot, not saved". The copilot never presses Save. Read the text first, because Save makes a strategy text the active version. When you typed on the page, the copilot asks before it replaces text in a form.
 
 ## Ask an agent
 

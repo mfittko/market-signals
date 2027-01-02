@@ -5,7 +5,7 @@ import { loadSettings, useSettings, type GoSettings } from '@/lib/settings';
 import { t } from '@/lib/text';
 import { Loading } from '@/components/ui';
 
-const TABS = [['models', 'Models'], ['providers', 'Providers'], ['filter', 'Filter'], ['notifications', 'Notifications'], ['theme', 'Theme']] as const;
+const TABS = [['models', 'Models'], ['providers', 'Providers'], ['notifications', 'Notifications'], ['theme', 'Theme']] as const;
 type Tab = (typeof TABS)[number][0];
 type Area = [Tab, ReactNode];
 const tabOf = (hash: string): Tab => (hash === 'alerts' || hash === 'notifications' ? 'notifications' : TABS.find(([tab]) => tab === hash)?.[0] ?? 'models');
@@ -89,7 +89,7 @@ export function SettingsTabs({ cards }: { cards: Area[] }) {
           aria-selected={tab === selected} tabIndex={tab === selected ? 0 : -1} onClick={() => setHash(tab)}>{tab === 'notifications' ? t('Notifications') : name}</button>)}
       </div>
       <div className="grid settings-area" id="settings-area" role="tabpanel" aria-labelledby={`settings-tab-${selected}`}>
-        {cards.map(([tab, card], i) => <div key={i} data-tab={tab} hidden={tab !== selected}>{card}</div>)}
+        {cards.map(([tab, card], i) => <div key={i} hidden={tab !== selected}>{card}</div>)}
       </div>
     </>
   );

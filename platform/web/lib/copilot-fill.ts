@@ -33,7 +33,7 @@ export function unmark(el: Element) {
   el.removeAttribute('aria-description');
 }
 // for a page that replaces the text of a field itself
-export const unmarkReplaced = (el: HTMLTextAreaElement | null) => { if (el && filled.get(el) !== el.value) unmark(el); };
+export const unmarkReplaced = (el: HTMLInputElement | HTMLTextAreaElement | null) => { if (el && filled.get(el) !== el.value) unmark(el); };
 
 // Sets the value with the setter of the element and sends the event of a user, so the page calls its own onChange. A field of a
 // form gets a mark, and a filter acts at once.
@@ -52,9 +52,5 @@ export function fillControl(el: Control, value: string) {
   el.setAttribute('aria-description', FILLED);
 }
 
-// Shows a field, also when it stands in another tab of the Settings page.
-export function reveal(el: Control) {
-  const tab = el.closest<HTMLElement>('[data-tab][hidden]');
-  if (tab) document.getElementById(`settings-tab-${tab.dataset.tab}`)!.click();
-  requestAnimationFrame(() => el.scrollIntoView({ block: 'nearest' })); // the tab has rendered
-}
+// Shows a field after the page has rendered its new value.
+export const reveal = (el: Control) => { requestAnimationFrame(() => el.scrollIntoView({ block: 'nearest' })); };

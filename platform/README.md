@@ -622,6 +622,11 @@ has no effect. The command that copied `data/settings.json` into the store exist
 - The checkbox in the card "Alerts and notifications" under **Settings → Notifications** saves `noTradeGateEnabled` through this Go
   `PATCH` with `baseRevision`. It defaults to on. If you disable the gate, check the box again to restore suppression
   for Go alerts and new paper entries.
+- The card "Signal values" on the Alerts page saves `freshBars`, `impulseVolMult`, `impulseVolWindow` and
+  `impulseCooldownBars`. They apply to all pairs. The card "Model of the alert filter" under **Settings → Models** saves
+  `filterMaxCompletionTokens`. In both cards, a blank number returns to the default.
+- The console has no control for `NEWSAPI_AI_MODE`, `GNEWS_MODE` and `sentinelSourceFootnotes`. The stored values stay, and
+  `PATCH /api/v1/settings` changes them.
 - The operator routes need `Authorization: Bearer $MS_OPERATOR_TOKEN`. Without `MS_OPERATOR_TOKEN` they answer 401.
   `PUT /api/v1/operator/bot-model-calls` sets `botModelCalls` (`{"botModelCalls": true}` or
   `false`) and returns the stored value. This Go-only switch gates the paid model calls of the Go bot and reads
@@ -1157,8 +1162,8 @@ The model can make tool calls in seven of the at most eight rounds of an answer 
 - After a stop, a typed answer ends at once, also while reads run. In a voice answer, the calls that run end first, and no later
   call starts.
 - `sentinel_news` answers from the table `news` and asks the free sources at the same time (see [News poll](#news-poll)). It
-  starts no Node process and reads no paid source, whatever the modes of NewsAPI.ai and GNews in Settings are. An instrument
-  without a query in `config/news-queries.json` gets a refusal that names the instruments with news.
+  starts no Node process and reads no paid source, whatever the stored values of `NEWSAPI_AI_MODE` and `GNEWS_MODE` are. An
+  instrument without a query in `config/news-queries.json` gets a refusal that names the instruments with news.
   - `hours` goes up to 336, and the default is 12. For an instrument that nobody watches, older news exists only after earlier
     questions.
   - The 5 newest items that the news triage did not reject come first into the choice. Then come the items with a word of
@@ -1224,8 +1229,8 @@ filters of the page. The tool stores nothing, and no code presses Save (`interna
 
 - `values` in the map holds the closed lists that never change. The markets, the instruments of the Runs page and the pairs
   of the Evaluation page come from the database. A number passes the check of its setting. The strategy text has at most
-  32,768 bytes. `filterMaxCompletionTokens` stays out of the map, because it changes paid calls. `NEWSAPI_AI_MODE` and
-  `GNEWS_MODE` stay out of it, because they have no effect until paid news returns.
+  32,768 bytes. The form "Signal values" belongs to the Alerts page. `filterMaxCompletionTokens` stays out of the map,
+  because it changes paid calls.
 - The server checks all fields before it sends one event, `{"type":"fill","label":...,"fields":[{"field":...,"value":...}]}`.
   A refusal names the valid names or values, or the page to open first, and the model can call again. The tool result does
   not tell whether the console filled in the fields.
