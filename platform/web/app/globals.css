@@ -272,9 +272,9 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .split-chart > :is(.mini-spin, .muted) { display: grid; align-content: center; height: 100% !important; min-height: 0 !important; } /* also the inline sizes of MiniCandles */
 .split-chart:has(> .muted) { display: grid; height: auto; min-height: var(--chart); } /* a sentence can need more height than a chart */
 /* Slim: lines without candles in as many columns as fit. The list draws its border over the lines, so that no column moves. */
-.slim { columns: 520px auto; column-gap: 0; column-rule: 1px solid var(--border); position: relative; border: 0; overflow: hidden; }
+.slim { columns: 520px auto; column-gap: 0; column-rule: 1px solid var(--border); orphans: 1; widows: 1; /* the rows count as lines of text, and with the usual 2 Chromium keeps a list of two rows in one column */ position: relative; border: 0; overflow: hidden; }
 .slim::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--border); border-radius: inherit; pointer-events: none; }
-.slim .split-row { break-inside: avoid; border-top: 1px solid var(--border); } .slim .split-row > a { display: flex; gap: 0 12px; }
+.slim .split-row { display: inline-grid; width: 100%; vertical-align: top; /* an inline box is never split between columns; with `break-inside` WebKit keeps an old height of the list after the width changes */ border-top: 1px solid var(--border); } .slim .split-row > a { display: flex; gap: 0 12px; }
 /* During a search the lines fill from left to right, so that a late match at the end moves no line. A grid has no column rule, so each line draws it at its right edge, and in the last column it lies under the border of the list. */
 .slim.by-line { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(520px, 100%), 1fr)); } .slim.by-line .split-row { align-content: start; /* beside a higher late match the name stays at its place */ box-shadow: inset -1px 0 var(--border); }
 /* the first name is always whole, and a second name without room wraps to a line that is cut off */
@@ -316,7 +316,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 @container page (max-width: 699px) {
   /* the controls stand in a second row, and the view control at its right side */
   .split-title { gap: 4px 6px; } .split-title > :is(.category, .find) { flex: 1 1 0; } .wall { --tile: 156px; column-gap: 8px; } .big-tiles { --tile: 340px; } .small-tiles .fav { padding-left: 10px; /* moves the sign away from a long name, and the tap area stays */ } .split-title::after { content: ''; flex-basis: 100%; order: 1; } .split-title > :is(label, .update) { order: 2; } .split-title .view-select { margin-left: auto; }
-  .rows { --chart: 40px; } .rows .split-row > a { grid-template: 'name price' auto 'chart chart' auto 'facts facts' auto / minmax(0, 1fr) auto; gap: 3px 12px; } .rows .fav { height: 44px; margin-top: -6px; }
+  .rows { --chart: 40px; } .rows .split-row > a { grid-template: 'name price' auto 'chart chart' auto 'facts facts' auto / minmax(0, 1fr) auto; gap: 3px 12px; } .rows .fav { height: 44px; padding-bottom: 12px; /* moves the sign up to the name, and the tap area stays in its row */ }
   /* the time of an old price and the second word of "Market closed" stand below the first line and beside the chart, which always leaves them the width, so that nothing moves when they arrive */
   .rows .split-price { position: relative; align-self: start; min-width: 72px; } .rows .split-price .small { position: absolute; top: calc(100% + 4px); right: 0; } .rows .split-price.small { width: min-content; margin-bottom: -18px; white-space: normal; } .rows .split-chart { margin-right: 76px; }
   .slim .split-row > a { display: grid; grid-template: 'name price' auto 'facts facts' auto / minmax(0, 1fr) auto; gap: 0 10px; padding-block: 2px; } .slim .split-facts { font-size: 12px; line-height: 17px; } .slim .signal { min-width: 0; } .slim .bot-on { padding: 0; background: none; box-shadow: none !important; /* the outline of the design Ledger */ }
