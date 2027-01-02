@@ -467,6 +467,7 @@ html:has(.save-notes) { --covered: 148px; } html:has(.save-notes button) { --cov
   .settings-page .bot-table .bot-head td { padding-top: 39px; } /* level with the fields, which stand below their labels */
   .settings-page .bot-table tr:not(.bot-head) > td:nth-child(2) { grid-column: 2 / -1; } /* a pair without fields */
   .settings-page .bot-skip { order: 0; } /* below the fields, which stand beside the name */
+  .settings-page td > .bot-skip { padding-top: 30px; } /* without fields, level with the name */
 } }
 @container page (min-width: 721px) {
   .settings-page .bot-fields { grid-template-columns: minmax(0, 1fr) 76px auto auto; } .settings-page .bot-fields > :first-child { grid-column: auto; }

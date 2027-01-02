@@ -2579,6 +2579,11 @@ await scenario('each bot shows its last skipped bar with the recorded reason', 3
   }
   assert.equal(await cardOf(page).getByText(/^Last skipped bar: /).count(), Object.keys(skips).length, 'a bot without a skip has a line');
   await cardOf(page).getByText('The last skipped bar shows until the api starts again. A bar without a signal is not shown.').waitFor();
+  // on a wide page the line stands beside the name, also without fields; its smaller font moves its top by a part of a pixel
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const textTop = (part) => part.evaluate((el) => { const text = document.createRange(); text.selectNodeContents(el); return text.getBoundingClientRect().top; });
+  const [line, name] = [await textTop(skipLine(page, 'GONE/USD|H1')), await textTop(cardOf(page).getByRole('link', { name: 'GONE/USD H1', exact: true }))];
+  assert.ok(line > name - 1, `the line starts at ${line} px, above the name at ${name} px`);
 }, MANY_BOTS, { timezoneId: 'UTC' });
 
 for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {

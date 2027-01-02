@@ -134,13 +134,13 @@ func (r *botRig) hook() scheduler.Hook {
 	return BotHook(r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), &r.skips, r.spreads, time.Second, func() time.Time { return r.now })
 }
 
-// lastSkip is the JSON of lastSkip of pair in the health answer of a new server that reads skips.
-func (r *botRig) lastSkip(skips *sync.Map, pair string) string {
+// lastSkip is the JSON of lastSkip of pair in the health answer of a new server that reads the skips of the rig.
+func (r *botRig) lastSkip(pair string) string {
 	r.t.Helper()
 	req := httptest.NewRequest("GET", "http://localhost/api/v1/health", nil)
 	req.RemoteAddr = "127.0.0.1:1" // another address gets a short answer
 	w := httptest.NewRecorder()
-	New(Config{BotSkips: skips}, r.st, slog.New(slog.DiscardHandler)).Handler().ServeHTTP(w, req)
+	New(Config{BotSkips: &r.skips}, r.st, slog.New(slog.DiscardHandler)).Handler().ServeHTTP(w, req)
 	var out struct {
 		Bots []struct {
 			Combo    string
@@ -256,7 +256,7 @@ func TestBotHookSkips(t *testing.T) {
 			if c.reason == "disabled" || c.reason == "no event" {
 				want = "null"
 			}
-			if got := r.lastSkip(&r.skips, "WTICO/USD|M5"); got != want {
+			if got := r.lastSkip("WTICO/USD|M5"); got != want {
 				t.Fatalf("lastSkip %s, want %s", got, want)
 			}
 		})
@@ -270,7 +270,7 @@ func TestTheLastSkipOutlivesAChangedSettingAndEachNormalSkip(t *testing.T) {
 	want := skipOf(eventBar(518), "paid model calls are off")
 	check := func(after string) {
 		t.Helper()
-		if got := r.lastSkip(&r.skips, "WTICO/USD|M5"); got != want {
+		if got := r.lastSkip("WTICO/USD|M5"); got != want {
 			t.Errorf("after %s: lastSkip %s, want %s", after, got, want)
 		}
 	}
@@ -293,13 +293,13 @@ func TestADecidedBarIsNoSkippedBar(t *testing.T) {
 	if err := r.run(); err != nil || r.calls.Load() != 1 {
 		t.Fatalf("the later run: %v calls=%d", err, r.calls.Load())
 	}
-	if got := r.lastSkip(&r.skips, "WTICO/USD|M5"); got != "null" {
+	if got := r.lastSkip("WTICO/USD|M5"); got != "null" {
 		t.Errorf("decided after the skip: lastSkip %s", got)
 	}
 	r.exec(`INSERT INTO ledger_journal (at, action, reason, context) VALUES (?, 'pause', 'loss',
 		'{"instrument":"WTICO/USD","granularity":"M5","loss":70,"limit":66.67,"startingBalance":1000}')`, db.TS(eventStart))
 	r.runDisabled(518, "paused")
-	if got := r.lastSkip(&r.skips, "WTICO/USD|M5"); got != "null" {
+	if got := r.lastSkip("WTICO/USD|M5"); got != "null" {
 		t.Errorf("skipped after the decision: lastSkip %s", got)
 	}
 }
@@ -310,11 +310,11 @@ func TestARestartForgetsTheLastSkipUntilTheNextOne(t *testing.T) {
 	const reason = "no strategy assigned to this bot"
 	r.runDisabled(518, reason)
 	r.skips.Clear() // a new process starts with an empty map
-	if got := r.lastSkip(&r.skips, "WTICO/USD|M5"); got != "null" {
+	if got := r.lastSkip("WTICO/USD|M5"); got != "null" {
 		t.Errorf("after the restart: lastSkip %s", got)
 	}
 	r.runDisabled(519, reason)
-	if got, want := r.lastSkip(&r.skips, "WTICO/USD|M5"), skipOf(eventBar(519), reason); got != want {
+	if got, want := r.lastSkip("WTICO/USD|M5"), skipOf(eventBar(519), reason); got != want {
 		t.Errorf("the next skip: lastSkip %s, want %s", got, want)
 	}
 }

@@ -118,7 +118,7 @@ func TestAnAlpacaBotWithoutTimeForTheModelKeepsTheFlipForTheNextBar(t *testing.T
 	if n := strings.Count(r.logs.String(), `reason="no time left for the model call"`); n != 2 || r.calls.Load() != 0 || r.count(snapshots) != 0 {
 		t.Errorf("%d skips, %d calls, rows %v", n, r.calls.Load(), r.rows())
 	}
-	if got, want := r.lastSkip(&r.skips, aapl+"|M5"), skipOf(flip, "no time left for the model call"); got != want {
+	if got, want := r.lastSkip(aapl+"|M5"), skipOf(flip, "no time left for the model call"); got != want {
 		t.Errorf("lastSkip %s, want %s", got, want)
 	}
 	next := flatBar(flip.Add(5 * time.Minute))
@@ -155,7 +155,7 @@ func TestABotDecidesNothingOnTheLastBarOfASession(t *testing.T) {
 			if n := strings.Count(r.logs.String(), `reason="no event"`); n != 2 {
 				t.Errorf("%d skips without an event in the next session, want 2", n)
 			}
-			if got := r.lastSkip(&r.skips, aapl+"|M5"); got != "null" {
+			if got := r.lastSkip(aapl + "|M5"); got != "null" {
 				t.Errorf("normal skips only: lastSkip %s", got)
 			}
 		})
@@ -174,7 +174,7 @@ func TestALaterSkipReplacesTheEarlierOneOfItsPairOnly(t *testing.T) {
 	}
 	r.runAlpaca(next.Time)
 	for symbol, bar := range map[string]time.Time{aapl: next.Time, "ALP/SPY": flip} {
-		if got, want := r.lastSkip(&r.skips, symbol+"|M5"), skipOf(bar, "paid model calls are off"); got != want {
+		if got, want := r.lastSkip(symbol+"|M5"), skipOf(bar, "paid model calls are off"); got != want {
 			t.Errorf("%s: lastSkip %s, want %s", symbol, got, want)
 		}
 	}
@@ -200,7 +200,7 @@ func TestTheBotsOfAlpacaStopAtTheirPartOfTheBudget(t *testing.T) {
 		if calls == 0 {
 			want = skipOf(flip, "The daily budget for Alpaca instruments is used up")
 		}
-		if got := r.lastSkip(&r.skips, aapl+"|M5"); got != want {
+		if got := r.lastSkip(aapl + "|M5"); got != want {
 			t.Errorf("%v of 10 dollars: lastSkip %s, want %s", spent, got, want)
 		}
 		r.write(settings.FromAPI, map[string]any{"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "trend"}}}})
