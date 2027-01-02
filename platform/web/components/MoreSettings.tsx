@@ -6,6 +6,7 @@ import { FILLED } from '@/lib/copilot-fill';
 import { sharedFilterModel, type StoredModel } from '@/lib/llm-patch';
 import { LABELS, useGoSave, useSettings } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
+import { rich, t } from '@/lib/text';
 import { setLook, shownLook, type Look } from '@/lib/theme';
 import { Card, Loading } from '@/components/ui';
 import { DEFAULT_PREFS, loadPrefs, savePrefs, useWatchers, type NotifyPrefs } from '@/lib/alerts';
@@ -31,13 +32,13 @@ export const unlessEdited = (saved: string) => (now: string) => (now === saved ?
 const num = (v: string) => (v.trim() === '' ? null : Number(v));
 
 // A ticked box is a watched pair that is not muted. The count in the title includes the muted pairs.
-export function WatchersCard({ reload }: { reload: Reload }) {
+export function WatchersCard() {
   const [symbols, setSymbols] = useState<string[] | null>(); // undefined before the answer and null after a failed read
   useEffect(() => {
     api<{ instruments: { symbol: string }[] }>('/desk', { signal: AbortSignal.timeout(READ_LIMIT_MS) })
       .then((d) => setSymbols(d.instruments.map((i) => i.symbol))).catch(() => setSymbols(null));
   }, []);
-  const { watched: got, alerting, toggle, busy, saving } = useWatchers();
+  const { watched: got, alerting, toggle, busy, saving, reload } = useWatchers(true);
   const card = useRef<HTMLDivElement>(null);
   const rows = useRef(new Set<string>()); // a row stays after its last box is cleared, so that box keeps the focus
   const watched = got ?? new Set<string>();
@@ -47,7 +48,7 @@ export function WatchersCard({ reload }: { reload: Reload }) {
   // only Alpaca has alerts in M30 here, and it has none in H1
   const grans = all.some(noSignals) ? ['M1', 'M5', 'M15', 'M30', 'H1'] : GRANS;
   return (
-    <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per instrument"><Card title={`Signal alerts per instrument (${watched.size} watched)`}>
+    <div ref={card} id="signal-alerts" tabIndex={-1} role="group" aria-label="Signal alerts per instrument"><Card title={got ? `Signal alerts per instrument (${got.size} watched)` : 'Signal alerts per instrument'}>
       <p className="small muted">A ticked box means that this instrument and timeframe are checked for flips, and you get an alert when the filter passes one. Clear a box to stop its flip and volume impulse alerts. While a paper bot is on or holds a position there, the pair stays watched: the bot keeps trading, and the signals are still stored and shown.</p>
       {symbols === null && <p className="msg err" role="alert">The instruments could not be read. Reload the page to try again.</p>}
       {/* as high as the window, so the late rows move no control under the finger; the margin shows the text on a landscape phone */}
@@ -170,7 +171,8 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
   const pushover = on(s.PUSHOVER_ENABLED), keys = pushoverKeys(s);
   const locked = !pushover && !keys; // not disabled, because the box keeps the focus after it is switched off without keys
   return (
-    <div id="notifications"><Card title="Alerts and notifications">
+    <div id="notifications"><div id="alerts"><Card title="Alerts and notifications">
+      <p className="small muted" style={{ marginTop: 0 }}>{rich('The watched pairs and their alerts are under {link}.', { link: <Link key="link" href="/alerts#signal-alerts">{t('Signal alerts per instrument')}</Link> })}</p>
       <div className="form">
         <SettingSwitch name="No-trade gate" reload={reload}
           hint="Alert rules are not muted.">Mute alerts and block new paper entries during wide spreads or thin hours</SettingSwitch>
@@ -198,7 +200,7 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
           void run(() => patch, undefined, bl).then((ok) => { if (ok) { setUser(unlessEdited(user)); setToken(unlessEdited(token)); } });
         }}>Save Pushover keys</KeyButton></div>
       </div>
-    </Card></div>
+    </Card></div></div>
   );
 }
 

@@ -616,7 +616,7 @@ func (s *Server) switchPairMessages(ctx context.Context, tx *sql.Tx, args map[st
 		for _, p := range slices.Sorted(maps.Keys(watched)) {
 			known = append(known, shownPair(p)+" "+onOff(!muted[p]))
 		}
-		return c, chat.Refuse("pair: not watched, expected one of: %s. For another pair, tell the operator: watch the pair in Settings, or an Alpaca pair on the page of its instrument", strings.Join(known, ", "))
+		return c, chat.Refuse("pair: not watched, expected one of: %s. For another pair, tell the operator: watch the pair on the page Alerts, or an Alpaca pair on the page of its instrument", strings.Join(known, ", "))
 	}
 	if muted[pair] != on {
 		return c, chat.Refuse("the messages of %s are already %s, so nothing changed", shownPair(pair), onOff(on))

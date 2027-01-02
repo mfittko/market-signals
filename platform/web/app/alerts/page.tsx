@@ -1,9 +1,11 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { fetchAlerts, type AlertKind } from '@/lib/alerts';
+import { fetchAlerts, useAddressed, type AlertKind } from '@/lib/alerts';
+import { t } from '@/lib/text';
 import { when } from '@/lib/time';
 import { AlertRules } from '@/components/AlertRules';
+import { WatchersCard } from '@/components/MoreSettings';
 import { Card, Loading } from '@/components/ui';
 import { Watches } from '@/components/Watches';
 
@@ -15,6 +17,8 @@ export default function AlertsPage() {
   const [feed, setFeed] = useState<Awaited<ReturnType<typeof fetchAlerts>> | null>(null);
   const [kind, setKind] = useState<AlertKind | 'all'>('all');
   const [passedOnly, setPassedOnly] = useState(true);
+  const [all, setAll] = useState(false);
+  useAddressed('signal-alerts', 'start');
   useEffect(() => {
     let alive = true;
     const load = () => fetchAlerts().then((f) => alive && setFeed(f));
@@ -23,11 +27,11 @@ export default function AlertsPage() {
     return () => { alive = false; clearInterval(id); };
   }, []);
   const failed = KINDS.filter((k) => feed?.failed.has(k)).map((k) => LABEL[k]).join(', ');
-  const shown = (feed?.events ?? []).filter((e) => (kind === 'all' || e.kind === kind) && !(passedOnly && e.kind === 'signal' && !e.passed)).slice(0, 60);
+  const list = (feed?.events ?? []).filter((e) => (kind === 'all' || e.kind === kind) && !(passedOnly && e.kind === 'signal' && !e.passed)).slice(0, 60);
+  const shown = all ? list : list.slice(0, 10);
   return (
     <main className="wrap grid alerts-page">
-      <div className="top"><div className="left"><h1>Alerts</h1><span className="muted">What the signals, the agents, your alert rules and the follow-through watches flagged. <Link href="/settings#alerts">Choose instruments and channels in Settings.</Link></span></div></div>
-      <AlertRules />
+      <div className="top"><div className="left"><h1>Alerts</h1><span className="muted">What the signals, the agents, your alert rules and the follow-through watches flagged. <Link href="/settings#notifications">{t('Choose channels in Settings.')}</Link></span></div></div>
       <Card title="Recent" aside={
         <span className="small chips" style={{ alignItems: 'center' }}>
           <select value={kind} onChange={(e) => setKind(e.target.value as AlertKind | 'all')} aria-label="Kind" data-copilot="Kind">
@@ -50,8 +54,11 @@ export default function AlertsPage() {
             ))}</tbody>
           </table></div>
         )}
+        {list.length > 10 && <button type="button" className="linkish" onClick={() => setAll(!all)}>{all ? t('Show fewer') : t('Show all {n}', { n: list.length })}</button>}
       </Card>
+      <AlertRules />
       <Watches />
+      <WatchersCard />
     </main>
   );
 }

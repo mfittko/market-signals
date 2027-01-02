@@ -1,14 +1,14 @@
 'use client';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { useAddressed } from '@/lib/alerts';
 import { loadSettings, useSettings, type GoSettings } from '@/lib/settings';
+import { t } from '@/lib/text';
 import { Loading } from '@/components/ui';
 
-const TABS = [['models', 'Models'], ['providers', 'Providers'], ['filter', 'Filter'], ['alerts', 'Alerts'], ['theme', 'Theme']] as const;
+const TABS = [['models', 'Models'], ['providers', 'Providers'], ['filter', 'Filter'], ['notifications', 'Notifications'], ['theme', 'Theme']] as const;
 type Tab = (typeof TABS)[number][0];
 type Area = [Tab, ReactNode];
-const tabOf = (hash: string): Tab => (hash === 'notifications' ? 'alerts' : TABS.find(([tab]) => tab === hash)?.[0] ?? 'models');
+const tabOf = (hash: string): Tab => (hash === 'alerts' || hash === 'notifications' ? 'notifications' : TABS.find(([tab]) => tab === hash)?.[0] ?? 'models');
 
 type Loaded = { s: GoSettings['settings']; busy: boolean; reload: () => Promise<boolean>; epoch: number };
 // A page whose cards show the settings. row stands above the title, and aside beside it.
@@ -69,7 +69,6 @@ export function SettingsTabs({ cards }: { cards: Area[] }) {
   // the menu link to this page removes the hash without a hashchange, and only the router reports that
   const navigated = useSearchParams();
   useEffect(() => { if (!location.hash) setHash(''); }, [navigated]);
-  useAddressed(hash === 'notifications' ? hash : '', 'start');
 
   const onKey = (e: KeyboardEvent) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
@@ -87,7 +86,7 @@ export function SettingsTabs({ cards }: { cards: Area[] }) {
     <>
       <div className="settings-tabs" role="tablist" aria-label="Settings" data-copilot="Tab" onKeyDown={onKey}>
         {TABS.map(([tab, name]) => <button key={tab} type="button" value={name} role="tab" id={`settings-tab-${tab}`} aria-controls="settings-area"
-          aria-selected={tab === selected} tabIndex={tab === selected ? 0 : -1} onClick={() => setHash(tab)}>{name}</button>)}
+          aria-selected={tab === selected} tabIndex={tab === selected ? 0 : -1} onClick={() => setHash(tab)}>{tab === 'notifications' ? t('Notifications') : name}</button>)}
       </div>
       <div className="grid settings-area" id="settings-area" role="tabpanel" aria-labelledby={`settings-tab-${selected}`}>
         {cards.map(([tab, card], i) => <div key={i} data-tab={tab} hidden={tab !== selected}>{card}</div>)}
