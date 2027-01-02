@@ -1936,7 +1936,7 @@ scenario('each card shows the change as the server read it, runs with the keyboa
   }
 });
 
-scenario('an open page Bots shows a bot and an open Settings page the messages of a pair as the click on a card left them, and its next save works', async (page) => {
+scenario('an open page Bots shows a bot and an open Alerts page the messages of a pair as the click on a card left them, and its next save works', async (page) => {
   const chats = await holdChats(page), pair = 'SMOKE/TEST|M5', object = 'SMOKE/TEST M5', saves = [], sent = [];
   let revision = 4, answer, down = false;
   const settings = { watchers: pair, bot: { reviewTriggerPct: 2, bots: { [pair]: { enabled: true, allocationPct: 20 }, 'WTICO/USD|M5': { enabled: false } } } };
@@ -2017,7 +2017,7 @@ scenario('an open page Bots shows a bot and an open Settings page the messages o
     for (const part of held) await expect(part).toBeVisible();
   };
   for (const [n, name, path, control, step] of [[2, 'Bots page', '/bots', box, { ...bot('off', { status: 500, json: { error: 'internal error' } }, 'The result is unknown. Check the Bots page.', ['The bot has no open position.']), failedRead }],
-    [3, 'Settings page', '/settings#alerts', alerts, messages('off', { status: 502, body: 'Bad Gateway' }, 'The result is unknown. Check the Settings page.')]]) {
+    [3, 'Alerts page', '/alerts#signal-alerts', alerts, messages('off', { status: 502, body: 'Bad Gateway' }, 'The result is unknown. Check the Alerts page.')]]) {
     if (path !== '/bots') await goTo(page, path);
     const card = await run(n, control, step), link = card.getByRole('link', { name, exact: true });
     await expect(link).toHaveAttribute('href', path);
@@ -2457,15 +2457,18 @@ scenario('the rules card and a rule draft show whether phone messages are on', a
   if (!await alertRulesCard(page).getByRole('link', { name: 'SMOKE/TEST M5', exact: true }).isVisible()) throw new Error(`${current}: a failed read closes the list of Add a rule`);
 
   stored = {};
-  // so low that the page scrolls to the card, and above 500 px, so that it is no landscape phone
+  // above 500 px, so that it is no landscape phone
   await page.setViewportSize({ width: 390, height: 501 });
   await page.reload({ waitUntil: 'load' });
   await press(alertRulesCard(page).getByRole('link', { name: 'Turn on phone messages', exact: true }), 'Turn on', 'console.log');
   await page.waitForURL(BASE + '/settings#notifications', { timeout: WAIT_MS });
   const card = page.locator('#notifications');
   await see(card, 'Alerts and notifications', 'console.log');
-  await page.waitForFunction(() => { const { top } = document.getElementById('notifications').getBoundingClientRect(); return top >= document.querySelector('.nav').getBoundingClientRect().bottom && top < 100; }, null, { timeout: WAIT_MS })
-    .catch(() => { throw new Error(`${current}: the link does not show the notifications card`); });
+  const [top, bottom, nav, height] = await card.getByRole('heading', { name: 'Alerts and notifications', exact: true }).evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return [box.top, box.bottom, document.querySelector('.nav').getBoundingClientRect().bottom, innerHeight];
+  });
+  if (top < nav || bottom > height) throw new Error(`${current}: the link shows the notifications card at ${top} to ${bottom}, with the menu end at ${nav} and the window end at ${height}`);
 });
 
 scenario('a fired or expired rule is used again with a new expiry and the same conditions', async (page) => {

@@ -167,10 +167,10 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   With Pushover off, Go records an alert with `notified` = 1 and sends nothing. A save on the console Settings page
   reaches this store at once. Node also reads the three values from its environment, and Go does not. The macOS alert
   of the Node engine ends at the handover. Pushover and the console notifications remain.
-- The console notifications are on, if you want them after the handover. Open Settings in each browser that you use.
-  Under "Alerts and notifications", allow notifications and tick "Signals sent as alerts, new alert rule fires, and
-  follow-through watches". The console raises a notification only while one of its tabs is open. Tick the pairs that you
-  want alerts for under "Signal alerts per instrument". The pair of a bot has the same box in its row on the page Bots. When no pair is stored, Go still watches the default pair, which is
+- The console notifications are on, if you want them after the handover. Open Settings, tab Notifications, in each
+  browser that you use. Under "Alerts and notifications", allow notifications and tick "Signals sent as alerts, new alert
+  rule fires, and follow-through watches". The console raises a notification only while one of its tabs is open. On the
+  page Alerts, tick the pairs that you want alerts for under "Signal alerts per instrument". The pair of a bot has the same box in its row on the page Bots. When no pair is stored, Go still watches the default pair, which is
   `instrument` and `granularity` of the settings, else `BCO/USD` on M5 (`platform/internal/scheduler/cadence.go`), and
   the console shows its signals.
 - The filter provider has a Go backend. This query prints `provider` and `llmFallbackProvider` from the Go store:

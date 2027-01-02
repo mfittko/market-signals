@@ -625,7 +625,7 @@ const RULES = BASE + '/api/v1/alert-rules';
 const rulesCard = (page) => page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Alert rules' }) });
 const ruleRow = (page, id) => rulesCard(page).getByRole('listitem').filter({ has: page.getByRole('button', { name: new RegExp(`^(Edit|Use again) rule ${id}$`) }) });
 const seeRule = (page, id, text) => ruleRow(page, id).getByText(text).first().waitFor({ timeout: SETTLE_CAP_MS });
-const seeFeed = (page) => page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Recent' }) }).getByText('proposes to open').first().waitFor({ timeout: SETTLE_CAP_MS });
+const seeFeed = (page) => page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Recent' }) }).locator('.feed tbody tr').first().waitFor({ timeout: SETTLE_CAP_MS });
 const callRules = async (method, path, body) => {
   const res = await fetch(RULES + path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (!res.ok) throw new Error(`${method} /alert-rules${path} answered ${res.status}: ${await res.text()}`);
@@ -634,7 +634,7 @@ const callRules = async (method, path, body) => {
 const storedRule = async (id) => (await getJSON('/api/v1/alert-rules')).rules.find((r) => r.id === id);
 
 Object.assign(PAGE_CHECKS, {
-  'alert rules show their state in plain words above the feed': async (page) => {
+  'alert rules show their state in plain words below the feed, and the cards stand in their order': async (page) => {
     const base = {
       version: 1, instrument: 'SMOKE/TEST', timeframe: 'M5', cooldownBars: 5, mode: 'once', expiresAt: '2026-12-29T10:00:00.123456Z', muted: false, state: 'active', reason: '', lastFire: null,
       conditions: [{ kind: 'close_beyond', dir: 'below', level: 91.69, threshold: 0 }, { kind: 'volume_ratio', threshold: 1.5 }],
@@ -675,6 +675,8 @@ Object.assign(PAGE_CHECKS, {
     await rulesCard(page).getByText('Phone messages: off').waitFor({ timeout: SETTLE_CAP_MS }); // the seed stores no Pushover key
     await rulesCard(page).getByText('a bar that opened more than three bars before the check is never evaluated').waitFor({ timeout: SETTLE_CAP_MS });
     await seeFeed(page);
+    const order = await page.locator('main section.card').evaluateAll((cards) => cards.map((card) => card.querySelector('h2')?.textContent.replace(/ \(.*/, '')));
+    expect(order.join() === 'Recent,Alert rules,Follow-through watches,Signal alerts per instrument', `the cards are in the order ${order}`);
     await page.getByRole('button', { name: 'Edit rule 1', exact: true }).click();
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width <= VIEWPORTS.phone.width, `the page is ${width} px wide at phone width`);
@@ -1054,6 +1056,9 @@ Object.assign(PAGE_CHECKS, {
   }])),
   'a feed row on a phone shows time and delivery above the full text over the card width': async (page) => {
     await openFeed(page, VIEWPORTS.phone);
+    expect(await page.locator('.feed tbody tr').count() === 10, 'the feed does not start with 10 rows');
+    await page.getByRole('button', { name: 'Show all 60', exact: true }).click();
+    await page.locator('.feed tbody tr').nth(59).waitFor({ timeout: SETTLE_CAP_MS });
     const { rows, scroll, view } = await page.locator('.feed').evaluate((feed) => ({
       scroll: feed.parentElement.scrollWidth, view: feed.parentElement.clientWidth,
       rows: [...feed.tBodies[0].rows].map((r) => {
@@ -1076,6 +1081,7 @@ Object.assign(PAGE_CHECKS, {
   },
   'red marks a failed delivery, and normal states have a neutral colour': async (page) => {
     await openFeed(page);
+    await page.getByRole('button', { name: 'Show all 60', exact: true }).click();
     const { bad, warn, accent, muted } = await colorVars(page);
     const delivery = (id) => colorOf(feedRow(page, `SMOKE/TEST M5 alert rule ${id} fired at close 91.5`).locator('td').last());
     expect(await delivery(1) === bad, `the failed delivery has the colour ${await delivery(1)}`);
@@ -1100,6 +1106,7 @@ Object.assign(PAGE_CHECKS, {
   },
   'hide filtered-out signals hides exactly the signals that the filter held back': async (page) => {
     await openFeed(page);
+    await page.getByRole('button', { name: 'Show all 60', exact: true }).click();
     const filter = page.getByRole('checkbox', { name: 'hide filtered-out signals' });
     const titles = () => page.locator('.feed tbody a').allTextContents();
     const expectTitles = async (state, shown, hidden) => {
@@ -1115,6 +1122,48 @@ Object.assign(PAGE_CHECKS, {
     await expectTitles('off', [...PASSED, ...HELD_BACK, 'SMOKE/TEST M5 alert rule 1 fired at close 91.5'], []);
     await filter.check();
     await expectTitles('on again', PASSED, HELD_BACK);
+  },
+  'the feed shows 10 alerts first, all after a press, and keeps the choice on the next read': async (page) => {
+    const alerts = Array.from({ length: 12 }, (_, i) => ({ ...signal(0, 'alert', 1), time: minute(200 + i), price: 100 + i }));
+    const answers = {
+      desk: { instruments: [{ symbol: 'SMOKE/TEST', name: 'Smoke test' }] }, settings: { revision: 1, settings: { watchers: 'SMOKE/TEST|M5' } },
+      signals: { signals: alerts }, runs: { runs: [] }, portfolio: { portfolio: { trades: [], positions: [] } }, 'alert-rules': { ok: true, rules: [] }, watches: { ok: true, watches: [] },
+    };
+    let reads = 0;
+    await page.clock.install();
+    await page.route(/\/api\/v1\/(?:desk|settings|signals|runs|portfolio|alert-rules|watches)(?:\?|$)/, (route) => {
+      const path = new URL(route.request().url()).pathname.slice('/api/v1/'.length);
+      if (path === 'signals') reads++;
+      return route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: answers[path] });
+    });
+    await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+    const rows = page.locator('.feed tbody tr');
+    await rows.first().waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await rows.count() === 10, `the feed shows ${await rows.count()} rows before the press`);
+    const titles = await page.locator('.feed tbody a').allTextContents();
+    expect(titles[0] === 'Buy flip SMOKE/TEST M5 at 111' && titles[9] === 'Buy flip SMOKE/TEST M5 at 102', `the newest first rows are ${titles.join(' | ')}`);
+    await page.getByRole('button', { name: 'Show all 12', exact: true }).click();
+    await rows.nth(11).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await rows.count() === 12, `the feed shows ${await rows.count()} rows after the press`);
+    const before = reads, next = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/signals');
+    await page.clock.fastForward(31_000);
+    await next;
+    await rows.nth(11).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(reads > before && await rows.count() === 12, `after the next read the feed shows ${await rows.count()} rows, with ${reads - before} reads`);
+    await page.getByRole('button', { name: 'Show fewer', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByRole('button', { name: 'Show fewer', exact: true }).click();
+    await rows.nth(11).waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+    expect(await rows.count() === 10, `the feed shows ${await rows.count()} rows after Show fewer`);
+    expect(await page.getByRole('button', { name: 'Show all 12', exact: true }).count() === 1, 'the button after Show fewer is not Show all 12');
+    // a feed of 10 rows or fewer shows no Show all button
+    answers.signals = { signals: alerts.slice(0, 10) };
+    const ten = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/signals');
+    await page.clock.fastForward(31_000);
+    await ten;
+    await page.locator('.feed tbody a').filter({ hasText: 'Buy flip SMOKE/TEST M5 at 109' }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await page.locator('.feed tbody a').filter({ hasText: 'Buy flip SMOKE/TEST M5 at 111' }).count() === 0, 'the 10-row feed still shows the newest alert of the 12-row read');
+    expect(await page.getByRole('button', { name: /^Show (?:all|fewer)/ }).count() === 0, 'a feed of 10 rows shows a Show all button');
+    expect(await rows.count() === 10, `a feed of 10 rows shows ${await rows.count()} rows`);
   },
   'no page shows AM or PM in an en-US browser': async (page) => {
     await stubFeed(page);
@@ -1194,6 +1243,7 @@ Object.assign(PAGE_CHECKS, {
   },
   'the menu covers no item that the keyboard reaches backwards on a phone, and the ring of a feed link is inside the link': async (page) => {
     await openFeed(page, VIEWPORTS.phone);
+    await page.getByRole('button', { name: 'Show all 60', exact: true }).click();
     await page.locator('.feed a').last().focus();
     const covered = [];
     const feedRings = [];
@@ -1807,7 +1857,6 @@ Object.assign(PAGE_CHECKS, {
     const laptop = { width: 1728, height: 1000 }, desktop = { width: 2560, height: 1300 };
     for (const [viewport, open, part, pairs] of [
       [laptop, settings('/bots'), bot, [['NAS100/USD M15', 'EUR/USD H1'], ['WTICO/USD M5', 'XAG/USD M15']]], // the paused ones first
-      [laptop, settings('/settings#alerts'), card, [[/^Signal alerts per instrument/, 'Alerts and notifications']]],
       [laptop, settings('/settings#models'), card, [['Chat and model', 'Model of the alert filter']]],
       [laptop, portfolio, card, [['Equity', 'Open positions (1)'], ['Equity', 'Closed trades (1)'], ['Equity', /^Agent positions/]]],
       [laptop, () => openFeed(page), card, [['Alert rules', 'Recent'], ['Follow-through watches', 'Recent']]],
@@ -1852,22 +1901,23 @@ Object.assign(PAGE_CHECKS, {
   },
   'the menu scrolls away on a landscape phone only, and a link to a card shows its title': async (page) => {
     const title = page.getByRole('heading', { name: 'Alerts and notifications', exact: true });
-    // 501 px is the lowest screen that keeps the menu, and the tab Alerts is higher than it by more than the scroll below
+    // 501 px is the lowest screen that keeps the menu, and the card of the Notifications tab is higher than it by more than the scroll below
     for (const viewport of [...Object.values(LANDSCAPE), ...[VIEWPORTS.phone.width, 768, VIEWPORTS.desktop.width].map((width) => ({ width, height: 501 }))]) {
       await page.setViewportSize(viewport);
       const away = viewport.height <= 500, size = `at ${viewport.width} by ${viewport.height} px`;
-      // the menu and the title after a scroll to the end, and after a link to the card
+      // both addresses open the Notifications tab with the title of its card in view
       for (const hash of ['#alerts', '#notifications']) {
         await page.goto('about:blank'); // a change of the hash alone loads no page
         await page.goto(`${BASE}/settings${hash}`, { waitUntil: 'load' });
         await title.waitFor({ timeout: SETTLE_CAP_MS });
-        if (hash === '#alerts') await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
-        await page.waitForFunction(() => scrollY > 100, null, { timeout: SETTLE_CAP_MS });
         const menu = await page.locator('.nav').boundingBox();
-        expect(away ? menu.y + menu.height <= 0 : menu.y === 0, `${size} the menu is at ${JSON.stringify(menu)}`);
-        if (hash === '#alerts') continue;
         const box = await title.boundingBox();
-        expect(box.y >= Math.max(0, menu.y + menu.height) && box.y + box.height <= viewport.height, `${size} the title is at ${JSON.stringify(box)}, the menu at ${JSON.stringify(menu)}`);
+        expect(box.y >= Math.max(0, menu.y + menu.height) && box.y + box.height <= viewport.height, `${size} ${hash}: the title is at ${JSON.stringify(box)}, the menu at ${JSON.stringify(menu)}`);
+        if (hash === '#notifications') continue;
+        await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+        await page.waitForFunction(() => scrollY > 100, null, { timeout: SETTLE_CAP_MS });
+        const scrolled = await page.locator('.nav').boundingBox();
+        expect(away ? scrolled.y + scrolled.height <= 0 : scrolled.y === 0, `${size} the menu is at ${JSON.stringify(scrolled)}`);
       }
     }
   },
@@ -2189,7 +2239,8 @@ const openSettings = async (page, path = '/settings') => {
   await page.goto('about:blank'); // a change of the hash alone loads no page
   await page.goto(BASE + path, { waitUntil: 'load' });
   // attached, because the tabs hide the cards of the other areas
-  for (const name of path === '/bots' ? ['Resume NAS100/USD M15 paper bot', 'Resume EUR/USD H1 paper bot'] : ['EUR/USD H1 alerts']) await page.locator(`[aria-label="${name}"]`).waitFor({ state: 'attached', timeout: SETTLE_CAP_MS });
+  const waits = path === '/bots' ? ['[aria-label="Resume NAS100/USD M15 paper bot"]', '[aria-label="Resume EUR/USD H1 paper bot"]'] : ['section.card h2'];
+  for (const selector of waits) await page.locator(selector).first().waitFor({ state: 'attached', timeout: SETTLE_CAP_MS });
 };
 const deskTile = (page, name) => page.locator('.tile').filter({ has: page.getByRole('heading', { name, exact: true }) });
 const tileNames = (page) => page.locator('a.card.inst h3').allInnerTexts();
@@ -2584,7 +2635,7 @@ Object.assign(PAGE_CHECKS, {
   'a link to a card of the Settings page and to the page Bots shows its title on a landscape phone': async (page) => {
     for (const viewport of Object.values(LANDSCAPE)) {
       await page.setViewportSize(viewport);
-      for (const [path, name] of [['/bots', 'Paper bots'], ['/settings#notifications', 'Alerts and notifications']]) {
+      for (const [path, name] of [['/bots', 'Paper bots'], ['/settings#notifications', 'Alerts and notifications'], ['/settings#alerts', 'Alerts and notifications']]) {
         await openSettings(page, path);
         const { top, bottom, menu, screen } = await page.getByRole('heading', { name, exact: true }).evaluate((el) => {
           const box = el.getBoundingClientRect();
@@ -2599,11 +2650,11 @@ Object.assign(PAGE_CHECKS, {
     await openSettings(page);
     const tabs = page.getByRole('tab');
     const names = await tabs.allTextContents();
-    expect(names.join() === 'Models,Providers,Filter,Alerts,Theme', `the tabs are ${names}`);
+    expect(names.join() === 'Models,Providers,Filter,Notifications,Theme', `the tabs are ${names}`);
     for (const name of [...names, 'Bots']) {
       await (name === 'Bots' ? openSettings(page, '/bots') : page.getByRole('tab', { name, exact: true }).click());
       if (name !== 'Bots') await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-      if (name === 'Alerts') await page.getByRole('checkbox', { name: 'EUR/USD H1 alerts', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      if (name === 'Notifications') await page.getByRole('link', { name: 'Signal alerts per instrument', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       // at 721 px, the smallest width with one row for each bot, the row has the least space
       const faults = await measureLayout(page, name === 'Bots' ? [...LAYOUT_SIZES, ...[561, 720, 721].map((width) => ({ ...VIEWPORTS.desktop, width }))] : undefined);
       expect(!faults.length, `${name}: ${faults.join('; ')}`);
@@ -2681,7 +2732,7 @@ Object.assign(PAGE_CHECKS, {
   },
   'the links on the Alerts page and on a failed run open their tab of Settings': async (page) => {
     for (const [link, tab, card, other] of [
-      ['Choose instruments and channels in Settings.', 'Alerts', 'Alerts and notifications', 'Chat and model'],
+      ['Choose channels in Settings.', 'Notifications', 'Alerts and notifications', 'Chat and model'],
       ['Open Settings', 'Models', 'Chat and model', 'Alerts and notifications'],
     ]) {
       await stubDesk(page, deskState());

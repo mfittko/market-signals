@@ -305,8 +305,8 @@ func TestARefusedSwitchOfAPairGivesNoCard(t *testing.T) {
 		"already off":                   {nil, bot("WTICO/USD M5", false), "the bot of WTICO/USD M5 is already off, so nothing changed"},
 		"a flat bot block":              {flat, bot("WTICO/USD M5", false), "add the bot on the page Bots"},
 		"no bot":                        {func(b *botChat) { b.entry(nil) }, bot("WTICO/USD M5", true), "add the bot on the page Bots"},
-		"messages of an unwatched pair": {nil, messages("EUR/USD M5", false), "pair: not watched, expected one of: WTICO/USD M5 on. For another pair, tell the operator: watch the pair in Settings"},
-		"messages without a timeframe":  {nil, messages("WTICO/USD", false), "pair: not watched, expected one of: WTICO/USD M5 on. For another pair, tell the operator: watch the pair in Settings"},
+		"messages of an unwatched pair": {nil, messages("EUR/USD M5", false), "pair: not watched, expected one of: WTICO/USD M5 on. For another pair, tell the operator: watch the pair on the page Alerts"},
+		"messages without a timeframe":  {nil, messages("WTICO/USD", false), "pair: not watched, expected one of: WTICO/USD M5 on. For another pair, tell the operator: watch the pair on the page Alerts"},
 		"messages without a direction":  {nil, toolCalls("run_action", `{"action":"switch_pair_messages","pair":"WTICO/USD M5"}`), "on: expected true or false"},
 		"messages that are on":          {nil, messages("WTICO/USD M5", true), "the messages of WTICO/USD M5 are already on, so nothing changed"},
 		"a fund in M1 of an older store": {func(b *botChat) {
