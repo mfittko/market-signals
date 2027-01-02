@@ -1,0 +1,1 @@
+- Research: the new command `research-replay` lists the earlier New York sessions on which a fixed WTI plan can be checked at the same clock time, with the reason count for each other day and the assumption that each bar was available at its end (#958)
