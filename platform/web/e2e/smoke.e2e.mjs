@@ -4665,7 +4665,7 @@ for (const view of ['slim', ...TILES]) PAGE_CHECKS[`the lines of "Slim" in the v
   await storeView(page, view);
   await openSplit(page, loneState(), { favs: ['DE30/EUR'] });
   await seesText(page, 'OLD/USD');
-  // the first width can leave the height of a screen below the rows at the second one
+  // the widths start wide, because WebKit can keep the height of the list from its first layout when the page gets narrow
   for (const width of [1440, 390, 1440, 844, 390]) {
     await page.setViewportSize(REVIEW_SIZES.find((size) => size.width === width));
     await priced(page);

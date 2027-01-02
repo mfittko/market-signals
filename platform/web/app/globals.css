@@ -272,7 +272,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .split-chart > :is(.mini-spin, .muted) { display: grid; align-content: center; height: 100% !important; min-height: 0 !important; } /* also the inline sizes of MiniCandles */
 .split-chart:has(> .muted) { display: grid; height: auto; min-height: var(--chart); } /* a sentence can need more height than a chart */
 /* Slim: lines without candles in as many columns as fit. The list draws its border over the lines, so that no column moves. */
-.slim { columns: 520px auto; column-gap: 0; column-rule: 1px solid var(--border); position: relative; border: 0; overflow: hidden; }
+.slim { columns: 520px auto; column-gap: 0; column-rule: 1px solid var(--border); orphans: 1; widows: 1; /* the rows count as lines of text, and with the usual 2 Chromium keeps a list of two rows in one column */ position: relative; border: 0; overflow: hidden; }
 .slim::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--border); border-radius: inherit; pointer-events: none; }
 .slim .split-row { display: inline-grid; width: 100%; vertical-align: top; /* an inline box is never split between columns; with `break-inside` WebKit keeps an old height of the list after the width changes */ border-top: 1px solid var(--border); } .slim .split-row > a { display: flex; gap: 0 12px; }
 /* During a search the lines fill from left to right, so that a late match at the end moves no line. A grid has no column rule, so each line draws it at its right edge, and in the last column it lies under the border of the list. */
