@@ -2408,7 +2408,7 @@ and the limit, and the bot can still open a smaller trade. With every other refu
 |---|---|---|
 | A field is missing, unknown, repeated or wrong, or the stop is on the wrong side or inside the spread | 400 `plan_refused` | Correct the field that the text names |
 | The pair cannot have a paper bot | 400 `pair_unsupported` | Choose an instrument of the Desk in M5, M15 or M30 |
-| No paper account exists | 409 `no_paper_account` | [Start a new copy](#start-a-new-copy) |
+| No paper account exists | 409 `no_paper_account` | Stop the api. Import a Node paper book into this database with `go run ./cmd/ledger-import --book <file> --db <database file> --commit`, or start the api with a new, empty database file and keep the old file ([Start a new copy](#start-a-new-copy)). A restart with the present file creates no account, because the file already has instruments. |
 
 The preview leaves out the rules of the bot itself (off, paused, no strategy, paid decisions off), the check that the pair is
 watched, and the target, which changes neither the size nor the loss. A bot can also choose a smaller size. The ledger checks

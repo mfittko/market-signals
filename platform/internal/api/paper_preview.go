@@ -96,7 +96,7 @@ func (s *Server) paperPreview(w http.ResponseWriter, r *http.Request) {
 	preview, err := ledger.Preview(ctx, s.st.DB, in, time.Now())
 	switch {
 	case errors.Is(err, ledger.ErrNoAccount):
-		refuse(http.StatusConflict, "no_paper_account", `No paper account exists. Create one as platform/README.md describes in "Start a new copy".`)
+		refuse(http.StatusConflict, "no_paper_account", "No paper account exists. Stop the api. Then import a Node paper book into this database with cmd/ledger-import and --commit, or start the api with a new, empty database file and keep the old file.")
 	case errors.Is(err, ledger.ErrSide):
 		where := "below"
 		if side == "short" {

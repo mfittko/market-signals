@@ -84,7 +84,8 @@ func TestPaperPreviewNamesAPairWithoutABotAndAMissingAccount(t *testing.T) {
 			t.Errorf("%s: %d %s", pair, w.Code, w.Body)
 		}
 	}
-	if w := getPreview(s, "instrument=WTICO/USD&granularity=M5"); answer(w) != "409 no_paper_account" || !strings.Contains(w.Body.String(), "Start a new copy") {
+	if w := getPreview(s, "instrument=WTICO/USD&granularity=M5"); answer(w) != "409 no_paper_account" ||
+		!strings.Contains(w.Body.String(), "cmd/ledger-import and --commit, or start the api with a new, empty database file") {
 		t.Errorf("no account: %d %s", w.Code, w.Body)
 	}
 	s.cfg.SpreadsFile = ""
