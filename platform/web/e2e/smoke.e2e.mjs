@@ -23,7 +23,7 @@
 // the market filter on a phone, the colours of the results, the messages, the next step without a bot or agent, the search and the list.
 // Two more Desk checks open 64 instruments and count the requests of those near the screen, away from it and after a return. The
 // checks of the Desk "Split" open 64 instruments with prepared answers and read its sections, categories, texts, parts, prices, search and requests
-// in each of the four views, then the choice, the heights, the candles and the timeframe of the views, and the marks, facts and places of the tiles,
+// in each of the four views, and compare the size of the rows and tiles before and after the answers, then the choice, the heights, the candles and the timeframe of the views, and the marks, facts and places of the tiles,
 // and at last the order that rests, its button, and the way back from an instrument. The
 // landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
@@ -3459,13 +3459,15 @@ const splitState = (more = {}) => ({
 });
 // as many bars as the api sends, the last one still open; each answer needs new ones, because a price moves the last bar only until its end
 const openBars = () => Array.from({ length: 480 }, (_, i) => ({ time: minutesAgo((479 - i) * 5), open: 93, high: 93.5, low: 92.5, close: i % 2 ? 93.2 : 92.8, volume: 1, complete: i < 479 }));
-// opens it and returns the list of the requests for a price, which grows, and in `live` those for candles; `price` and `live` change the answer for a slug
-const openSplit = async (page, state, { viewport = VIEWPORTS.desktop, favs = [], price = () => ({}), live = () => ({}) } = {}) => {
+// opens it and returns the list of the requests for a price, which grows, and in `live` those for candles; `price` and `live` change the answer for a slug,
+// and an answer waits for the promise that `hold` gives for 'price' or 'live'
+const openSplit = async (page, state, { viewport = VIEWPORTS.desktop, favs = [], price = () => ({}), live = () => ({}), hold = () => {} } = {}) => {
   const asked = Object.assign([], { live: [] });
   await stubDesk(page, state);
-  await page.route(/\/instruments\/[^/]+\/(?:price$|live\?)/, (route) => {
+  await page.route(/\/instruments\/[^/]+\/(?:price$|live\?)/, async (route) => {
     const [slug, what] = new URL(route.request().url()).pathname.split('/').slice(-2);
     if (what === 'price') asked.push(slug); else asked.live.push(slug);
+    await hold(what);
     return route.fulfill(what === 'price' ? { json: { mid: 93.02, prevMid: 93, time: new Date().toISOString() }, ...price(slug) } : { json: { ...fixture['GET /instruments/*/live'], candles: openBars() }, ...live(slug) });
   });
   await page.addInitScript((list) => { for (const [key, value] of [['ms-desk', 'split'], ['ms-desk-favs', list]]) if (!localStorage.getItem(key)) localStorage.setItem(key, value); }, JSON.stringify(favs));
@@ -3737,6 +3739,53 @@ const LIST_CHECKS = {
     await price.getByText('97', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     expect(await price.innerText() === '97' && /\bsplit-price(?: price)?$/.test(await price.getAttribute('class')), `after the market opens the price is "${await price.innerText()}"`);
     await last(97);
+  },
+  'no row, tile, chart or name of the Desk "Split" changes its size or its place in the row when its candles and its price arrive, also after a scroll down and back': async (page, view) => {
+    const old = (mid) => ({ json: { mid, prevMid: 1, time: minutesAgo(600) } });
+    // a live price, an old one beside many facts and beside one, the last one of a closed market, none, and one of eight digits, which may take more room
+    const ANSWERS = { 'EUR/USD': {}, 'XAU/USD': old(4193.55), 'XAG/USD': old(48.215), 'ALP/QQQ': closedMarket({ mid: 336.95, time: minutesAgo(600) }), 'ALP/SPY': closedMarket(), 'BTC/USD': old(123456.78) }, LONG = 'BTC/USD';
+    const price = (slug) => Object.entries(ANSWERS).find(([symbol]) => symbol.toLowerCase().replace('/', '-') === slug)?.[1] ?? {};
+    // the size of each row or tile and the place and the size of its parts, before all its name; the last part is the spinner or the drawn candles
+    const boxes = () => page.evaluate((item) => Object.fromEntries([...document.querySelectorAll(`${item}:has(> .fav)`)].map((el) => {
+      const cell = el.getBoundingClientRect();
+      return [el.querySelector('.fav').dataset.fav, ['.split-name', '.split-facts', '.split-chart', '.split-chart > *'].map((part) => el.querySelector(part)?.getBoundingClientRect()).flatMap((r) => (r?.width ? [r.left - cell.left, r.top - cell.top, r.width, r.height] : [])).concat(cell.width, cell.height)];
+    })), ITEM);
+    for (const viewport of [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], VIEWPORTS.desktop]) {
+      const gates = {}, close = (what) => { gates[what] = Promise.withResolvers(); };
+      for (const what of ['price', 'live']) close(what);
+      await page.clock.setFixedTime(new Date()); // so the age of a signal keeps its width
+      await openSplit(page, fullState(), { viewport, favs: Object.keys(ANSWERS), price, hold: (what) => gates[what].promise });
+      for (const text of ['Price data stopped', 'Bot paused · M15']) await seesText(page, text);
+      const start = await boxes();
+      let unknown = Object.keys(ANSWERS);
+      for (const when of ['the load', 'the way back']) {
+        // the candles come first, and then the price of each instrument
+        gates.live.resolve();
+        for (const open of [false, true]) {
+          if (open) gates.price.resolve();
+          for (const symbol of Object.keys(ANSWERS)) {
+            const row = page.locator(ITEM).filter({ has: page.locator(`[data-fav="${symbol}"]`) });
+            await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+            if (BARS[view]) await row.getByRole('img').waitFor({ timeout: SETTLE_CAP_MS });
+            if (open) await priced(page); else await still(page, 50); // a row that comes back drops its old price first
+            const text = await row.locator('.split-price').innerText(), now = await boxes(), at = `${viewport.width} px, ${when}, ${symbol} "${text}"`;
+            expect(open ? text !== '–' : text === '–' || !unknown.includes(symbol), `${at}: the price is ${open ? 'missing' : 'there too early'}`);
+            const moved = Object.keys(start).filter((s) => !(open && s === LONG) && start[s].some((n, i) => Math.abs(n - now[s][i]) > 0.5));
+            expect(!moved.length, `${at}: ${moved.slice(0, 3).map((s) => `${s} from ${start[s].map(Math.round)} to ${now[s].map(Math.round)}`).join('; ')}`);
+            const faults = await page.evaluate(rowFaults);
+            expect(!faults.length, `${at}: ${faults.join('; ')}`);
+          }
+        }
+        close('price');
+        await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+        await still(page);
+        // what is more than 200 px away drops its price when it comes back, but a closed market keeps its last one until the next answer
+        unknown = await page.locator(`${ITEM} > .fav`).evaluateAll((els) => els.filter((el) => el.parentElement.getBoundingClientRect().bottom < -200 && !el.dataset.fav.startsWith('ALP/')).map((el) => el.dataset.fav));
+        expect(unknown.length, `${viewport.width} px: no row or tile left the screen`);
+      }
+      gates.price.resolve();
+      await page.unrouteAll({ behavior: 'wait' });
+    }
   },
   'the search of the Desk "Split" covers categories and groups, and Enter opens the first match': async (page, view) => {
     const box = searchBox(page), select = page.locator('.category'), nowhere = 'No instrument matches.';

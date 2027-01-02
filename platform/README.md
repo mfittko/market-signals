@@ -481,7 +481,10 @@ arrange its parts:
 - The tiles in one line have the same height. During a search each tile keeps its own height, so that a late match at the end
   neither moves nor resizes a tile that already shows.
 - Only a big tile shows the values of the candle below the pointer.
-- In "Rows" below 700 px of page width, the time of an old price stands below the price and beside the chart.
+- Each row and each tile has its final size before its price is known. In "Rows" below 700 px of page width, the chart always
+  leaves room at its right side for the time of an old price and for "Market closed" in two lines. In both tile views the
+  price and its time have a line of their own, and the marks stand below it. "Slim" keeps the room for a price with its time.
+  Only a price with an unusual number of digits can take more room.
 
 Each view stays calm while the operator uses it:
 
