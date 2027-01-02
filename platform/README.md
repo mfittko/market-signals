@@ -1057,7 +1057,7 @@ becomes seven days ahead. The API and the tool share the decoder `parseRule` in
 The card of a rule tells the operator when the pair is not watched, with a link to its chart. It also shows whether phone
 messages are on, which needs the Pushover switch and both stored keys. The operator can edit the expiry.
 
-The Alerts page of the console lists the rules above the feed. Each rule shows its conditions in plain words, its state,
+The Alerts page of the console shows the rules in the card Alert rules, below the Recent feed. Each rule shows its conditions in plain words, its state,
 reason, expiry and last fire with its delivery, which reads `not sent` when that fire queued no message. A `fired` rule
 shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. On a `fired` or
 `expired` rule the button reads "Use again", and an expiry in the past is replaced by one 7 days ahead. Another
@@ -1501,8 +1501,9 @@ Under a message stands its delivery: `pending`, `sent`, `failed`, `not sent`, or
 list is read-only and refreshes every 30 seconds. After a failed read the card shows the error and keeps the last loaded
 watches.
 
-The feed of the Alerts page has one row for each event with a text. The row shows the start time of the bar, the text and
-the delivery, and links to the instrument on M1. While a console tab is open, a new event also raises one browser
+The feed of the Alerts page has one row for each event with a text. It shows the newest 10 rows first and the rest after a
+press on "Show all". The row shows the start time of the bar, the text and the delivery, and links to the instrument on M1.
+While a console tab is open, a new event also raises one browser
 notification in each browser that has the signal preference in Settings on, whether or not a Pushover message was queued.
 An event is new for 30 minutes after its bar opened. A muted event raises none. When the read fails, the feed names
 "Follow-through watches" as not loaded and keeps its other rows.

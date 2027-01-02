@@ -1150,6 +1150,19 @@ Object.assign(PAGE_CHECKS, {
     await rows.nth(11).waitFor({ timeout: SETTLE_CAP_MS });
     expect(reads > before && await rows.count() === 12, `after the next read the feed shows ${await rows.count()} rows, with ${reads - before} reads`);
     await page.getByRole('button', { name: 'Show fewer', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByRole('button', { name: 'Show fewer', exact: true }).click();
+    await rows.nth(11).waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+    expect(await rows.count() === 10, `the feed shows ${await rows.count()} rows after Show fewer`);
+    expect(await page.getByRole('button', { name: 'Show all 12', exact: true }).count() === 1, 'the button after Show fewer is not Show all 12');
+    // a feed of 10 rows or fewer shows no Show all button
+    answers.signals = { signals: alerts.slice(0, 10) };
+    const ten = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/signals');
+    await page.clock.fastForward(31_000);
+    await ten;
+    await page.locator('.feed tbody a').filter({ hasText: 'Buy flip SMOKE/TEST M5 at 109' }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await page.locator('.feed tbody a').filter({ hasText: 'Buy flip SMOKE/TEST M5 at 111' }).count() === 0, 'the 10-row feed still shows the newest alert of the 12-row read');
+    expect(await page.getByRole('button', { name: /^Show (?:all|fewer)/ }).count() === 0, 'a feed of 10 rows shows a Show all button');
+    expect(await rows.count() === 10, `a feed of 10 rows shows ${await rows.count()} rows`);
   },
   'no page shows AM or PM in an en-US browser': async (page) => {
     await stubFeed(page);
