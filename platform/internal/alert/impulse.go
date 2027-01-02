@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"math"
 	"math/big"
@@ -17,6 +16,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/say"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
@@ -178,12 +178,13 @@ func decideImpulseHit(in impulseInput, closed []marketdata.Candle) (impulseDecis
 		b, _ := json.Marshal(n)
 		return string(b)
 	}
-	msg := fmt.Sprintf("%s %s volume impulse %s @ %s — 2 bars >=%sx avg volume (last %sx), %s",
-		in.Instrument, in.Granularity, strings.ToUpper(hit.Direction), decimal(hit.Price), decimal(k.Mult),
+	lang := say.Language(in.Settings)
+	msg := say.Format(lang, "%s %s volume impulse %s @ %s — 2 bars >=%sx avg volume (last %sx), %s",
+		in.Instrument, in.Granularity, say.Format(lang, strings.ToUpper(hit.Direction)), decimal(hit.Price), decimal(k.Mult),
 		decimal(hit.VolRatio), at.In(in.Location).Format("15:04"))
 	return impulseDecision{Row: row, Event: &Event{
 		Instrument: in.Instrument, Timeframe: in.Granularity, Kind: kind, BarTime: at, Message: msg,
-		DeepLink: DeepLink(base, in.Instrument, in.Granularity, at, kind),
+		DeepLink: DeepLink(base, in.Instrument, in.Granularity, at, kind), Language: lang,
 	}}, hit
 }
 
@@ -272,7 +273,7 @@ func sendImpulse(ctx context.Context, tx *sql.Tx, n *Notify, inst, gran string, 
 	if err != nil {
 		return err
 	}
-	if facts := impulseFacts(dec.Row, cs, history); facts != "" {
+	if facts := impulseFacts(dec.Row, cs, history, dec.Event.Language); facts != "" {
 		dec.Event.Message += "\n" + facts
 	}
 	return Enqueue(ctx, tx, *dec.Event)
@@ -281,15 +282,19 @@ func sendImpulse(ctx context.Context, tx *sql.Tx, n *Notify, inst, gran string, 
 // impulseFacts is the second line of the sent impulse text, "" when no fact has a value. window is the signal
 // window of the impulse bar and gives the invalidation. history holds the newest impulseFactBars stored bars
 // through the same bar and gives the other facts.
-func impulseFacts(r *Signal, window, history []marketdata.Candle) string {
+func impulseFacts(r *Signal, window, history []marketdata.Candle, lang ...string) string {
+	l := ""
+	if len(lang) > 0 {
+		l = lang[0]
+	}
 	var facts []string
-	add := func(format string, args ...any) { facts = append(facts, fmt.Sprintf(format, args...)) }
+	add := func(format string, args ...any) { facts = append(facts, say.Format(l, format, args...)) }
 	up, bars := r.Signal == "buy", marketdata.IndicatorCandles(history)
 	// Without a bar before the UTC day, the start of the day can be missing from the store.
 	wholeDay := history[0].Time.Before(r.Time.Truncate(24 * time.Hour))
 	if s := indicator.AxisSnapshot(bars, r.Instrument, r.Granularity, ""); s != nil {
 		if v := s.Axes.Direction.EMARegime; v != nil {
-			add("%s regime", *v)
+			add("%s regime", say.Format(l, *v))
 		}
 		if v := s.Axes.TrendStrength.ADX; v != nil {
 			add("ADX %.1f", *v)

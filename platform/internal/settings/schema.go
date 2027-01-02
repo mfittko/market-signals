@@ -64,6 +64,9 @@ const (
 	VoiceInterrupt   = "voiceInterrupt"   // whether speech ends an answer
 )
 
+// Language is the language of the console and push messages: es, de or fr. Unset means English.
+const Language = "language"
+
 // The connection of the Alpaca test account. The key route stores all three together after the test system accepted the key.
 const (
 	AlpacaKeyID   = "ALPACA_PAPER_KEY_ID"
@@ -75,6 +78,7 @@ var schema = func() map[string]spec {
 	s := map[string]spec{
 		NoTradeGate:                 {check: boolean},
 		BotModelCalls:               {check: boolean, goOnly: true},
+		Language:                    {check: language},
 		"provider":                  {check: oneOf(providers...)},
 		"llmFallbackProvider":       {check: oneOf(providers...)},
 		"anthropicThinking":         {check: oneOf("adaptive", "disabled")},
@@ -236,6 +240,15 @@ func text(v any) error {
 		return errors.New("must be a string")
 	}
 	return nil
+}
+
+// language accepts only es, de or fr. An empty or nil value is cleared before this check.
+func language(v any) error {
+	s, _ := v.(string)
+	if s == "es" || s == "de" || s == "fr" {
+		return nil
+	}
+	return errors.New("must be one of es, de, fr. Choose English, Spanish, German or French.")
 }
 
 var symbolRx = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_]{0,31}$`)

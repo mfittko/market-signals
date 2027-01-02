@@ -1,0 +1,101 @@
+package alert
+
+import (
+	"context"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
+)
+
+func TestImpulsePushMessageFollowsTheLanguage(t *testing.T) {
+	last := time.Date(2026, 10, 1, 0, 30, 0, 0, time.UTC)
+	bars := flatBars(200, 5*time.Minute, last, 100, 0.05, 0.04)
+	for _, c := range []struct {
+		lang, main, facts string
+	}{
+		{"", "WTICO/USD M5 volume impulse UP @ 100.04 — 2 bars >=2x avg volume (last 10x), 00:30",
+			"bull regime, ADX 0.0, VWAP +0.35 ATR, RSI 100.0, 0.10 ATR below day high, invalidation 99.7"},
+		{"es", "WTICO/USD M5 impulso de volumen SUBIDA @ 100.04 — 2 barras >=2x volumen medio (última 10x), 00:30",
+			"régimen alcista, ADX 0,0, VWAP +0,35 ATR, RSI 100,0, 0,10 ATR por debajo del máximo del día, invalidación 99.7"},
+		{"de", "WTICO/USD M5 Volumenimpuls AUFWÄRTS @ 100.04 — 2 Balken >=2x Durchschnittsvolumen (letzte 10x), 00:30",
+			"bullisches Regime, ADX 0,0, VWAP +0,35 ATR, RSI 100,0, 0,10 ATR unter dem Tageshoch, Invalidierung 99.7"},
+		{"fr", "WTICO/USD M5 impulsion de volume HAUSSE @ 100.04 — 2 barres >=2x volume moyen (dernière 10x), 00:30",
+			"régime haussier, ADX 0,0, VWAP +0,35 ATR, RSI 100,0, 0,10 ATR sous le plus haut du jour, invalidation 99.7"},
+	} {
+		t.Run(c.lang, func(t *testing.T) {
+			d := testutil.DB(t)
+			if c.lang != "" {
+				setFlipSettings(t, d, map[string]any{"language": c.lang})
+			}
+			ev := notifyImpulse(t, d, "WTICO/USD", "M5", bars)
+			if ev.Language != c.lang {
+				t.Errorf("language %q, want %q", ev.Language, c.lang)
+			}
+			if want := c.main + "\n" + c.facts; ev.Message != want {
+				t.Errorf("message\n%s\nwant\n%s", ev.Message, want)
+			}
+		})
+	}
+}
+
+func TestPushoverLinkTitleFollowsTheEventLanguage(t *testing.T) {
+	const base = "https://desk.example/console"
+	chart := DeepLink(base, "WTICO/USD", "M5", time.Unix(0, 0), "volume-impulse")
+	console := PageLink(base, "/portfolio")
+	for _, c := range []struct {
+		lang, chart, console string
+	}{
+		{"", "open chart", "open console"},
+		{"es", "abrir gráfico", "abrir consola"},
+		{"de", "Chart öffnen", "Konsole öffnen"},
+		{"fr", "ouvrir le graphique", "ouvrir la console"},
+	} {
+		if got := payload("m", chart, c.lang)["url_title"]; got != c.chart {
+			t.Errorf("%s chart title %q, want %q", c.lang, got, c.chart)
+		}
+		if got := payload("m", console, c.lang)["url_title"]; got != c.console {
+			t.Errorf("%s console title %q, want %q", c.lang, got, c.console)
+		}
+	}
+}
+
+type recordAdapter struct{ sent []Event }
+
+func (a *recordAdapter) Name() string { return PushoverName }
+
+func (a *recordAdapter) Send(_ context.Context, ev Event) error {
+	a.sent = append(a.sent, ev)
+	return nil
+}
+
+func TestPendingPushKeepsItsLanguageWhenTheSettingChanges(t *testing.T) {
+	d := testutil.DB(t)
+	setFlipSettings(t, d, map[string]any{"language": "de"})
+	last := time.Date(2026, 10, 1, 0, 30, 0, 0, time.UTC)
+	bars := flatBars(200, 5*time.Minute, last, 100, 0.05, 0.04)
+	ev := notifyImpulse(t, d, "WTICO/USD", "M5", bars)
+	if ev.Language != "de" {
+		t.Fatalf("stored language %q, want de", ev.Language)
+	}
+	setFlipSettings(t, d, map[string]any{"language": "fr"})
+	target := &recordAdapter{}
+	now := last.Add(5 * time.Minute)
+	if _, err := d.Exec(`UPDATE alert_deliveries SET next_attempt_at = ?`, db.TS(now)); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := &Dispatcher{DB: d, Adapters: []Adapter{target}, Log: slog.New(slog.DiscardHandler), Now: func() time.Time { return now }}
+	for range 2 {
+		if err := dispatcher.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(target.sent) != 1 {
+		t.Fatalf("%d sends, want 1", len(target.sent))
+	}
+	if target.sent[0].Language != "de" || target.sent[0].Message != ev.Message {
+		t.Fatalf("sent %+v, want the stored German event %+v", target.sent[0], ev)
+	}
+}

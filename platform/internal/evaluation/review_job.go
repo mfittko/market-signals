@@ -11,6 +11,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/say"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
@@ -33,11 +34,12 @@ func RunReviews(ctx context.Context, d *sql.DB, log *slog.Logger, every time.Dur
 // A settings error is no review.
 func reviewTick(ctx context.Context, d *sql.DB, now time.Time) error {
 	due := reviewDue(now)
-	r, text, err := newReview(ctx, d, due)
+	r, earlier, err := newReview(ctx, d, due)
 	if err != nil || r == nil {
 		return err
 	}
-	return storeReview(ctx, d, due, now, *r, text)
+	text := reviewMessage(*r, earlier)
+	return storeReview(ctx, d, due, now, *r, text, func(lang string) string { return reviewMessage(*r, earlier, lang) })
 }
 
 // reviewDue returns the newest Saturday 06:00 UTC at or before now.
@@ -52,25 +54,25 @@ func reviewDue(now time.Time) time.Time {
 
 // newReview computes the review for due and its message, or returns nil when there is nothing to do. The bootstrap is
 // slow, so it runs in a read transaction, which blocks no writer.
-func newReview(ctx context.Context, d *sql.DB, due time.Time) (*Review, string, error) {
+func newReview(ctx context.Context, d *sql.DB, due time.Time) (*Review, []Review, error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	defer tx.Rollback()
 	snap, err := settings.Load(ctx, tx)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	earlier, newest, err := storedReviews(ctx, tx)
 	if err != nil || !newest.Before(due) {
-		return nil, "", err
+		return nil, nil, err
 	}
 	r, err := ReviewStrategies(ctx, tx, snap.Values, earlier)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
-	return &r, reviewMessage(r, earlier), nil
+	return &r, earlier, nil
 }
 
 // storedReviews returns every review, newest first, and the newest due time, which is zero without a review.
@@ -100,7 +102,7 @@ func storedReviews(ctx context.Context, tx *sql.Tx) (reviews []Review, newest ti
 
 // storeReview adds the row and queues its message in one transaction. When another run stored the due time first, it
 // does nothing.
-func storeReview(ctx context.Context, d *sql.DB, due, now time.Time, r Review, text string) error {
+func storeReview(ctx context.Context, d *sql.DB, due, now time.Time, r Review, text string, render ...func(string) string) error {
 	entries, err := json.Marshal(r.Entries)
 	if err != nil {
 		return err
@@ -118,22 +120,35 @@ func storeReview(ctx context.Context, d *sql.DB, due, now time.Time, r Review, t
 		if n, err := res.RowsAffected(); err != nil || n == 0 {
 			return err
 		}
+		lang := ""
+		if len(render) > 0 && render[0] != nil {
+			snap, err := settings.Load(ctx, tx)
+			if err != nil {
+				return err
+			}
+			lang = say.Language(snap.Values)
+			text = render[0](lang)
+		}
 		// A timeframe of a day and the time of the review keep the dispatcher from dropping the message as stale.
-		return alert.Enqueue(ctx, tx, alert.Event{Kind: "strategy-review", Timeframe: "H24", BarTime: now.UTC(), Message: text})
+		return alert.Enqueue(ctx, tx, alert.Event{Kind: "strategy-review", Timeframe: "H24", BarTime: now.UTC(), Message: text, Language: lang})
 	})
 }
 
 // reviewMessage has the count of each verdict and then each changed strategy, so the length cut of the sender can only
 // lose the last changes. earlier is newest first.
-func reviewMessage(r Review, earlier []Review) string {
+func reviewMessage(r Review, earlier []Review, lang ...string) string {
+	l := ""
+	if len(lang) > 0 {
+		l = lang[0]
+	}
 	count := map[string]int{}
 	var changes strings.Builder
 	for _, e := range r.Entries {
 		count[e.Verdict]++
 		if _, was, ok := lastEntry(earlier, e.Name, e.Version); ok && was.Verdict != e.Verdict {
-			fmt.Fprintf(&changes, "\n%s v%d: %s, now %s", e.Name, e.Version, was.Verdict, e.Verdict)
+			changes.WriteString(say.Format(l, "\n%s v%d: %s, now %s", e.Name, e.Version, say.Format(l, was.Verdict), say.Format(l, e.Verdict)))
 		}
 	}
-	return fmt.Sprintf("Weekly strategy review: %d keep, %d watch, %d retire, %d too early",
+	return say.Format(l, "Weekly strategy review: %d keep, %d watch, %d retire, %d too early",
 		count[Keep], count[Watch], count[Retire], count[TooEarly]) + changes.String()
 }

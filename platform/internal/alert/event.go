@@ -15,6 +15,7 @@ type Event struct {
 	BarTime    time.Time `json:"barTime"`
 	Message    string    `json:"message"`
 	DeepLink   string    `json:"deepLink"`
+	Language   string    `json:"language,omitempty"`
 }
 
 // ID is <instrument>|<timeframe>|<bar time RFC 3339 UTC>|<kind>, so one bar and kind give one alert.

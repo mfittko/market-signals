@@ -18,6 +18,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/say"
 )
 
 const flipKind = "supertrend-flip"
@@ -167,22 +168,28 @@ func DecideFlip(ctx context.Context, in FlipInput) (FlipDecision, error) {
 		return d, nil
 	}
 	d.Row.Notified = 1
+	lang := say.Language(in.Settings)
 	num := func(n float64) string { b, _ := json.Marshal(n); return string(b) } // JS number text
-	wr, low, extra := "?", "", ""
+	wr, extra := "?", ""
 	if w := d.Row.WinRate; w != nil {
 		wr = num(*w)
-		if !filtered && *w < 30 {
-			low = " [low-confidence]"
-		}
 	}
 	if reason != nil && *reason != "" {
 		extra = " — " + *reason
 	}
+	// The hook renders the push text in its enqueue transaction, so a language change after the judge is not lost.
+	render := func(lang string) string {
+		low := ""
+		if w := d.Row.WinRate; w != nil && !filtered && *w < 30 {
+			low = " " + say.Format(lang, "[low-confidence]")
+		}
+		return say.Format(lang, "%s %s %s @ %s — flip %s, win rate %s%%%s%s", in.Instrument, in.Granularity,
+			say.Format(lang, strings.ToUpper(f.Signal)), num(in.Candles[len(in.Candles)-1].Close), at.In(in.Location).Format("15:04"), wr, low, extra)
+	}
 	base, _ := in.Settings["consoleUrl"].(string)
+	d.Render = render
 	d.Event = &alert.Event{Kind: flipKind, Instrument: in.Instrument, Timeframe: in.Granularity, BarTime: at,
-		Message: fmt.Sprintf("%s %s %s @ %s — flip %s, win rate %s%%%s%s", in.Instrument, in.Granularity,
-			strings.ToUpper(f.Signal), num(in.Candles[len(in.Candles)-1].Close), at.In(in.Location).Format("15:04"), wr, low, extra),
-		DeepLink: alert.DeepLink(base, in.Instrument, in.Granularity, at, flipKind)}
+		Message: render(lang), DeepLink: alert.DeepLink(base, in.Instrument, in.Granularity, at, flipKind), Language: lang}
 	return d, nil
 }
 
