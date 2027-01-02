@@ -1,0 +1,1 @@
+- Console: in the Desk "Split", no row, tile, chart or name changes its size when a price, its time or "Market closed" arrives, also after a scroll down and back. In "Rows" on a phone all charts have the same width. In both tile views the marks stand on a line of their own below the price (#955)
